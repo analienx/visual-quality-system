@@ -173,11 +173,16 @@ def _items(findings: list[dict[str, Any]], facts: Any) -> list[dict[str, Any]]:
             if record.get("status") == "covered_by_candidate":
                 continue
             subject = record.get("subject") or subject_of(record)
+            # Missing comparison evidence cannot inherit a sibling's proved
+            # failure status: only proved failures may be owner-waived.
+            record_status = "blocked" if record.get("status") == "unsupported" else status
             out.setdefault(subject, {
-                "subject": subject, "check": check, "status": status,
+                "subject": subject, "check": check, "status": record_status,
                 "page": record.get("page"), "visual": record.get("visual"),
                 "cohort": record.get("cohort"), "pair": record.get("pair"),
                 "message": f"{check}: {record.get('reason', '')}"[:600]})
+            if record_status == "blocked":
+                out[subject]["status"] = "blocked"
             found = True
         if not found:
             location = finding.get("location")

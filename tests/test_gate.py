@@ -173,7 +173,9 @@ def test_unchanged_revision_passes_with_known_issues(tmp_path: Path) -> None:
     assert result["verdict"] == "pass"
     assert result["head_verdict"] == "fail"  # known issues still exist
     assert result["counts"]["new"] == 0
-    assert result["counts"]["unchanged"] == 5
+    assert result["counts"]["unchanged"] == 7
+    assert {item["check"] for item in result["unchanged"] if item["status"] == "blocked"} == {
+        "insight.no_duplicate_grain", "insight.no_cross_page_duplicate_grain"}
 
 
 def test_only_the_introduced_regression_is_new(pair, tmp_path: Path) -> None:
@@ -181,7 +183,7 @@ def test_only_the_introduced_regression_is_new(pair, tmp_path: Path) -> None:
     result = _run(str(head), baseline=base)
     assert result["verdict"] == "fail"
     assert [item["subject"] for item in result["new"]] == [NEW_SUBJECT]
-    assert result["counts"]["unchanged"] == 5
+    assert result["counts"]["unchanged"] == 7
     log = gate.sarif(result, tmp_path)
     assert log["version"] == "2.1.0"
     results = log["runs"][0]["results"]
@@ -213,7 +215,7 @@ def test_emitted_baseline_round_trips(pair, tmp_path: Path, capsys) -> None:
     assert main(["gate", str(base), "--emit-baseline", str(stored)]) == 0
     assert json.loads(capsys.readouterr().out)["baseline_written"] == str(stored)
     data = json.loads(stored.read_text(encoding="utf-8"))
-    assert data["schema"] == gate.BASELINE_SCHEMA and len(data["items"]) == 5
+    assert data["schema"] == gate.BASELINE_SCHEMA and len(data["items"]) == 7
     from_json = _run(str(head), baseline=stored)
     from_tree = _run(str(head), baseline=base)
     assert from_json["new"] == from_tree["new"]
@@ -243,7 +245,8 @@ def test_owner_waiver_bound_to_base_acknowledges_only_unchanged(pair) -> None:
     subject, and never excuse anything the head introduces."""
     base, head = pair
     known = next(item["subject"] for item in _evaluate(str(base))["items"]
-                 if item["check"] == "insight.no_cross_page_duplicate_grain")
+                 if item["check"] == "insight.no_cross_page_duplicate_grain"
+                 and item["status"] == "fail")
     answers = {"schema": ANSWERS_SCHEMA, "owner": "owner",
                "source_sha256": source_digest(base), "answers": [
                    {"decision_id": _id(known, source_digest(base)),
@@ -267,7 +270,8 @@ def test_base_waivers_need_a_reviewed_base_revision(pair, tmp_path: Path,
     main(["gate", str(base), "--emit-baseline", str(stored)])
     capsys.readouterr()
     known = next(item["subject"] for item in _evaluate(str(base))["items"]
-                 if item["check"] == "insight.no_cross_page_duplicate_grain")
+                 if item["check"] == "insight.no_cross_page_duplicate_grain"
+                 and item["status"] == "fail")
     answers = {"schema": ANSWERS_SCHEMA, "owner": "owner",
                "source_sha256": source_digest(base), "answers": [
                    {"decision_id": _id(known, source_digest(base)),
@@ -281,7 +285,22 @@ def test_no_baseline_means_everything_is_new(tmp_path: Path) -> None:
     base = _copy(tmp_path, "base")
     result = _run(str(base))
     assert result["verdict"] == "fail"
-    assert result["counts"]["new"] == 5
+    assert result["counts"]["new"] == 7
+
+
+def test_owner_cannot_waive_unverified_duplicate_pairs(tmp_path: Path) -> None:
+    report = _copy(tmp_path, "report")
+    digest = source_digest(report)
+    items = _evaluate(str(report))["items"]
+    unsupported = next(item for item in items
+                       if item["check"] == "insight.no_cross_page_duplicate_grain"
+                       and item["status"] == "blocked")
+    answers = {"schema": ANSWERS_SCHEMA, "owner": "owner", "source_sha256": digest,
+               "answers": [{"decision_id": _id(unsupported["subject"], digest),
+                            "option": "accept"}]}
+    result = _run(str(report), decisions=answers)
+    assert unsupported["subject"] in [item["subject"] for item in result["new"]]
+    assert unsupported["subject"] not in [item["subject"] for item in result["waived"]]
 
 
 @pytest.mark.parametrize("which", ["head", "baseline-json"])

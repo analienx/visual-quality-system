@@ -386,6 +386,7 @@ def test_wrong_shaped_aggregate_target_is_unknown() -> None:
 
 
 def test_proved_conflict_with_unverified_pair_cannot_be_waived(tmp_path: Path) -> None:
+    from vqs import gate
     from vqs.pipeline import run_check
     from vqs.repair.decisions import waived_checks
     from vqs.repair.synthesize import synthesize_plan
@@ -401,3 +402,25 @@ def test_proved_conflict_with_unverified_pair_cannot_be_waived(tmp_path: Path) -
     assert {d["status"] for d in decisions} == {"needs_owner_decision", "unsupported"}
     subjects = [d["subject"] for d in decisions if d["status"] == "needs_owner_decision"]
     assert waived_checks(findings, facts, subjects) == []
+    items = gate._items(findings, facts)
+    unsupported = [item for item in items if item["status"] == "blocked"]
+    assert unsupported
+    comparison = gate.compare({"items": items}, None,
+                              waived=[item["subject"] for item in items])
+    assert all(item in comparison["new"] for item in unsupported)
+
+
+def test_unverified_only_pairs_do_not_offer_accept_option(tmp_path: Path) -> None:
+    from vqs.pipeline import run_check
+    from vqs.repair.synthesize import synthesize_plan
+
+    first = _grain("P", "a", "card", [SALES], [])
+    second = _grain("P", "b", "card", [SALES], [])
+    second["analysis"]["presentation"] = {"state": "unsupported", "mode": None}
+    facts = {"rules": {"insight.no_duplicate_grain": {
+        "comparison_contract": CONTRACT, "visuals": [first, second]}}}
+    findings = run_check(facts, tmp_path, run_id="unknown-only")["findings"]
+    decisions = synthesize_plan(findings, facts)["decisions"]
+    assert len(decisions) == 1
+    assert decisions[0]["status"] == "unsupported"
+    assert "options" not in decisions[0]

@@ -945,6 +945,8 @@ def _synthesize(findings: Any, facts: Any, *,
                     check, "unsupported",
                     "some visual pairs have incomplete comparison evidence; "
                     "an owner waiver cannot replace that evidence"))
+                if status == "blocked":
+                    continue
         try:
             if check == _OVERLAP_CHECK:
                 conflicts = _finding_conflicts(item)
