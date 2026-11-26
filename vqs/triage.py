@@ -78,6 +78,7 @@ def _report_input(source: str, model: str | None) -> tuple[str, str | None]:
 
 def _visual_names(report: str, expected_sha: str) -> dict[str, str]:
     """Human-readable page/chart labels with exact PBIR visual IDs preserved."""
+    from .evidence_report import _literal
     from .pbir import read_report_files, report_context, source_digest
     from .powerbi.insights import _title
 
@@ -105,7 +106,10 @@ def _visual_names(report: str, expected_sha: str) -> dict[str, str]:
             title = _title(node)
             if title:
                 title = title.replace("''", "'")
-            output[f"{pid}/{visual_id}"] = f"{display} / {title or kind} ({visual_id})"
+            safe_display = _literal(str(display))[1:-1]
+            safe_name = _literal(str(title or kind))[1:-1]
+            safe_id = _literal(visual_id)[1:-1]
+            output[f"{pid}/{visual_id}"] = f"{safe_display} / {safe_name} ({safe_id})"
     return output
 
 

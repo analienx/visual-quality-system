@@ -82,6 +82,24 @@ def test_triage_labels_use_visual_directory_for_location(tmp_path: Path):
     assert any("Page one / textbox (titlebox)" in label for label in issue["visual_labels"])
 
 
+def test_triage_escapes_control_characters_in_chart_titles(tmp_path: Path):
+    report = _fixture(tmp_path, moved=True)
+    visual_file = report / "definition/pages/P1/visuals/titlebox/visual.json"
+    visual = json.loads(visual_file.read_text(encoding="utf-8"))
+    visual["visual"]["visualContainerObjects"] = {
+        "title": [{"properties": {"text": {"expr": {
+            "Literal": {"Value": "'Sales\u001b[2J\u202ehidden'"}
+        }}}}]
+    }
+    visual_file.write_text(json.dumps(visual), encoding="utf-8")
+    result = analyze(str(report), run_root=str(tmp_path / "runs"), run_id="safe-title")
+    output = markdown(result)
+    assert "\u001b" not in output
+    assert "\u202e" not in output
+    assert r"\u001b" in output
+    assert r"\u202e" in output
+
+
 def test_triage_cli_rejects_malformed_explicit_config(tmp_path: Path, capsys):
     report = _fixture(tmp_path)
     config = tmp_path / "vqs.json"
