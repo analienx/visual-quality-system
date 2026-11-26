@@ -360,10 +360,6 @@ def _pair_kind(first: dict, second: dict, *, cross_page: bool) -> str | None:
         if cross_page and not dims_a:
             return None
         return "same_grain"
-    if dims_a < dims_b or dims_b < dims_a:
-        if not (dims_a and dims_b):
-            return None
-        return "contained_grain"
     return None
 
 
@@ -373,10 +369,9 @@ def insight_no_duplicate_grain(visuals: Sequence[dict] | None) -> dict:
     Each visual needs ``page``, ``visual``, ``type``, ``measures`` and
     ``dimensions`` (bound ``Entity.Property`` refs), and
     ``valued_filters`` (visual-level filters that may restrict rows).
-    A pair fails when it carries an equal non-empty measure set and either the
-    dimension sets are equal (same grain -- including twin cards) or one
-    strictly contains the other with a non-empty smaller side (a map of
-    sales by region inside a tree rooted at sales by region). Pairs
+    A pair fails when it carries an equal non-empty measure set and equal
+    dimension sets (same grain -- including twin cards). A breakdown with
+    additional dimensions does not by itself establish a duplicate. Pairs
     where either side carries value-bearing filters are skipped: the
     filters may differentiate the numbers, so sameness is unproven.
     """
@@ -545,8 +540,8 @@ def insight_no_cross_page_duplicate_grain(
     """One breakdown must not repeat on another page (INS-02).
 
     Same readings as INS-01. A pair fails when two visuals on different
-    pages carry an equal non-empty measure set and their dimension sets
-    are equal (non-empty) or one strictly contains the other. Bare
+    pages carry an equal non-empty measure set and equal non-empty
+    dimension sets. Bare
     cards are exempt: a KPI repeated on an overview page is the summary
     pattern, not a duplicated breakdown. Value-filtered pairs are
     skipped, as in INS-01.

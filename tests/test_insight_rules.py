@@ -15,19 +15,15 @@ def _grain(page, visual, vtype, measures, dimensions, filtered=0):
             "valued_filters": filtered}
 
 
-def test_contained_grain_fails_map_inside_tree() -> None:
-    """The Deep-dive case: map Sales x Region inside tree Sales x Region+Category."""
+def test_additional_dimension_does_not_prove_duplicate() -> None:
+    """A tree with an additional category answers a different question."""
     result = insight_no_duplicate_grain([
         _grain("P1", "sales-by-region", "map", [SALES], [REGION]),
         _grain("P1", "what-drives-sales", "decompositionTreeVisual",
                [SALES], [REGION, CATEGORY]),
         _grain("P1", "sales-by-channel", "donutChart", [SALES], [CHANNEL])])
-    assert result["status"] == "fail"
-    assert result["evidence"]["conflicts"] == [{
-        "kind": "contained_grain", "page": "P1",
-        "visuals": ["sales-by-region", "what-drives-sales"],
-        "types": ["decompositionTreeVisual", "map"],
-        "measures": [SALES], "dimensions": [CATEGORY, REGION]}]
+    assert result["status"] == "pass"
+    assert result["evidence"]["conflicts"] == []
 
 
 def test_twin_cards_same_grain_fail() -> None:
@@ -158,13 +154,13 @@ def test_same_grain_dimensioned_twins_fail() -> None:
     assert result["evidence"]["conflicts"][0]["kind"] == "same_grain"
 
 
-def test_contained_grain_is_order_independent() -> None:
+def test_additional_dimension_is_distinct_in_reverse_order() -> None:
     pair = [[SALES], [REGION, CATEGORY]]
     flipped = insight_no_duplicate_grain([
         _grain("P1", "tree", "decompositionTreeVisual", *pair),
         _grain("P1", "map", "map", [SALES], [REGION])])
-    assert flipped["status"] == "fail"
-    assert flipped["evidence"]["conflicts"][0]["kind"] == "contained_grain"
+    assert flipped["status"] == "pass"
+    assert flipped["evidence"]["conflicts"] == []
 
 
 def test_tree_fail_survives_unrecognized_sibling() -> None:
@@ -235,11 +231,11 @@ def test_cross_page_cards_and_same_page_pass() -> None:
     assert insight_no_cross_page_duplicate_grain([])["status"] == "unknown"
 
 
-def test_cross_page_contained_grain_fails() -> None:
+def test_cross_page_additional_dimension_does_not_prove_duplicate() -> None:
     from vqs.design_rules import insight_no_cross_page_duplicate_grain
     result = insight_no_cross_page_duplicate_grain([
         _grain("P1", "tree", "decompositionTreeVisual",
                [SALES], [REGION, CATEGORY]),
         _grain("P2", "map", "map", [SALES], [REGION])])
-    assert result["status"] == "fail"
-    assert result["evidence"]["conflicts"][0]["kind"] == "contained_grain"
+    assert result["status"] == "pass"
+    assert result["evidence"]["conflicts"] == []
