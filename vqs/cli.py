@@ -1098,7 +1098,7 @@ def main(argv: list[str] | None = None) -> int:
     theme_audit.add_argument("--out", type=Path, default=None)
     triage = commands.add_parser(
         "triage", help="One-command prioritized report diagnosis and repair suggestions")
-    triage.add_argument("report", type=Path, help="Enhanced-format .pbip or *.Report folder")
+    triage.add_argument("report", type=Path, help=".pbip, project root or enhanced *.Report folder")
     triage.add_argument("--model", type=Path, default=None,
                         help="Optional semantic model definition path")
     triage.add_argument("--config", type=Path, default=None,

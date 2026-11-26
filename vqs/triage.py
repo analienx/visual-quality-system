@@ -35,7 +35,13 @@ MEDIUM = frozenset({
 
 def _report_input(source: str, model: str | None) -> tuple[str, str | None]:
     """Resolve one local PBIP report and matching byPath model, read-only."""
-    path = Path(source)
+    path = Path(source).expanduser()
+    if (path.is_dir() and not path.name.lower().endswith(".report")
+            and not (path / "definition" / "pages").is_dir()):
+        from .source_paths import resolve_project_input
+
+        report, _ = resolve_project_input(str(path), model)
+        path = Path(report)
     if path.suffix.lower() == ".pbip":
         project = json.loads(path.read_text(encoding="utf-8-sig"))
         artifacts = project.get("artifacts", []) if isinstance(project, dict) else []

@@ -111,6 +111,19 @@ def test_triage_cli_rejects_malformed_explicit_config(tmp_path: Path, capsys):
     assert "config document is not an object" in result["blocked_reasons"]
 
 
+def test_triage_cli_applies_project_configuration(tmp_path: Path, capsys, monkeypatch):
+    report = _fixture(tmp_path)
+    config = tmp_path / "vqs.json"
+    config.write_text(json.dumps({"supported_states": ["another-state"]}), encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    code = main(["triage", str(report), "--run-root", str(tmp_path / "runs"),
+                 "--run-id", "configured", "--format", "json"])
+    result = json.loads(capsys.readouterr().out)
+    assert code == 2
+    assert result["status"] == "blocked"
+    assert any("supported_states" in reason for reason in result["blocked_reasons"])
+
+
 def test_typed_suggestion_for_real_visual_geometry(tmp_path: Path):
     report = _fixture(tmp_path, moved=True)
     result = analyze(str(report), run_root=str(tmp_path / "runs"),
@@ -150,6 +163,18 @@ def test_cli_markdown_json_and_plan_export(tmp_path: Path, capsys):
     assert json.loads(plan.read_text(encoding="utf-8"))["operations"]
     printout = capsys.readouterr()
     assert not printout.err
+
+
+def test_triage_resolves_project_root_and_refuses_ambiguity(tmp_path: Path):
+    report = _fixture(tmp_path, moved=True)
+    result = analyze(str(tmp_path), run_root=str(tmp_path / "runs"), run_id="project-root")
+    assert result["status"] == "diagnosed"
+    assert Path(result["report_dir"]) == report.resolve()
+
+    shutil.copytree(report, tmp_path / "second.Report")
+    result = analyze(str(tmp_path), run_root=str(tmp_path / "runs"), run_id="ambiguous-root")
+    assert result["status"] == "blocked"
+    assert "2 report folders" in result["blocked_reasons"][0]
 
 
 def test_triage_fails_closed_for_unreadable_sources(tmp_path: Path):
