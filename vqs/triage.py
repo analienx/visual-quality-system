@@ -336,11 +336,15 @@ def markdown(report: dict[str, Any]) -> str:
     from .evidence_report import _UNSAFE
 
     def safe(value: Any) -> str:
-        return "".join(
+        text = "".join(
             "\\n" if char == "\n" else
             (f"\\u{ord(char):04x}" if ord(char) <= 0xFFFF else f"\\U{ord(char):08x}")
             if unicodedata.category(char) in _UNSAFE else char
             for char in str(value))
+        # These values are rendered as Markdown text, not markup. Escaping
+        # also prevents report-derived image links from triggering fetches.
+        return "".join("\\" + char if char in r"\`*_[]()!<>" else char
+                       for char in text)
 
     if report.get("status") != "diagnosed":
         reasons = report.get("blocked_reasons", [])
@@ -351,7 +355,7 @@ def markdown(report: dict[str, Any]) -> str:
     lines = [
         "# Power BI — actionable quality triage",
         "",
-        f"**Report:** `{safe(report['report'])}`",
+        f"**Report:** {safe(report['report'])}",
         (f"**Measured:** {s['pages']} pages / {s['visuals']} visuals"
         f" · {s['proven_issues']} rule failure(s)"
         f" · {s['needs_evidence']} check(s) needing evidence"),
@@ -390,8 +394,8 @@ def markdown(report: dict[str, Any]) -> str:
     lines.extend(f"- {safe(limitation)}" for limitation in report["limits"])
     lines += [
         "",
-        f"**Sealed review:** `{safe(report['run_id'])}`",
-        f"**Source SHA-256:** `{safe(report['source_sha256'])}`",
+        f"**Sealed review:** {safe(report['run_id'])}",
+        f"**Source SHA-256:** {safe(report['source_sha256'])}",
         "",
         ("An optional exported plan can be passed to `vqs repair` against "
         "a disposable candidate. It has NOT been applied or approved."),

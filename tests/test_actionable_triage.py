@@ -127,6 +127,17 @@ def test_markdown_escapes_all_untrusted_fields(tmp_path: Path):
     assert "\u001b" not in blocked and "\u202e" not in blocked and "\nspoof" not in blocked
 
 
+def test_markdown_cannot_inject_links_or_code_spans(tmp_path: Path):
+    report = _fixture(tmp_path, moved=True)
+    result = analyze(str(report), run_root=str(tmp_path / "runs"), run_id="markup")
+    hostile = "` ![probe](https://tracker.invalid/pixel)"
+    result["report"] = hostile
+    result["findings"][0]["recommendation"] = hostile
+    output = markdown(result)
+    assert hostile not in output
+    assert r"\` \!\[probe\]\(https://tracker.invalid/pixel\)" in output
+
+
 def test_triage_cli_rejects_malformed_explicit_config(tmp_path: Path, capsys):
     report = _fixture(tmp_path)
     config = tmp_path / "vqs.json"
