@@ -19,6 +19,7 @@ Choose a path based on what you want to do. The **latest release (v0.2.0)** was 
 
 ## Build or review VQS
 
+- [Author pilot protocol](USABILITY_PILOT_PROTOCOL.md) for measuring findings and retained fixes
 - [v0.3 / acceptance-track plan and dependencies](../roadmap/README.md#v03-acceptance-track)
 - [Contribute and run tests](../CONTRIBUTING.md)
 - [Architecture](ARCHITECTURE.md) and [agent/repair workflow](AGENT_AUTOFIX_ARCHITECTURE.md)
