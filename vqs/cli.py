@@ -201,9 +201,14 @@ def _triage(args) -> int:
     """Show actionable source-backed findings with a single command."""
     from vqs.triage import analyze, markdown
 
+    config, issues = _tool_config(args.config)
+    if issues:
+        print(json.dumps({"status": "blocked", "reason": "invalid configuration",
+                          "blocked_reasons": issues}, ensure_ascii=False))
+        return 2
     result = analyze(
         str(args.report), str(args.model) if args.model else None,
-        run_root=str(args.run_root), run_id=args.run_id)
+        run_root=str(args.run_root), run_id=args.run_id, config=config)
     if args.plan_out is not None:
         plan = result.get("plan")
         if plan is None:
@@ -1093,9 +1098,11 @@ def main(argv: list[str] | None = None) -> int:
     theme_audit.add_argument("--out", type=Path, default=None)
     triage = commands.add_parser(
         "triage", help="One-command prioritized report diagnosis and repair suggestions")
-    triage.add_argument("report", type=Path, help="Enhanced-format *.Report folder")
+    triage.add_argument("report", type=Path, help="Enhanced-format .pbip or *.Report folder")
     triage.add_argument("--model", type=Path, default=None,
                         help="Optional semantic model definition path")
+    triage.add_argument("--config", type=Path, default=None,
+                        help="Project configuration file (default: ./vqs.json if present)")
     triage.add_argument("--run-root", type=Path, default=Path(".vqs-runs"))
     triage.add_argument("--run-id", default=None)
     triage.add_argument("--format", choices=("markdown", "json"), default="markdown")

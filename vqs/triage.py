@@ -78,10 +78,14 @@ def _report_input(source: str, model: str | None) -> tuple[str, str | None]:
 
 def _visual_names(report: str, expected_sha: str) -> dict[str, str]:
     """Human-readable page/chart labels with exact PBIR visual IDs preserved."""
-    from .pbir import report_context
+    from .pbir import read_report_files, report_context, source_digest
+    from .powerbi.insights import _title
 
     context = report_context(report)
     if context.get("source_sha256") != expected_sha:
+        raise ValueError("report changed while deriving display names")
+    source = read_report_files(Path(report))
+    if source_digest(Path(report)) != expected_sha:
         raise ValueError("report changed while deriving display names")
     output: dict[str, str] = {}
     for page in context.get("pages", []):
@@ -91,13 +95,17 @@ def _visual_names(report: str, expected_sha: str) -> dict[str, str]:
         if not isinstance(pid, str):
             continue
         display = page.get("display_name") or pid
-        for visual in page.get("visuals", []):
-            if not isinstance(visual, dict):
+        for (page_id, visual_id), visual in source["visuals"].items():
+            if page_id != pid:
                 continue
-            vid = visual.get("visual_id")
-            kind = visual.get("visual_type") or "visual"
-            if isinstance(vid, str):
-                output[f"{pid}/{vid}"] = f"{display} / {kind} ({vid})"
+            node = visual.get("visual", {})
+            if not isinstance(node, dict):
+                continue
+            kind = node.get("visualType") or "visual"
+            title = _title(node)
+            if title:
+                title = title.replace("''", "'")
+            output[f"{pid}/{visual_id}"] = f"{display} / {title or kind} ({visual_id})"
     return output
 
 
@@ -336,7 +344,7 @@ def markdown(report: dict[str, Any]) -> str:
     if not report["findings"]:
         lines.append("No measurable rule failure found. Render and data "
                      "quality remain unverified.")
-    for i, f in enumerate(report["findings"], 1):
+    for i, f in enumerate(report["findings"][:3], 1):
         lines += [
             (f"{i}. **[{f['priority'].upper()}] {f['check']}**"
             f" — {f['status']}"),
@@ -354,6 +362,9 @@ def markdown(report: dict[str, Any]) -> str:
             lines.append(f"   - +{len(f['proposals']) - 3} more candidate edits in JSON")
         if f["decision_reasons"]:
             lines.append(f"   - Blocker: {f['decision_reasons'][0]}")
+    remaining = len(report["findings"]) - 3
+    if remaining > 0:
+        lines.append(f"\n{remaining} more finding(s); use --format json for the full list.")
     lines += ["", "## What this cannot prove"]
     lines.extend(f"- {limitation}" for limitation in report["limits"])
     lines += [

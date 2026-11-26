@@ -42,6 +42,57 @@ def test_readable_triage_separates_render_unknown_from_failure(tmp_path: Path):
         "What this cannot prove")[0]
 
 
+def test_markdown_limits_findings_but_keeps_json_complete(tmp_path: Path):
+    report = _fixture(tmp_path, moved=True)
+    result = analyze(str(report), run_root=str(tmp_path / "runs"), run_id="summary")
+    assert result["status"] == "diagnosed"
+    result["findings"] = result["findings"] * 4
+    total = len(result["findings"])
+    output = markdown(result)
+    assert f"{total - 3} more finding(s)" in output
+    assert output.count("   - Location:") == 3
+    assert len(json.loads(json.dumps(result))["findings"]) == total
+
+
+def test_triage_names_literal_titles_and_keeps_visual_ids(tmp_path: Path):
+    report = _fixture(tmp_path, moved=True)
+    visual_file = report / "definition/pages/P1/visuals/titlebox/visual.json"
+    visual = json.loads(visual_file.read_text(encoding="utf-8"))
+    visual["visual"]["visualContainerObjects"] = {
+        "title": [{"properties": {"text": {"expr": {
+            "Literal": {"Value": "'Revenue''s trend'"}
+        }}}}]
+    }
+    visual_file.write_text(json.dumps(visual), encoding="utf-8")
+    result = analyze(str(report), run_root=str(tmp_path / "runs"), run_id="titled")
+    issue = next(item for item in result["findings"]
+                 if item["check"] == "layout.visuals_within_page")
+    assert any("Revenue's trend (titlebox)" in label for label in issue["visual_labels"])
+
+
+def test_triage_labels_use_visual_directory_for_location(tmp_path: Path):
+    report = _fixture(tmp_path, moved=True)
+    visual_file = report / "definition/pages/P1/visuals/titlebox/visual.json"
+    visual = json.loads(visual_file.read_text(encoding="utf-8"))
+    visual["name"] = "another-visual-name"
+    visual_file.write_text(json.dumps(visual), encoding="utf-8")
+    result = analyze(str(report), run_root=str(tmp_path / "runs"), run_id="directory-id")
+    issue = next(item for item in result["findings"]
+                 if item["check"] == "layout.visuals_within_page")
+    assert any("Page one / textbox (titlebox)" in label for label in issue["visual_labels"])
+
+
+def test_triage_cli_rejects_malformed_explicit_config(tmp_path: Path, capsys):
+    report = _fixture(tmp_path)
+    config = tmp_path / "vqs.json"
+    config.write_text("[]", encoding="utf-8")
+    code = main(["triage", str(report), "--config", str(config)])
+    result = json.loads(capsys.readouterr().out)
+    assert code == 2
+    assert result["status"] == "blocked"
+    assert "config document is not an object" in result["blocked_reasons"]
+
+
 def test_typed_suggestion_for_real_visual_geometry(tmp_path: Path):
     report = _fixture(tmp_path, moved=True)
     result = analyze(str(report), run_root=str(tmp_path / "runs"),
