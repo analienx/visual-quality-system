@@ -338,51 +338,158 @@ def _grain_rows(visuals: Sequence[dict]) -> tuple[list[dict], str | None]:
                 or not all(isinstance(m, str) for m in measures)
                 or not all(isinstance(d, str) for d in dimensions)):
             return [], "measures and dimensions must be string lists"
-        if not isinstance(filtered, int) or filtered < 0:
+        if type(filtered) is not int or filtered < 0:
             return [], "valued_filters must be a non-negative int"
         rows.append({"page": page, "visual": visual, "type": vtype,
                      "measures": set(measures), "dimensions": set(dimensions),
-                     "filtered": filtered})
+                     "filtered": filtered, "analysis": item.get("analysis")})
     return rows, None
 
 
-def _pair_kind(first: dict, second: dict, *, cross_page: bool) -> str | None:
-    """Classify a measure-sharing pair, or None when clearly distinct.
-
-    Cross-page pairs additionally require non-empty dimensions: a bare
-    card repeated on another page is the summary pattern, not a
-    duplicated breakdown.
-    """
-    if first["measures"] != second["measures"] or not first["measures"]:
-        return None
-    dims_a, dims_b = first["dimensions"], second["dimensions"]
-    if dims_a == dims_b:
-        if cross_page and not dims_a:
-            return None
-        return "same_grain"
-    return None
+_INSIGHT_CONTRACT = "vqs.insight-comparison/2"
+_INSIGHT_ROLES = frozenset({"category", "value", "series", "tooltip", "row", "column", "explain"})
+_INSIGHT_COMPONENTS = ("bindings", "filter_report", "filter_page", "filter_visual", "presentation")
 
 
-def insight_no_duplicate_grain(visuals: Sequence[dict] | None) -> dict:
+def _comparison_parts(row: dict, contract: object) -> dict:
+    """Validate each comparison component independently, preserving unknowns."""
+    import json
+
+    analysis = row.get("analysis")
+    if (contract != _INSIGHT_CONTRACT or not isinstance(analysis, dict)
+            or analysis.get("contract") != _INSIGHT_CONTRACT):
+        return {}
+    parts: dict[str, object] = {}
+    bindings = analysis.get("bindings")
+    if isinstance(bindings, dict) and bindings.get("state") == "complete":
+        items = bindings.get("items")
+        valid = isinstance(items, list)
+        if valid:
+            for item in items:
+                if not isinstance(item, dict) or set(item) != {
+                        "role", "class", "kind", "entity", "property", "aggregation", "target_kind"}:
+                    valid = False
+                    break
+                role, category, kind = item["role"], item["class"], item["kind"]
+                entity, prop, aggregation = item["entity"], item["property"], item["aggregation"]
+                if (not isinstance(role, str) or role not in _INSIGHT_ROLES
+                        or not isinstance(category, str) or category not in {"measure", "dimension", "auxiliary"}
+                        or not isinstance(kind, str) or kind not in {"Column", "Measure", "Aggregation"}
+                        or not isinstance(item["target_kind"], str)
+                        or item["target_kind"] not in {"Column", "Measure"}
+                        or (kind != "Aggregation" and item["target_kind"] != kind)
+                        or not isinstance(entity, str) or not entity
+                        or not isinstance(prop, str) or not prop
+                        or (kind == "Aggregation" and (
+                            isinstance(aggregation, bool)
+                            or not isinstance(aggregation, (int, str))
+                            or aggregation == ""))
+                        or (kind != "Aggregation" and aggregation is not None)
+                        or (role == "tooltip") != (category == "auxiliary")
+                        or (role != "tooltip" and category != (
+                            "dimension" if kind == "Column" else "measure"))
+                        or (role == "value" and kind == "Column")):
+                    valid = False
+                    break
+        if valid:
+            # Legacy labels are public evidence too. Contradictory versions
+            # cannot be reconciled by trusting either representation alone.
+            measures = {f"{item['entity']}.{item['property']}" for item in items
+                        if item["kind"] in {"Measure", "Aggregation"}}
+            dimensions = {f"{item['entity']}.{item['property']}" for item in items
+                          if item["kind"] == "Column"}
+            if measures != row["measures"] or dimensions != row["dimensions"]:
+                return {}
+            parts["bindings"] = sorted(
+                json.dumps(item, sort_keys=True, ensure_ascii=False) for item in items)
+            parts["has_measure"] = any(item["class"] == "measure" for item in items)
+            parts["has_dimension"] = any(item["class"] == "dimension" for item in items)
+    filters = analysis.get("filters")
+    if isinstance(filters, dict) and set(filters) == {"report", "page", "visual"}:
+        for scope in ("report", "page", "visual"):
+            observed = filters[scope]
+            if not isinstance(observed, dict) or observed.get("state") != "complete":
+                continue
+            predicates = observed.get("predicates")
+            valid = isinstance(predicates, list)
+            if valid:
+                for predicate in predicates:
+                    if (not isinstance(predicate, dict)
+                            or set(predicate) != {"operator", "entity", "property", "values"}
+                            or not isinstance(predicate["operator"], str)
+                            or predicate["operator"] not in {"in", "not_in"}
+                            or not isinstance(predicate["entity"], str) or not predicate["entity"]
+                            or not isinstance(predicate["property"], str) or not predicate["property"]
+                            or not isinstance(predicate["values"], list) or not predicate["values"]
+                            or not all(isinstance(value, str) for value in predicate["values"])):
+                        valid = False
+                        break
+            if valid:
+                canonical = [{**predicate, "values": sorted(set(predicate["values"]))}
+                             for predicate in predicates]
+                parts["filter_" + scope] = sorted(
+                    json.dumps(item, sort_keys=True, ensure_ascii=False) for item in canonical)
+    presentation = analysis.get("presentation")
+    if (isinstance(presentation, dict) and presentation.get("state") == "complete"
+            and isinstance(presentation.get("mode"), str)
+            and presentation.get("mode") in {"source_value", "percent_of_total"}):
+        parts["presentation"] = presentation["mode"]
+    return parts
+
+
+def _pair_kind(first: dict, second: dict, *, cross_page: bool) -> str:
+    """Return same_grain, distinct, or unknown from complete components."""
+    first_parts, second_parts = first["comparison"], second["comparison"]
+    if (first_parts.get("has_measure") is False or second_parts.get("has_measure") is False):
+        return "distinct"
+    if (cross_page and first_parts.get("has_dimension") is False
+            and second_parts.get("has_dimension") is False):
+        return "distinct"
+    for name in _INSIGHT_COMPONENTS:
+        if name in first_parts and name in second_parts and first_parts[name] != second_parts[name]:
+            return "distinct"
+    if not all(name in first_parts and name in second_parts for name in _INSIGHT_COMPONENTS):
+        return "unknown"
+    return "same_grain"
+
+
+def _comparison_signature(row: dict) -> str:
+    import hashlib
+    import json
+
+    data = {key: row["comparison"][key] for key in _INSIGHT_COMPONENTS}
+    encoded = json.dumps(data, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _missing_comparison(first: dict, second: dict) -> list[str]:
+    return [name for name in _INSIGHT_COMPONENTS
+            if name not in first["comparison"] or name not in second["comparison"]]
+
+
+def insight_no_duplicate_grain(visuals: Sequence[dict] | None, *,
+                               comparison_contract: str | None = None) -> dict:
     """Two visuals on one page must not tell the same insight (INS-01).
 
     Each visual needs ``page``, ``visual``, ``type``, ``measures`` and
     ``dimensions`` (bound ``Entity.Property`` refs), and
     ``valued_filters`` (visual-level filters that may restrict rows).
-    A pair fails when it carries an equal non-empty measure set and equal
-    dimension sets (same grain -- including twin cards). A breakdown with
-    additional dimensions does not by itself establish a duplicate. Pairs
-    where either side carries value-bearing filters are skipped: the
-    filters may differentiate the numbers, so sameness is unproven.
+    Comparisons require versioned role, aggregation, filter and presentation
+    evidence. Missing or unsupported evidence leaves the pair unverified.
     """
     rule = "insight.no_duplicate_grain"
     if not visuals:
         return _finding(rule, "unknown",
                          reason="Measured page-visual grain readings required")
+    if comparison_contract != _INSIGHT_CONTRACT:
+        return _finding(rule, "unknown", reason="versioned comparison evidence required")
     rows, error = _grain_rows(visuals)
     if error is not None:
         return _finding(rule, "unknown", reason=error)
+    for row in rows:
+        row["comparison"] = _comparison_parts(row, comparison_contract)
     conflicts = []
+    unverified = []
     skipped_filtered = 0
     compared = 0
     for index, first in enumerate(rows):
@@ -391,10 +498,15 @@ def insight_no_duplicate_grain(visuals: Sequence[dict] | None) -> dict:
                 continue
             compared += 1
             kind = _pair_kind(first, second, cross_page=False)
-            if kind is None:
+            if kind == "distinct":
                 continue
-            if first["filtered"] or second["filtered"]:
-                skipped_filtered += 1
+            if kind == "unknown":
+                unverified.append({"page": first["page"],
+                                   "visuals": sorted([first["visual"], second["visual"]]),
+                                   "reason": "comparison evidence is incomplete",
+                                   "missing_components": _missing_comparison(first, second)})
+                if first["filtered"] or second["filtered"]:
+                    skipped_filtered += 1
                 continue
             conflicts.append({"kind": kind, "page": first["page"],
                               "visuals": sorted([first["visual"],
@@ -402,10 +514,13 @@ def insight_no_duplicate_grain(visuals: Sequence[dict] | None) -> dict:
                               "types": sorted([first["type"], second["type"]]),
                               "measures": sorted(first["measures"]),
                               "dimensions": sorted(first["dimensions"]
-                                                   | second["dimensions"])})
-    return _finding(rule, "fail" if conflicts else "pass",
+                                                   | second["dimensions"]),
+                              "comparison_contract": _INSIGHT_CONTRACT,
+                              "signature_sha256": _comparison_signature(first)})
+    status = "fail" if conflicts else "unknown" if unverified else "pass"
+    return _finding(rule, status,
                     visuals=len(rows), pairs_compared=compared,
-                    conflicts=conflicts,
+                    conflicts=conflicts, unverified_pairs=unverified, pending=unverified,
                     skipped_filtered_pairs=skipped_filtered)
 
 
@@ -536,24 +651,25 @@ def map_location_binding(maps: Sequence[dict] | None) -> dict:
 
 
 def insight_no_cross_page_duplicate_grain(
-        visuals: Sequence[dict] | None) -> dict:
+        visuals: Sequence[dict] | None, *, comparison_contract: str | None = None) -> dict:
     """One breakdown must not repeat on another page (INS-02).
 
-    Same readings as INS-01. A pair fails when two visuals on different
-    pages carry an equal non-empty measure set and equal non-empty
-    dimension sets. Bare
-    cards are exempt: a KPI repeated on an overview page is the summary
-    pattern, not a duplicated breakdown. Value-filtered pairs are
-    skipped, as in INS-01.
+    Comparisons use the same versioned evidence as INS-01. Bare cards
+    repeated across pages are exempt.
     """
     rule = "insight.no_cross_page_duplicate_grain"
     if not visuals:
         return _finding(rule, "unknown",
                          reason="Measured page-visual grain readings required")
+    if comparison_contract != _INSIGHT_CONTRACT:
+        return _finding(rule, "unknown", reason="versioned comparison evidence required")
     rows, error = _grain_rows(visuals)
     if error is not None:
         return _finding(rule, "unknown", reason=error)
+    for row in rows:
+        row["comparison"] = _comparison_parts(row, comparison_contract)
     conflicts = []
+    unverified = []
     skipped_filtered = 0
     compared = 0
     for index, first in enumerate(rows):
@@ -562,10 +678,16 @@ def insight_no_cross_page_duplicate_grain(
                 continue
             compared += 1
             kind = _pair_kind(first, second, cross_page=True)
-            if kind is None:
+            if kind == "distinct":
                 continue
-            if first["filtered"] or second["filtered"]:
-                skipped_filtered += 1
+            if kind == "unknown":
+                unverified.append({"visuals": sorted([
+                    f"{first['page']}/{first['visual']}",
+                    f"{second['page']}/{second['visual']}"]),
+                    "reason": "comparison evidence is incomplete",
+                    "missing_components": _missing_comparison(first, second)})
+                if first["filtered"] or second["filtered"]:
+                    skipped_filtered += 1
                 continue
             conflicts.append({"kind": kind,
                               "pages": sorted([first["page"],
@@ -576,10 +698,13 @@ def insight_no_cross_page_duplicate_grain(
                               "types": sorted([first["type"], second["type"]]),
                               "measures": sorted(first["measures"]),
                               "dimensions": sorted(first["dimensions"]
-                                                   | second["dimensions"])})
-    return _finding(rule, "fail" if conflicts else "pass",
+                                                   | second["dimensions"]),
+                              "comparison_contract": _INSIGHT_CONTRACT,
+                              "signature_sha256": _comparison_signature(first)})
+    status = "fail" if conflicts else "unknown" if unverified else "pass"
+    return _finding(rule, status,
                     visuals=len(rows), pairs_compared=compared,
-                    conflicts=conflicts,
+                    conflicts=conflicts, unverified_pairs=unverified, pending=unverified,
                     skipped_filtered_pairs=skipped_filtered)
 
 

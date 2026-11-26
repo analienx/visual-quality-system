@@ -105,6 +105,69 @@ def test_valued_filters_count_only_restricting_entries(tmp_path: Path) -> None:
     assert visuals["cardx"]["valued_filters"] == 1
 
 
+def test_comparison_analysis_tracks_supported_filters_and_unknown_shapes() -> None:
+    from vqs.powerbi.insights import _comparison_analysis
+
+    field = {"Measure": {"Expression": {"SourceRef": {"Entity": "S"}}, "Property": "Sales"}}
+    node = {"visualType": "columnChart", "query": {
+        "queryState": {"Y": {"projections": [{"field": field}]}}}}
+    predicate = {"name": "filter", "type": "Categorical", "field": {
+        "Column": {"Expression": {"SourceRef": {"Entity": "D"}}, "Property": "Region"}},
+        "filter": {"Version": 2, "From": [{"Name": "d", "Entity": "D", "Type": 0}],
+                   "Where": [{"Condition": {"In": {
+                       "Expressions": [{"Column": {"Expression": {
+                           "SourceRef": {"Source": "d"}}, "Property": "Region"}}],
+                       "Values": [[{"Literal": {"Value": "'West'"}}]]}}}]}}
+    result = _comparison_analysis(node, {}, {}, {"filterConfig": {"filters": [predicate]}})
+    assert result["bindings"]["state"] == "complete"
+    assert result["filters"]["visual"]["predicates"] == [{
+        "operator": "in", "entity": "D", "property": "Region", "values": ["'West'"]}]
+    altered = json.loads(json.dumps(predicate))
+    altered["type"] = "Exclude"
+    assert _comparison_analysis(node, {}, {}, {"filterConfig": {"filters": [altered]}})[
+        "filters"]["visual"]["state"] == "unsupported"
+    altered = json.loads(json.dumps(predicate))
+    altered["field"]["Column"]["Property"] = "Other"
+    assert _comparison_analysis(node, {}, {}, {"filterConfig": {"filters": [altered]}})[
+        "filters"]["visual"]["state"] == "unsupported"
+    assert _comparison_analysis(node, {}, {}, {"filterConfig": None})[
+        "filters"]["visual"]["state"] == "unsupported"
+    assert _comparison_analysis(node, {}, {}, {"filterConfig": {"filters": [{}]}})[
+        "filters"]["visual"]["state"] == "unsupported"
+
+    node["query"]["queryState"]["UnknownRole"] = {"projections": [{"field": field}]}
+    assert _comparison_analysis(node, {}, {}, {})["bindings"]["state"] == "unsupported"
+
+
+def test_comparison_analysis_distinguishes_stacked_percent() -> None:
+    from vqs.powerbi.insights import _comparison_analysis
+
+    node = {"visualType": "hundredPercentStackedColumnChart",
+            "query": {"queryState": {"Y": {"projections": [{"field": {
+                "Measure": {"Expression": {"SourceRef": {"Entity": "S"}}, "Property": "Sales"}
+            }}]}}}}
+    result = _comparison_analysis(node, {}, {}, {})
+    assert result["bindings"]["state"] == "complete"
+    assert result["presentation"] == {"state": "complete", "mode": "percent_of_total"}
+
+
+def test_ambiguous_field_expression_is_unverified() -> None:
+    from vqs.powerbi.insights import _comparison_analysis
+
+    measure = {"Expression": {"SourceRef": {"Entity": "S"}}, "Property": "Sales"}
+    node = {"visualType": "card", "query": {"queryState": {
+        "Values": {"projections": [{"field": {"Measure": measure, "Column": measure}}]}}}}
+    assert _comparison_analysis(node, {}, {}, {})["bindings"]["state"] == "unsupported"
+
+
+def test_part_to_whole_presentation_is_unverified() -> None:
+    from vqs.powerbi.insights import _comparison_analysis
+
+    for kind in ("pieChart", "donutChart"):
+        node = {"visualType": kind, "query": {"queryState": {}}}
+        assert _comparison_analysis(node, {}, {}, {})["presentation"]["state"] == "unsupported"
+
+
 def test_mini_report_omits_tree_and_map_sections() -> None:
     facts = measure_report(MINI)
     assert "chart.decomposition_tree_dimensions" not in facts["rules"]
@@ -147,7 +210,8 @@ def test_malformed_query_shapes_do_not_crash(tmp_path: Path) -> None:
                            {"field": {"Measure": {"Property": "M"}}}]}}}}}),
         encoding="utf-8")
     inventory = page_insights(str(tmp_path))
-    assert inventory["visuals"] == []
+    assert len(inventory["visuals"]) == 1
+    assert inventory["visuals"][0]["analysis"]["bindings"]["state"] == "unsupported"
     assert inventory["trees"] == [{"page": "P1", "visual": "weird",
                                    "analyze": [], "explain_by": [],
                                    "unrecognized_roles": False}]

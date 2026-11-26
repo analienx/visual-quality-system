@@ -98,7 +98,8 @@ def _consistency(params: dict[str, Any]) -> dict:
 
 
 def _dup_grain(params: dict[str, Any]) -> dict:
-    return design_rules.insight_no_duplicate_grain(params.get("visuals"))
+    return design_rules.insight_no_duplicate_grain(
+        params.get("visuals"), comparison_contract=params.get("comparison_contract"))
 
 
 def _tree_dims(params: dict[str, Any]) -> dict:
@@ -111,7 +112,7 @@ def _map_binding(params: dict[str, Any]) -> dict:
 
 def _xdup_grain(params: dict[str, Any]) -> dict:
     return design_rules.insight_no_cross_page_duplicate_grain(
-        params.get("visuals"))
+        params.get("visuals"), comparison_contract=params.get("comparison_contract"))
 
 
 def _overlap(params: dict[str, Any]) -> dict:

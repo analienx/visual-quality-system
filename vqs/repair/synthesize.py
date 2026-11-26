@@ -936,6 +936,15 @@ def _synthesize(findings: Any, facts: Any, *,
                                        "unsupported: finding check is not "
                                        "a string"))
             continue
+        if check in {"insight.no_duplicate_grain", "insight.no_cross_page_duplicate_grain"}:
+            detail = item.get("detail")
+            evidence = detail.get("evidence") if isinstance(detail, dict) else None
+            pending = evidence.get("unverified_pairs") if isinstance(evidence, dict) else None
+            if isinstance(pending, list) and pending:
+                decisions.append(_decision(
+                    check, "unsupported",
+                    "some visual pairs have incomplete comparison evidence; "
+                    "an owner waiver cannot replace that evidence"))
         try:
             if check == _OVERLAP_CHECK:
                 conflicts = _finding_conflicts(item)

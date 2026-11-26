@@ -654,8 +654,11 @@ def measure_report(report_dir: str, model_dir: str | None = None) -> dict:
                          "parsed_pages": inventory["coverage"]["parsed_pages"],
                          "parsed_visuals": inventory["coverage"]["parsed_visuals"]}
     if inventory["visuals"]:
-        rules["insight.no_duplicate_grain"] = {"visuals": inventory["visuals"]}
+        rules["insight.no_duplicate_grain"] = {
+            "comparison_contract": "vqs.insight-comparison/2",
+            "visuals": inventory["visuals"]}
         rules["insight.no_cross_page_duplicate_grain"] = {
+            "comparison_contract": "vqs.insight-comparison/2",
             "visuals": inventory["visuals"]}
     if inventory["layout"]:
         rules["layout.no_visual_overlap"] = {"visuals": inventory["layout"]}

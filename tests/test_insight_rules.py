@@ -1,18 +1,54 @@
 """Rule tests: insight duplication (INS-01) and chart practice (CHT-01/02)."""
+from copy import deepcopy
 from pathlib import Path
 
-from vqs.design_rules import decomposition_tree_dimensions, insight_no_duplicate_grain, map_location_binding
+import pytest
+
+from vqs.design_rules import (
+    decomposition_tree_dimensions,
+    map_location_binding,
+)
+from vqs.design_rules import (
+    insight_no_cross_page_duplicate_grain as _cross_page_duplicate,
+)
+from vqs.design_rules import (
+    insight_no_duplicate_grain as _duplicate,
+)
 
 SALES = "Fact Sales.Revenue"
 REGION = "Dim Store.Region"
 CHANNEL = "Dim Store.Channel"
 CATEGORY = "Dim Product.Category"
+CONTRACT = "vqs.insight-comparison/2"
+
+
+def insight_no_duplicate_grain(visuals):
+    return _duplicate(visuals, comparison_contract=CONTRACT)
+
+
+def insight_no_cross_page_duplicate_grain(visuals):
+    return _cross_page_duplicate(visuals, comparison_contract=CONTRACT)
 
 
 def _grain(page, visual, vtype, measures, dimensions, filtered=0):
+    bindings = []
+    for role, kind, refs in (("value", "Measure", measures),
+                             ("category", "Column", dimensions)):
+        for ref in refs:
+            entity, _, prop = ref.rpartition(".")
+            bindings.append({"role": role, "class": "measure" if kind == "Measure" else "dimension",
+                             "kind": kind, "entity": entity, "property": prop,
+                             "aggregation": None, "target_kind": kind})
+    empty = {"state": "complete", "predicates": []}
+    filters = {"report": empty, "page": empty,
+               "visual": {"state": "unsupported", "predicates": []} if filtered else empty}
     return {"page": page, "visual": visual, "type": vtype,
             "measures": list(measures), "dimensions": list(dimensions),
-            "valued_filters": filtered}
+            "valued_filters": filtered,
+            "analysis": {"contract": CONTRACT,
+                         "bindings": {"state": "complete", "items": bindings},
+                         "filters": filters,
+                         "presentation": {"state": "complete", "mode": "source_value"}}}
 
 
 def test_additional_dimension_does_not_prove_duplicate() -> None:
@@ -46,7 +82,7 @@ def test_valued_filters_skip_pair() -> None:
     result = insight_no_duplicate_grain([
         _grain("P1", "card-a", "card", [SALES], []),
         _grain("P1", "card-b", "card", [SALES], [], filtered=1)])
-    assert result["status"] == "pass"
+    assert result["status"] == "unknown"
     assert result["evidence"]["skipped_filtered_pairs"] == 1
 
 
@@ -134,7 +170,7 @@ def test_map_uncategorized_unknown() -> None:
 def test_pipeline_runs_new_rules(tmp_path: Path) -> None:
     from vqs.pipeline import run_check
     facts = {"rules": {
-        "insight.no_duplicate_grain": {"visuals": [
+        "insight.no_duplicate_grain": {"comparison_contract": CONTRACT, "visuals": [
             _grain("P1", "a", "card", [SALES], []),
             _grain("P1", "b", "card", [SALES], [])]},
         "chart.decomposition_tree_dimensions": {"trees": [
@@ -205,20 +241,22 @@ def test_unhashable_and_untyped_elements_are_unknown() -> None:
         "explain_by": [], "unrecognized_roles": False}])["status"] == "unknown"
 
 def test_cross_page_same_grain_fails() -> None:
-    from vqs.design_rules import insight_no_cross_page_duplicate_grain
     result = insight_no_cross_page_duplicate_grain([
         _grain("P1", "chart-a", "columnChart", [SALES], [REGION]),
         _grain("P2", "chart-b", "barChart", [SALES], [REGION])])
     assert result["status"] == "fail"
-    assert result["evidence"]["conflicts"] == [{
-        "kind": "same_grain", "pages": ["P1", "P2"],
-        "visuals": ["P1/chart-a", "P2/chart-b"],
-        "types": ["barChart", "columnChart"],
-        "measures": [SALES], "dimensions": [REGION]}]
+    conflict = result["evidence"]["conflicts"][0]
+    assert conflict["kind"] == "same_grain"
+    assert conflict["pages"] == ["P1", "P2"]
+    assert conflict["visuals"] == ["P1/chart-a", "P2/chart-b"]
+    assert conflict["types"] == ["barChart", "columnChart"]
+    assert conflict["measures"] == [SALES]
+    assert conflict["dimensions"] == [REGION]
+    assert conflict["comparison_contract"] == CONTRACT
+    assert len(conflict["signature_sha256"]) == 64
 
 
 def test_cross_page_cards_and_same_page_pass() -> None:
-    from vqs.design_rules import insight_no_cross_page_duplicate_grain
     cards = insight_no_cross_page_duplicate_grain([
         _grain("P1", "card-a", "card", [SALES], []),
         _grain("P2", "card-b", "card", [SALES], [])])
@@ -232,10 +270,134 @@ def test_cross_page_cards_and_same_page_pass() -> None:
 
 
 def test_cross_page_additional_dimension_does_not_prove_duplicate() -> None:
-    from vqs.design_rules import insight_no_cross_page_duplicate_grain
     result = insight_no_cross_page_duplicate_grain([
         _grain("P1", "tree", "decompositionTreeVisual",
                [SALES], [REGION, CATEGORY]),
         _grain("P2", "map", "map", [SALES], [REGION])])
     assert result["status"] == "pass"
     assert result["evidence"]["conflicts"] == []
+
+
+def test_legacy_duplicate_inputs_are_unverified() -> None:
+    pair = [_grain("P", "a", "card", [SALES], []),
+            _grain("P", "b", "card", [SALES], [])]
+    for item in pair:
+        item.pop("analysis")
+    assert _duplicate(pair)["status"] == "unknown"
+    assert _duplicate(pair, comparison_contract=CONTRACT)["status"] == "unknown"
+
+
+def test_role_aggregation_and_presentation_changes_are_distinct() -> None:
+    first = _grain("P", "a", "columnChart", [SALES], [REGION])
+    second = deepcopy(first)
+    second["visual"] = "b"
+    second["analysis"]["bindings"]["items"][1]["role"] = "series"
+    assert insight_no_duplicate_grain([first, second])["status"] == "pass"
+
+    second = deepcopy(first)
+    second["visual"] = "b"
+    first["analysis"]["bindings"]["items"][0].update(kind="Aggregation", aggregation=0)
+    second["analysis"]["bindings"]["items"][0].update(kind="Aggregation", aggregation=1)
+    assert insight_no_duplicate_grain([first, second])["status"] == "pass"
+
+    second = deepcopy(first)
+    second["visual"] = "b"
+    second["analysis"]["presentation"]["mode"] = "percent_of_total"
+    assert insight_no_duplicate_grain([first, second])["status"] == "pass"
+
+
+def test_filter_predicates_are_compared_in_each_scope() -> None:
+    first = _grain("P", "a", "card", [SALES], [])
+    predicate = {"operator": "in", "entity": "D", "property": "Region",
+                 "values": ["'North'", "'South'"]}
+    for scope in ("report", "page", "visual"):
+        second = deepcopy(first)
+        second["visual"] = "b"
+        first["analysis"]["filters"][scope] = {
+            "state": "complete", "predicates": [predicate]}
+        second["analysis"]["filters"][scope] = {
+            "state": "complete", "predicates": [{**predicate, "values": ["'South'", "'North'"]}]}
+        assert insight_no_duplicate_grain([first, second])["status"] == "fail"
+        second["analysis"]["filters"][scope]["predicates"][0]["values"] = ["'East'"]
+        assert insight_no_duplicate_grain([first, second])["status"] == "pass"
+        first["analysis"]["filters"][scope] = {"state": "complete", "predicates": []}
+
+
+@pytest.mark.parametrize("bad", [None, [], 1, {"state": "complete", "items": [
+    {"role": [], "class": "measure", "kind": "Measure", "entity": "S",
+     "property": "M", "aggregation": None}]}])
+def test_malformed_binding_evidence_is_unknown(bad) -> None:
+    first = _grain("P", "a", "card", [SALES], [])
+    second = _grain("P", "b", "card", [SALES], [])
+    second["analysis"]["bindings"] = bad
+    assert insight_no_duplicate_grain([first, second])["status"] == "unknown"
+
+
+def test_failure_retains_unverified_sibling_pairs() -> None:
+    first = _grain("P", "a", "card", [SALES], [])
+    second = _grain("P", "b", "card", [SALES], [])
+    unknown = _grain("P", "c", "card", [SALES], [])
+    unknown["analysis"]["presentation"] = {"state": "unsupported", "mode": None}
+    result = insight_no_duplicate_grain([first, second, unknown])
+    assert result["status"] == "fail"
+    assert len(result["evidence"]["conflicts"]) == 1
+    assert len(result["evidence"]["unverified_pairs"]) == 2
+    assert result["evidence"]["unverified_pairs"][0]["missing_components"] == ["presentation"]
+
+
+def test_aggregation_without_function_is_unverified() -> None:
+    first = _grain("P", "a", "card", [SALES], [])
+    second = _grain("P", "b", "card", [SALES], [])
+    second["analysis"]["bindings"]["items"][0].update(kind="Aggregation", aggregation=None)
+    assert insight_no_duplicate_grain([first, second])["status"] == "unknown"
+
+
+@pytest.mark.parametrize("changed", ["legacy", "binding"])
+def test_contradictory_evidence_is_unknown_through_pipeline(tmp_path: Path, changed: str) -> None:
+    from vqs.pipeline import run_check
+
+    first = _grain("P", "a", "card", [SALES], [])
+    second = _grain("P", "b", "card", [SALES], [])
+    if changed == "legacy":
+        second["measures"] = ["Fact Sales.Profit"]
+    else:
+        second["analysis"]["bindings"]["items"][0]["property"] = "Profit"
+    facts = {"rules": {"insight.no_duplicate_grain": {
+        "comparison_contract": CONTRACT, "visuals": [first, second]}}}
+    result = run_check(facts, tmp_path, run_id="contradictory")
+    assert result["findings"][0]["status"] == "blocked"
+
+
+def test_aggregate_target_kind_is_compared() -> None:
+    first = _grain("P", "a", "card", [SALES], [])
+    second = _grain("P", "b", "card", [SALES], [])
+    first["analysis"]["bindings"]["items"][0].update(
+        kind="Aggregation", aggregation=0, target_kind="Column")
+    second["analysis"]["bindings"]["items"][0].update(
+        kind="Aggregation", aggregation=0, target_kind="Measure")
+    assert insight_no_duplicate_grain([first, second])["status"] == "pass"
+
+
+def test_wrong_shaped_aggregate_target_is_unknown() -> None:
+    first = _grain("P", "a", "card", [SALES], [])
+    second = _grain("P", "b", "card", [SALES], [])
+    second["analysis"]["bindings"]["items"][0]["target_kind"] = []
+    assert insight_no_duplicate_grain([first, second])["status"] == "unknown"
+
+
+def test_proved_conflict_with_unverified_pair_cannot_be_waived(tmp_path: Path) -> None:
+    from vqs.pipeline import run_check
+    from vqs.repair.decisions import waived_checks
+    from vqs.repair.synthesize import synthesize_plan
+
+    pair = [_grain("P1", "a", "columnChart", [SALES], [REGION]),
+            _grain("P2", "b", "columnChart", [SALES], [REGION]),
+            _grain("P2", "c", "columnChart", [SALES], [REGION])]
+    pair[2]["analysis"]["presentation"] = {"state": "unsupported", "mode": None}
+    facts = {"rules": {"insight.no_cross_page_duplicate_grain": {
+        "comparison_contract": CONTRACT, "visuals": pair}}}
+    findings = run_check(facts, tmp_path, run_id="mixed")['findings']
+    decisions = synthesize_plan(findings, facts, source_sha256="a" * 64)["decisions"]
+    assert {d["status"] for d in decisions} == {"needs_owner_decision", "unsupported"}
+    subjects = [d["subject"] for d in decisions if d["status"] == "needs_owner_decision"]
+    assert waived_checks(findings, facts, subjects) == []
