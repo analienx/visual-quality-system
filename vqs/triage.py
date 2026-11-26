@@ -40,7 +40,7 @@ def _report_input(source: str, model: str | None) -> tuple[str, str | None]:
             and not (path / "definition" / "pages").is_dir()):
         from .source_paths import resolve_project_input
 
-        report, _ = resolve_project_input(str(path), model)
+        report, model = resolve_project_input(str(path), model)
         path = Path(report)
     if path.suffix.lower() == ".pbip":
         project = json.loads(path.read_text(encoding="utf-8-sig"))
@@ -331,22 +331,33 @@ def _location_summary(labels: list[str]) -> str:
 
 def markdown(report: dict[str, Any]) -> str:
     """Human-readable backlog, not a full raw internal JSON dump."""
+    import unicodedata
+
+    from .evidence_report import _UNSAFE
+
+    def safe(value: Any) -> str:
+        return "".join(
+            "\\n" if char == "\n" else
+            (f"\\u{ord(char):04x}" if ord(char) <= 0xFFFF else f"\\U{ord(char):08x}")
+            if unicodedata.category(char) in _UNSAFE else char
+            for char in str(value))
+
     if report.get("status") != "diagnosed":
         reasons = report.get("blocked_reasons", [])
         return ("# Power BI triage — blocked\n\n" +
-                "\n".join(f"- {reason}" for reason in reasons or
+                "\n".join(f"- {safe(reason)}" for reason in reasons or
                           [report.get("reason", "Unknown problem")]) + "\n")
     s = report["summary"]
     lines = [
         "# Power BI — actionable quality triage",
         "",
-        f"**Report:** `{report['report']}`",
+        f"**Report:** `{safe(report['report'])}`",
         (f"**Measured:** {s['pages']} pages / {s['visuals']} visuals"
         f" · {s['proven_issues']} rule failure(s)"
         f" · {s['needs_evidence']} check(s) needing evidence"),
         (f"**Suggestions:** {s['typed_candidates']} typed candidate edits"
         f" · {s['unresolved_decisions']} remaining decisions"),
-        (f"**Review status:** {report['review_verdict']}"
+        (f"**Review status:** {safe(report['review_verdict'])}"
         " (static only; NOT visual approval)"),
         "",
         "## Prioritized work",
@@ -356,31 +367,31 @@ def markdown(report: dict[str, Any]) -> str:
                      "quality remain unverified.")
     for i, f in enumerate(report["findings"][:3], 1):
         lines += [
-            (f"{i}. **[{f['priority'].upper()}] {f['check']}**"
-            f" — {f['status']}"),
-            f"   - {f['recommendation']}",
-            f"   - Location: {_location_summary(f['visual_labels'])}",
-            (f"   - Next: {f['next_step']};"
+            (f"{i}. **[{safe(f['priority']).upper()}] {safe(f['check'])}**"
+            f" — {safe(f['status'])}"),
+            f"   - {safe(f['recommendation'])}",
+            f"   - Location: {safe(_location_summary(f['visual_labels']))}",
+            (f"   - Next: {safe(f['next_step'])};"
             f" {f['candidate_count']} safe-plan proposal(s)"),
         ]
         for proposed in f["proposals"][:3]:
             lines.append(
-                f"   - Suggested edit: {proposed['visual']} "
-                f"{proposed['path']}: {proposed['old']} → {proposed['new']} "
+                f"   - Suggested edit: {safe(proposed['visual'])} "
+                f"{safe(proposed['path'])}: {safe(proposed['old'])} → {safe(proposed['new'])} "
                 "(candidate only; not applied)")
         if len(f["proposals"]) > 3:
             lines.append(f"   - +{len(f['proposals']) - 3} more candidate edits in JSON")
         if f["decision_reasons"]:
-            lines.append(f"   - Blocker: {f['decision_reasons'][0]}")
+            lines.append(f"   - Blocker: {safe(f['decision_reasons'][0])}")
     remaining = len(report["findings"]) - 3
     if remaining > 0:
         lines.append(f"\n{remaining} more finding(s); use --format json for the full list.")
     lines += ["", "## What this cannot prove"]
-    lines.extend(f"- {limitation}" for limitation in report["limits"])
+    lines.extend(f"- {safe(limitation)}" for limitation in report["limits"])
     lines += [
         "",
-        f"**Sealed review:** `{report['run_id']}`",
-        f"**Source SHA-256:** `{report['source_sha256']}`",
+        f"**Sealed review:** `{safe(report['run_id'])}`",
+        f"**Source SHA-256:** `{safe(report['source_sha256'])}`",
         "",
         ("An optional exported plan can be passed to `vqs repair` against "
         "a disposable candidate. It has NOT been applied or approved."),

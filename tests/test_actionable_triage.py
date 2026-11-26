@@ -8,7 +8,7 @@ from pathlib import Path
 from test_r6_e07_authoring import _project
 
 from vqs.cli import main
-from vqs.triage import analyze, markdown
+from vqs.triage import _report_input, analyze, markdown
 
 SOURCE = Path(__file__).parent / "powerbi" / "fixtures" / "mini_report"
 
@@ -98,6 +98,33 @@ def test_triage_escapes_control_characters_in_chart_titles(tmp_path: Path):
     assert "\u202e" not in output
     assert r"\u001b" in output
     assert r"\u202e" in output
+
+
+def test_triage_project_root_keeps_resolved_semantic_model(tmp_path: Path):
+    report = _fixture(tmp_path)
+    definition = tmp_path / "model.SemanticModel" / "definition"
+    definition.mkdir(parents=True)
+    resolved_report, model = _report_input(str(tmp_path), None)
+    assert Path(resolved_report) == report.resolve()
+    assert Path(model) == definition.resolve()
+    explicit = tmp_path / "explicit-model"
+    assert Path(_report_input(str(tmp_path), str(explicit))[1]) == explicit.resolve()
+
+
+def test_markdown_escapes_all_untrusted_fields(tmp_path: Path):
+    report = _fixture(tmp_path, moved=True)
+    result = analyze(str(report), run_root=str(tmp_path / "runs"), run_id="unsafe-text")
+    hostile = "x\u001b[2J\u202ehidden\nspoof"
+    result["report"] = hostile
+    result["findings"][0]["recommendation"] = hostile
+    result["findings"][0]["next_step"] = hostile
+    result["findings"][0]["decision_reasons"] = [hostile]
+    output = markdown(result)
+    assert "\u001b" not in output and "\u202e" not in output
+    assert "\nspoof" not in output
+    assert r"\u001b" in output and r"\u202e" in output and r"\nspoof" in output
+    blocked = markdown({"status": "blocked", "blocked_reasons": [hostile]})
+    assert "\u001b" not in blocked and "\u202e" not in blocked and "\nspoof" not in blocked
 
 
 def test_triage_cli_rejects_malformed_explicit_config(tmp_path: Path, capsys):
