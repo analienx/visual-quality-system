@@ -86,6 +86,28 @@ def test_future_package_does_not_inflate_initial_or_deferred_counts() -> None:
     assert "WP-30" in result["next_runnable"]
 
 
+def test_usability_packages_preserve_issue_mapping_and_dependencies() -> None:
+    data = _ledger()
+    packages = {item["id"]: item for item in data["packages"]}
+    issues = {
+        "WP-40": 170, "WP-41": 176, "WP-42": 172, "WP-43": 171,
+        "WP-44": 173, "WP-45": 175, "WP-46": 177, "WP-47": 174,
+        "WP-48": 179, "WP-49": 178, "WP-50": 180,
+    }
+    for identifier, issue in issues.items():
+        assert packages[identifier]["issue"] == issue
+        assert packages[identifier]["stage"] == "S11"
+        assert packages[identifier]["verification"] != "verified"
+    assert packages["WP-43"]["depends_on"] == ["WP-40", "WP-42"]
+    assert packages["WP-44"]["depends_on"] == ["WP-43"]
+    assert packages["WP-45"]["depends_on"] == ["WP-42"]
+    assert packages["WP-47"]["depends_on"] == ["WP-41", "WP-42"]
+    assert packages["WP-49"]["depends_on"] == [
+        "WP-40", "WP-42", "WP-43", "WP-45", "WP-46"
+    ]
+    assert validate(data) == []
+
+
 def test_issue_closure_or_invented_verified_status_cannot_replace_evidence() -> None:
     data = deepcopy(_ledger())
     data["packages"][0]["state"] = "verified"

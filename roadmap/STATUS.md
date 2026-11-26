@@ -5,6 +5,27 @@
 **Machine source:** [work_packages.json](work_packages.json).
 **Baseline:** [BASELINE.md](../docs/BASELINE.md) at `5fda4e5`.
 **State meaning:** [protocol](../docs/LEDGER_AND_AGENT_PROTOCOL.md).
+
+## Usability work packages — 26 November 2026
+
+| Package | Issue | Dependencies | Snapshot |
+| --- | --- | --- | --- |
+| WP-40 | [#170](https://github.com/analienx/visual-quality-system/issues/170) | — | Partial rule correction; shared facts interface review pending |
+| WP-41 | [#176](https://github.com/analienx/visual-quality-system/issues/176) | — | Gate baseline interface review pending |
+| WP-42 | [#172](https://github.com/analienx/visual-quality-system/issues/172) | — | Style policy interface review pending |
+| WP-43 | [#171](https://github.com/analienx/visual-quality-system/issues/171) | WP-40, WP-42 | Planned |
+| WP-44 | [#173](https://github.com/analienx/visual-quality-system/issues/173) | WP-43 | Planned |
+| WP-45 | [#175](https://github.com/analienx/visual-quality-system/issues/175) | WP-42 | Planned |
+| WP-46 | [#177](https://github.com/analienx/visual-quality-system/issues/177) | — | Shared-envelope review in [#149](https://github.com/analienx/visual-quality-system/issues/149) pending |
+| WP-47 | [#174](https://github.com/analienx/visual-quality-system/issues/174) | WP-41, WP-42 | Planned |
+| WP-48 | [#179](https://github.com/analienx/visual-quality-system/issues/179) | — | Desktop authorization and independent render review pending |
+| WP-49 | [#178](https://github.com/analienx/visual-quality-system/issues/178) | WP-40, WP-42, WP-43, WP-45, WP-46 | Planned author pilot |
+| WP-50 | [#180](https://github.com/analienx/visual-quality-system/issues/180) | — | Ledger candidate awaiting independent review |
+
+The committed Contoso example is fictional. The unrelated banking source is pinned and attributed in [#152](https://github.com/analienx/visual-quality-system/issues/152), and its source and data remain outside public VQS commits. Native evidence and author follow-up remain separate milestones.
+
+## Archived initial program
+
 **2026-10-20 architecture correction:** Power BI is now the primary
 independently gated component; Word/DOCX is optional. The historical
 WP-08/Word dependency on the combined-release graph **does not block
