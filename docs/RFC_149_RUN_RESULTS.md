@@ -182,32 +182,55 @@ The following proposal leaves the private receipt producer and reader intact.
 | --- | --- |
 | `schema`, `tool`, `status` | `vqs.run-summary/2`, `vqs.run`, and `verified`, `blocked`, `compact_overflow` or `private_details_required` |
 | `run_id`, `result_ref` | Validated run ID or null. Reference carries verified `schema`, `run_id`, `path`, and `sha256`, or is null if verification failed |
-| `verdict`, `outcome` | Stored values in a verified projection. Both are `blocked` when details are unavailable |
+| `verdict`, `outcome` | `verdict` is `pass`, `fail`, or `blocked`. `outcome` is `accepted`, `accepted_with_waivers`, `proposal_ready`, `regressed`, `improved_not_accepted`, `no_safe_fix`, `not_accepted`, `failed`, or `blocked` |
 | `source_sha256`, `model_sha256` | Verified run-start identities or null when unavailable or inapplicable |
-| `changes` | Verification classification and ordered rows with relative POSIX paths, operation kind, before and after file hashes, and count of observed JSON changes. Include rows only for verified observed changes |
-| `needs_review`, `decision_groups` | Complete answerable questions and groups with stable IDs, safe structural identifiers, question or label text, and each option's `id`, `label` and `effect` |
-| `evidence_blockers` | Stable check and subject identifiers and a classification. They supply no answerable option |
+| `changes` | `{verification, files}`. `verification` is `verified`, `not_run`, `blocked`, or `unavailable`. Each projected file is `{change_id, kind, before_sha256, after_sha256, json_change_count}` with `kind` in `add`, `delete`, `modify`. A missing add/delete side is null. Hash the canonical private file record for `change_id`. Neither paths nor changed values are projected |
+| `needs_review`, `decision_groups` | Questions are `{decision_id, check, question, options}`. Groups are `{decision_id, label, members, options}`. Each option is `{id, label, effect}` with effect `apply`, `defer`, or `waive`. `members` is the list of question IDs |
+| `evidence_blockers` | Rows `{check, blocker_id, classification}`. Hash the canonical private blocker record for `blocker_id`. `classification` is `unsupported` |
 | `decision_source_sha256` | Digest required by `vqs.decision-answers/1`, or null |
-| `adopt` | Null or `{tool, run_id, scope, owner_approval_required}` for the verified repair child. The caller reuses the invocation's private run root |
-| `counts`, `digests` | Question, group, blocker and observed-change row counts and canonical SHA-256 digests keyed by collection name |
-| `reason_code` | Null in the normal response or a fixed classification for blocked/private/overflow responses |
+| `adopt` | Null or `{tool: vqs_promote, run_id, scope: static, owner_approval_required: true}` for the verified repair child. The caller reuses the invocation's private run root |
+| `counts`, `digests` | Both objects have exactly `needs_review`, `decision_groups`, `evidence_blockers`, and `changes`. Counts are nonnegative integers. Digests are lowercase SHA-256 |
+| `reason_code` | Null, `receipt_missing`, `receipt_unverifiable`, `unsupported_result_shape`, `unsafe_display_fields`, or `response_over_budget` |
 
-All keys appear in every response. A blocked response uses null or empty
-collections for unavailable evidence and adoption. Fixed diagnostics replace
-free-form exceptions, source paths, raw notes, plans, JSON-pointer values,
-raw answers and shell commands. Preserve validated relative change paths.
-Question and option text must pass path and control-character checks. When
-safe output would change the meaning of a question, return
-`private_details_required` with the verified reference and complete counts
-and digests. Both surfaces apply the same field allowlist.
+All listed keys appear in every response. Except for explicitly nullable
+fields, all leaf strings and collections are required. Enforce the existing
+portable run ID constraint and reject controls and path separators in IDs.
+Questions and options keep their original sealed order. Groups sort by
+decision ID and group members and options sort by ID. Blockers sort by
+`blocker_id`. Changes follow the private receipt's normalized path order.
+The canonical inputs for counts and digests are the full ordered question and
+group projections, full ordered blocker projection and full verified file
+projection respectively, before any field safety or byte-budget suppression.
+Use the private receipt canonical JSON encoding for every hash, including the
+empty aggregate array when a collection has zero entries. Exclude unverified
+file rows from both the projection and its aggregate.
+
+Both surfaces use the same allowlist and emit no filesystem paths in display
+fields. The fixed `result_ref.path` is the literal receipt name `result.json`.
+Do not copy exception messages, source or candidate paths, raw notes, plans,
+JSON-pointer values, raw answers, shell commands or status prose. A question
+or option is displayable only with no slash or backslash, drive prefix,
+Unicode controls, bidi format characters or line/paragraph separators. Treat
+embedded path position and malformed text as unsafe. A failing display field
+suppresses the full set of detailed rows, rather than altering the choice.
+
+### Response states
+
+| Status | Reason | Identity and aggregates | Details and adoption | Verdict and CLI exit |
+| --- | --- | --- | --- | --- |
+| `verified` | null | Verified reference, available digests, original aggregates | All projected lists. `adopt` is conditional | Stored verdict and outcome. `pass` 0, `fail` 1, `blocked` 2 |
+| `blocked` | `receipt_missing` for absent reference, `receipt_unverifiable` for verification failure, `unsupported_result_shape` for invalid enum, output shape, or compact-safe run ID | Safe invocation ID if available, otherwise null. Null reference and source/model/decision digests. Zero counts and empty-array digests | Empty lists, unavailable changes, null `adopt` | `blocked`, `blocked`, 2 |
+| `private_details_required` | `unsafe_display_fields` | Verified reference, available digests, original aggregates | Empty lists, unavailable changes, null `adopt` | `blocked`, `blocked`, 2 |
+| `compact_overflow` | `response_over_budget` | Verified reference, available digests, original aggregates | Empty lists, unavailable changes, null `adopt` | `blocked`, `blocked`, 2 |
 
 The budget is 6,000 bytes for indented UTF-8 JSON and its ending LF. If the
-complete response exceeds it, return `compact_overflow`, retain the verified
-reference and original counts and digests, omit detailed rows and disable
-adoption. Questions and their options are presented in full or unavailable.
-Adoption guidance requires current source, model and candidate identities,
-a verified change set, a sealed repair child, and the applicable acceptance
-prerequisites. Promotion still requires explicit owner approval.
+complete safe response exceeds it, apply the overflow state above. Define a
+bounded compact run ID of at most 96 UTF-8 bytes so every fallback can fit.
+Apply display safety before size overflow. Adoption guidance requires current
+source, model where applicable, and candidate identities, verified changes,
+a sealed repair child, stored acceptance, no unresolved or deferred owner
+questions and no evidence blockers. Promotion still requires explicit owner
+approval.
 
 Review the field and version migration above before enabling the new wire
 shape. Tests cover CLI and modern MCP equality, legacy full compatibility,
