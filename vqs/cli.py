@@ -697,27 +697,33 @@ def _run(args) -> int:
     from vqs.coordinator import run_workflow
     from vqs.pipeline import blocked_envelope
 
+    from .compact_result import summarize_verified
+
+    compact = args.command == "fix" or getattr(args, "summary", False)
+
+    def emit(envelope: dict) -> int:
+        return _verdict_exit(summarize_verified(envelope, args.run_root) if compact else envelope)
+
     config, issues = _tool_config(args.config)
     if issues:
-        return _verdict_exit(blocked_envelope("vqs.run", issues))
+        return emit(blocked_envelope("vqs.run", issues))
     facts = None
     if args.facts is not None:
         try:
             facts = json.loads(args.facts.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError) as exc:
-            return _verdict_exit(blocked_envelope(
+            return emit(blocked_envelope(
                 "vqs.run", [f"unreadable facts file: {exc}"]))
         if not isinstance(facts, dict):
-            return _verdict_exit(blocked_envelope(
+            return emit(blocked_envelope(
                 "vqs.run", ["facts file is not an object"]))
     decisions = None
     if getattr(args, "decisions", None) is not None:
         try:
             decisions = json.loads(args.decisions.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError) as exc:
-            return _verdict_exit(blocked_envelope(
+            return emit(blocked_envelope(
                 "vqs.run", [f"unreadable decision answers: {exc}"]))
-    from .agent_summary import summarize
     from .source_paths import resolve_project_input
 
     report_path = str(args.report) if args.report is not None else None
@@ -726,7 +732,7 @@ def _run(args) -> int:
         try:
             report_path, model_path = resolve_project_input(report_path, model_path)
         except ValueError as exc:
-            return _verdict_exit(blocked_envelope("vqs.run", [str(exc)]))
+            return emit(blocked_envelope("vqs.run", [str(exc)]))
     envelope = run_workflow(
         report_dir=report_path,
         model_dir=model_path,
@@ -748,12 +754,9 @@ def _run(args) -> int:
                 json.dumps(envelope, indent=2, ensure_ascii=False,
                            default=str) + chr(10), encoding="utf-8")
         except OSError as exc:
-            return _verdict_exit(blocked_envelope(
+            return emit(blocked_envelope(
                 "vqs.run", [f"{type(exc).__name__}: {exc}"]))
-    if args.command == "fix" or getattr(args, "summary", False):
-        print(json.dumps(summarize(envelope), indent=2, ensure_ascii=False))
-        return {"pass": 0, "fail": 1, "blocked": 2}[envelope["verdict"]]
-    return _verdict_exit(envelope)
+    return emit(envelope)
 
 
 def _compare_authoring(args) -> int:

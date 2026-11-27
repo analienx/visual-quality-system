@@ -106,20 +106,18 @@ leaves those pairs unresolved and adoption blocked until the evidence is availab
 
 ### Seeing and adopting the result
 
-A verified run lists every edit in plain terms and gives the one command that
-applies it:
+A verified compact result lists observed changes by opaque ID and digest.
+Read the private `result.json` for file names and before-and-after values.
+An eligible static result includes this adoption descriptor.
 
 ```json
-"changes": [{"page": "Products_brands", "visual": "product-opportunity",
-             "property": "grid.textSize", "from": "11D", "to": "10D"}, "..."],
-"adopt": {"command": "vqs promote --run-root \"...\" --run-id sales-2-repair --owner-approval \"<who: why>\" --scope static",
-          "mcp": {"tool": "vqs_promote", "run_id": "sales-2-repair", "scope": "static"}}
+{"adopt": {"tool": "vqs_promote", "run_id": "sales-2-repair",
+           "scope": "static", "owner_approval_required": true}}
 ```
 
-Run the generated command in **PowerShell** on Windows, or in a POSIX shell
-on Linux/macOS. Windows Command Prompt uses different quoting; open PowerShell
-or use the structured `vqs_promote` MCP arguments there. Replace the owner
-approval placeholder only after the owner explicitly decides to adopt.
+Use the repair `run_id` and the private run root from your original run.
+After explicit owner approval, supply those values and the approval record to
+`vqs promote` or its MCP equivalent `vqs_promote`.
 
 Adopting is the owner's call. It re-checks both digests, replaces the original
 report and keeps it as `<report>.vqs-backup`. Static scope is still not native

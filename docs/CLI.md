@@ -50,13 +50,13 @@ flags. `vqs run` without `--summary` preserves the expert JSON contract.
 Exit codes remain `0` pass, `1` fail and `2` blocked. A no-safe-candidate
 decision is correctly blocked, **not** proof of automatic repair success.
 
-The compact view has a 6,000-byte UTF-8 budget. An `omitted` map counts
-trimmed optional entries; unanswered owner questions are preserved, or the
-result explicitly reports `compact_overflow` instead of partial questions.
-Use `--report-out <file>` on the invocation to save the complete returned
-JSON before answering or auditing. The files in `run_dir` seal the stage
-ledger, not that full envelope; complete-envelope binding remains
-[#149](https://github.com/analienx/visual-quality-system/issues/149).
+The path-free `vqs.run-summary/2` view verifies the private run receipt before
+showing observed changes or owner questions. Its 6,000-byte UTF-8 budget
+preserves complete questions. `compact_overflow` and `private_details_required`
+return the verified `result_ref` and full collection counts and digests. Both
+use exit `2`. Use `vqs decisions template` with the original run root and
+`run_id` to retrieve the choices privately. Use `--report-out <file>` to save
+the complete private envelope for local auditing. [Receipt contract](RFC_149_RUN_RESULTS.md)
 
 The clean wheel embeds the previously approved, SHA-attested Microsoft authoring
 skill. `vqs doctor` checks that skill and the pinned CLI together before an

@@ -545,7 +545,8 @@ def test_cli_template_and_answer_round_trip(tmp_path: Path, capsys) -> None:
     assert main(["fix", pbip, "--run-root", runs, "--run-id", "f1",
                  "--authoring-backend", "direct", "--config", str(config)]) == 2
     first = json.loads(capsys.readouterr().out)
-    assert first["needs_review"][0]["options"]
+    assert first["counts"]["needs_review"] > 0
+    assert first["result_ref"]["run_id"] == "f1"
     out = tmp_path / "answers.json"
     assert main(["decisions", "template", "--run-root", runs, "--run-id", "f1",
                  "--out", str(out)]) == 0
@@ -563,8 +564,11 @@ def test_cli_template_and_answer_round_trip(tmp_path: Path, capsys) -> None:
                  "--config", str(config)]) == 0
     done = json.loads(capsys.readouterr().out)
     assert done["outcome"] == "accepted_with_waivers"
-    assert done["waived"] == [GRAIN]
-    assert done["candidate_status"] == "verified"
+    from vqs.result_store import read_result
+
+    summary = read_result(Path(runs) / "f2", current=True)["envelope"]["summary"]
+    assert summary["waived_findings"] == [GRAIN]
+    assert summary["candidate_status"]["status"] == "verified"
 
 
 def test_mcp_run_accepts_inline_decisions(monkeypatch) -> None:
@@ -604,11 +608,9 @@ def test_check_is_waived_only_when_every_subject_is_waived() -> None:
 
 def test_fix_result_lists_changes_and_a_working_adopt_step(tmp_path: Path,
                                                            capsys) -> None:
-    """A verified candidate must be legible (what changed) and adoptable
-    (one owner command), without the caller guessing internal run ids."""
-    import shlex
-
+    """The compact result supplies observed changes and the repair run ID."""
     from vqs.cli import main
+    from vqs.result_store import read_result
 
     project = tmp_path / "proj"
     shutil.copytree(REPORT.parent, project)
@@ -620,7 +622,7 @@ def test_fix_result_lists_changes_and_a_working_adopt_step(tmp_path: Path,
     assert main(["fix", pbip, "--run-root", runs, "--run-id", "a1",
                  "--authoring-backend", "direct", "--config", str(config)]) == 2
     first = json.loads(capsys.readouterr().out)
-    assert first["changes"] == [] and first["adopt"] is None
+    assert first["changes"]["files"] == [] and first["adopt"] is None
     out = tmp_path / "answers.json"
     main(["decisions", "template", "--run-root", runs, "--run-id", "a1",
           "--out", str(out)])
@@ -634,13 +636,16 @@ def test_fix_result_lists_changes_and_a_working_adopt_step(tmp_path: Path,
                  "--authoring-backend", "direct", "--decisions", str(out),
                  "--config", str(config)]) == 0
     done = json.loads(capsys.readouterr().out)
-    assert len(done["changes"]) == 7
-    assert {"page", "visual", "property", "from", "to"} <= set(done["changes"][0])
-    assert {c["to"] for c in done["changes"]} == {"10D"}
-    argv = shlex.split(done["adopt"]["command"].replace("<who: why>", "owner: ok"))
-    assert argv[:2] == ["vqs", "promote"]
+    receipt = read_result(Path(runs) / "a2", current=True)
+    assert done["changes"]["verification"] == "verified"
+    assert len(done["changes"]["files"]) == len(receipt["changes"]["files"]) > 0
+    assert {c["value"] for c in receipt["envelope"]["plan"]["operations"]} == {"10D"}
+    adopt = done["adopt"]
+    assert set(adopt) == {"tool", "run_id", "scope", "owner_approval_required"}
+    argv = ["promote", "--run-root", runs, "--run-id", adopt["run_id"],
+            "--owner-approval", "owner: ok", "--scope", adopt["scope"]]
     before = (project / "Contoso Retail.Report").stat().st_mtime_ns
-    assert main(argv[1:]) == 0
+    assert main(argv) == 0
     capsys.readouterr()
     assert (project / "Contoso Retail.Report.vqs-backup").is_dir()
     assert (project / "Contoso Retail.Report").stat().st_mtime_ns != before

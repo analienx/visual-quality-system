@@ -1,0 +1,153 @@
+"""Path-free compact CLI and MCP projection of a current sealed result."""
+from __future__ import annotations
+
+import re
+import unicodedata
+from pathlib import Path
+from typing import Any
+
+from .agent_summary import COMPACT_BUDGET_BYTES, _answered_ids, _compact_bytes
+from .repair.decisions import partition_decisions, typography_groups
+from .result_store import RESULT, ReceiptError, _name, canonical, read_result
+from .run_store import digest_bytes
+
+SCHEMA = "vqs.run-summary/2"
+_COLLECTIONS = ("needs_review", "decision_groups", "evidence_blockers", "changes")
+_OUTCOMES = {"accepted", "accepted_with_waivers", "proposal_ready", "regressed",
+             "improved_not_accepted", "no_safe_fix", "not_accepted", "failed", "blocked"}
+_CONTROL = frozenset({"Cc", "Cf", "Cs", "Zl", "Zp"})
+
+
+def _hash(value: Any) -> str:
+    return digest_bytes(canonical(value))
+
+
+def _displayable(value: object) -> bool:
+    if not isinstance(value, str) or not value:
+        return False
+    normalized = unicodedata.normalize("NFKC", value)
+    return (not re.search(r"[/\\]|(?<![A-Za-z0-9])[A-Za-z]:", normalized)
+            and not any(unicodedata.category(char) in _CONTROL for char in value))
+
+
+def _portable_run_id(value: object) -> str | None:
+    if not _displayable(value):
+        return None
+    assert isinstance(value, str)
+    try:
+        return _name(value) if len(value.encode("utf-8")) <= 96 else None
+    except ValueError:
+        return None
+
+
+def _empty_details() -> dict:
+    return {"needs_review": [], "decision_groups": [], "evidence_blockers": [],
+            "changes": {"verification": "unavailable", "files": []}, "adopt": None}
+
+
+def _blocked(rid: str | None, reason: str) -> dict:
+    return {"schema": SCHEMA, "tool": "vqs.run", "status": "blocked", "reason_code": reason,
+            "verdict": "blocked", "outcome": "blocked", "run_id": rid,
+            "result_ref": None, "source_sha256": None, "model_sha256": None,
+            "decision_source_sha256": None, "counts": dict.fromkeys(_COLLECTIONS, 0),
+            "digests": dict.fromkeys(_COLLECTIONS, _hash([])), **_empty_details()}
+
+
+def _options(record: dict) -> list[dict]:
+    return [{key: option[key] for key in ("id", "label", "effect")}
+            for option in record["options"]]
+
+
+def _display_values(rows: list[dict]):
+    for row in rows:
+        for key, value in row.items():
+            if key == "options":
+                yield from _display_values(value)
+            elif key == "members":
+                yield from value
+            else:
+                yield value
+
+
+def _adoption(payload: dict, questions: list[dict], blockers: list[dict], triage: dict) -> dict | None:
+    envelope = payload["envelope"]
+    summary = envelope["summary"]
+    identities = payload["identities"]
+    if (envelope["scope"] != "static" or envelope["verdict"] != "pass"
+            or summary.get("acceptance") is not True or questions or blockers
+            or triage.get("deferred_ids") or payload["changes"]["verification"] != "verified"
+            or identities["run_start"]["status"] != "verified"
+            or identities["candidate"]["status"] != "verified"):
+        return None
+    repair = next((run for run in payload["child_runs"]
+                   if run["stage"] == "repair" and run["status"] == "completed"), None)
+    if repair and (rid := _portable_run_id(repair["run_id"])):
+        return {"tool": "vqs_promote", "run_id": rid, "scope": "static",
+                "owner_approval_required": True}
+    return None
+
+
+def _project(payload: dict, reference: dict) -> dict:
+    envelope = payload["envelope"]
+    summary = envelope["summary"]
+    triage = summary.get("repair_triage", {})
+    questions, blockers = partition_decisions(triage.get("decisions", []), triage.get("evidence_blockers"))
+    decision_log = summary.get("owner_decisions") or {}
+    answered = _answered_ids({"owner_decisions": decision_log.get("answered", [])})
+    questions = [question for question in questions if question["decision_id"] not in answered]
+    needs_review = [{key: item[key] for key in ("decision_id", "check", "question")}
+                    | {"options": _options(item)} for item in questions]
+    groups = [{key: item[key] for key in ("decision_id", "label", "members")}
+              | {"options": _options(item)} for item in typography_groups(questions)]
+    evidence = sorted(({"check": item["check"], "blocker_id": _hash(item), "classification": "unsupported"}
+                       for item in blockers), key=lambda item: item["blocker_id"])
+    verification = payload["changes"]["verification"]
+    files = [{key: item[key] for key in ("kind", "before_sha256", "after_sha256")}
+             | {"change_id": _hash(item), "json_change_count": len(item["json_changes"])}
+             for item in payload["changes"]["files"]] if verification == "verified" else []
+    verdict, outcome = envelope["verdict"], envelope["outcome"]
+    source = payload["identities"]["run_start"]
+    source_sha256, model_sha256 = ((source["source_sha256"], source["model_sha256"])
+                                  if source["status"] == "verified" else (None, None))
+    decision_source = triage.get("decision_source_sha256")
+    if outcome not in _OUTCOMES or (decision_source is not None and decision_source != source_sha256):
+        raise ValueError("unsupported result projection shape")
+    collections = dict(zip(_COLLECTIONS, (needs_review, groups, evidence, files), strict=True))
+    result = {"schema": SCHEMA, "tool": "vqs.run", "status": "verified", "reason_code": None,
+              "verdict": verdict, "outcome": outcome, "run_id": reference["run_id"], "result_ref": reference,
+              "source_sha256": source_sha256, "model_sha256": model_sha256,
+              "decision_source_sha256": decision_source, "needs_review": needs_review,
+              "decision_groups": groups, "evidence_blockers": evidence,
+              "changes": {"verification": verification, "files": files},
+              "counts": {name: len(rows) for name, rows in collections.items()},
+              "digests": {name: _hash(rows) for name, rows in collections.items()},
+              "adopt": _adoption(payload, questions, blockers, triage)}
+    if not all(_displayable(value) for value in _display_values(needs_review + groups + evidence)):
+        status, reason = "private_details_required", "unsafe_display_fields"
+    elif _compact_bytes(result) > COMPACT_BUDGET_BYTES:
+        status, reason = "compact_overflow", "response_over_budget"
+    else:
+        return result
+    return {**result, **_empty_details(), "status": status, "reason_code": reason,
+            "verdict": "blocked", "outcome": "blocked"}
+
+
+def summarize_verified(envelope: dict, run_root: str | Path) -> dict:
+    """Verify a result from the caller's private store before emitting evidence."""
+    rid = _portable_run_id(envelope.get("run_id"))
+    ref = envelope.get("result_ref")
+    if ref is None:
+        return _blocked(rid, "receipt_missing")
+    if rid is None:
+        return _blocked(None, "unsupported_result_shape")
+    try:
+        payload = read_result(Path(run_root) / rid, current=True)
+        expected = {"schema": RESULT, "run_id": rid, "path": "result.json", "sha256": _hash(payload)}
+        if ref != expected:
+            return _blocked(rid, "receipt_unverifiable")
+    except (ReceiptError, OSError, TypeError, ValueError):
+        return _blocked(rid, "receipt_unverifiable")
+    try:
+        return _project(payload, expected)
+    except (AttributeError, KeyError, TypeError, ValueError, UnicodeError, RecursionError):
+        return _blocked(rid, "unsupported_result_shape")

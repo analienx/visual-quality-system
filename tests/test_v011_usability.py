@@ -181,9 +181,9 @@ def test_vqs_fix_cli_accepts_pbip_and_returns_small_result(tmp_path, capsys):
     j = json.loads(output)
     assert exit_code == 2
     assert j["verdict"] == "blocked"
-    assert j["candidate"] is None
-    assert j["needs_review"]
-    assert "evidence" in j and "run_dir" in j
+    assert j["changes"]["files"] == []
+    assert j["counts"]["needs_review"] > 0
+    assert j["result_ref"]["run_id"] == "fix-cli" and "run_dir" not in j
     assert len(output.encode("utf8")) < 6000
 
 
