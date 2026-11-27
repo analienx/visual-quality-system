@@ -127,9 +127,12 @@ def test_base_waiver_does_not_cover_worsening_overflow(geometry_pair):
         assert result["verdict"] == verdict, result.get("reason")
 
 
-@pytest.mark.parametrize("defect", ["legacy", "policy", "edges", "nan", "pair", "duplicate"])
+@pytest.mark.parametrize("defect", [
+    "legacy", "policy", "edges", "nan", "pair", "duplicate", "kind", "truncated",
+])
 def test_gate_blocks_unprovable_saved_geometry(geometry_pair, tmp_path, capsys, defect):
     base, head = geometry_pair
+    _set_position(base, "cardx", x=-1)
     baseline = tmp_path / "baseline.json"
     assert main(["gate", str(base), "--emit-baseline", str(baseline)]) == 0
     capsys.readouterr()
@@ -144,8 +147,14 @@ def test_gate_blocks_unprovable_saved_geometry(geometry_pair, tmp_path, capsys, 
         doc["geometry"]["overflow"][0]["edges"]["left"] = float("nan")
     elif defect == "pair":
         doc["geometry"]["overlaps"].pop()
-    else:
+    elif defect == "duplicate":
         doc["geometry"]["overflow"].append(doc["geometry"]["overflow"][0])
+    elif defect == "kind":
+        doc["items"][0]["check"] = "some.other_rule"
+    else:
+        doc["items"].clear()
+        doc["geometry"]["overflow"].clear()
+        doc["geometry"]["overlaps"].clear()
     baseline.write_text(json.dumps(doc), encoding="utf-8")
     assert main(["gate", str(head), "--baseline", str(baseline)]) == 2
     assert json.loads(capsys.readouterr().out)["reason"]

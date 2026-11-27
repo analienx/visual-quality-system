@@ -28,7 +28,6 @@ import hashlib
 import json
 import math
 import tempfile
-from itertools import combinations
 from pathlib import Path
 from typing import Any
 
@@ -142,6 +141,7 @@ def _geometry(facts: Any) -> dict[str, Any]:
             overlaps.append({"subject": f"{_OVERLAP}|page={page}|pair={pair[0]}+{pair[1]}",
                              "page": page, "pair": pair, "area": 0.0 if background else area})
     return {"status": "ok", "semantics": GEOMETRY_SEMANTICS, "units": GEOMETRY_UNITS,
+            "visual_count": len(overflow), "pair_count": len(overlaps),
             "overflow": overflow, "overlaps": overlaps}
 
 
@@ -349,9 +349,14 @@ def _validate_baseline_v2(data: dict[str, Any]) -> str | None:
             or not isinstance(geometry.get("overflow"), list)
             or not isinstance(geometry.get("overlaps"), list)):
         return "baseline geometry is missing or uses unsupported semantics"
+    if (type(geometry.get("visual_count")) is not int
+            or type(geometry.get("pair_count")) is not int
+            or geometry["visual_count"] != len(geometry["overflow"])
+            or geometry["pair_count"] != len(geometry["overlaps"])):
+        return "baseline geometry inventory is incomplete"
     visuals: dict[str, set[str]] = {}
     subjects = set()
-    positive = set()
+    positive = {}
     for record in geometry["overflow"]:
         if not isinstance(record, dict):
             return "baseline overflow record is malformed"
@@ -366,9 +371,10 @@ def _validate_baseline_v2(data: dict[str, Any]) -> str | None:
         subjects.add(subject)
         visuals.setdefault(page, set()).add(visual)
         if any(edges.values()):
-            positive.add(subject)
-    expected = {(page, a, b) for page, ids in visuals.items()
-                for a, b in combinations(sorted(ids), 2)}
+            positive[subject] = _OVERFLOW
+    expected_pairs = sum(len(ids) * (len(ids) - 1) // 2 for ids in visuals.values())
+    if len(geometry["overlaps"]) != expected_pairs:
+        return "baseline geometry is missing measured visual pairs"
     for record in geometry["overlaps"]:
         if not isinstance(record, dict):
             return "baseline overlap record is malformed"
@@ -380,14 +386,12 @@ def _validate_baseline_v2(data: dict[str, Any]) -> str | None:
         a, b = pair
         subject = f"{_OVERLAP}|page={page}|pair={a}+{b}"
         if (record.get("subject") != subject or subject in subjects
-                or (page, a, b) not in expected):
+                or a >= b or page not in visuals
+                or a not in visuals[page] or b not in visuals[page]):
             return "baseline overlap subject is invalid or duplicate"
         subjects.add(subject)
-        expected.remove((page, a, b))
         if record["area"]:
-            positive.add(subject)
-    if expected:
-        return "baseline geometry is missing measured visual pairs"
+            positive[subject] = _OVERLAP
     items = data["items"]
     item_subjects = set()
     for item in items:
@@ -395,10 +399,11 @@ def _validate_baseline_v2(data: dict[str, Any]) -> str | None:
         if (not isinstance(subject, str) or not subject or subject in item_subjects
                 or not isinstance(check, str) or not check or status not in _GATED):
             return "baseline finding is malformed or duplicate"
-        if check in (_OVERLAP, _OVERFLOW) and (status != "fail" or subject not in positive):
+        if (check in (_OVERLAP, _OVERFLOW) or subject in positive) and (
+                status != "fail" or positive.get(subject) != check):
             return "baseline geometry disagrees with failing findings"
         item_subjects.add(subject)
-    if not positive <= item_subjects:
+    if not positive.keys() <= item_subjects:
         return "baseline geometry is missing failing findings"
     return None
 
