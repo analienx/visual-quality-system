@@ -21,6 +21,8 @@ JSON_LIMIT = 32 * 1024 * 1024
 LOG_LIMIT = 2 * JSON_LIMIT
 DIFF_FILE_LIMIT = JSON_LIMIT
 DIFF_TOTAL_LIMIT = 2 * DIFF_FILE_LIMIT
+DIFF_ENTRY_LIMIT = 32_768
+DIFF_PATH_LIMIT = 4_096
 TERMINAL = {"completed": "pass", "failed": "fail", "blocked": "blocked"}
 CHILDREN = {"review": "vqs.check/1", "remeasure": "vqs.check/1",
             "repair": "vqs.repair/1", "verify": "vqs.verify-runtime/1"}
@@ -206,24 +208,32 @@ def _json_side(value: Any, absent: Any) -> dict:
     return {"present": False} if value is absent else {"present": True, "value": value}
 
 
-def _inventory(root: Path) -> dict[str, Path]:
+def _inventory(root: Path, entry_budget: int, byte_budget: int) -> tuple[dict[str, Path], int, int]:
     _physical(root, directory=True)
     files: dict[str, Path] = {}
     seen: set[str] = set()
     stack = [root]
     while stack:
-        for path in stack.pop().iterdir():
-            rel = path.relative_to(root).as_posix()
-            _require(rel.casefold() not in seen, "case-colliding report paths")
-            seen.add(rel.casefold())
-            info = path.lstat()
-            if stat.S_ISDIR(info.st_mode):
-                _physical(path, directory=True)
-                stack.append(path)
-            else:
-                _physical(path)
-                files[rel] = path
-    return files
+        with os.scandir(stack.pop()) as entries:
+            for entry in entries:
+                entry_budget -= 1
+                _require(entry_budget >= 0, "candidate diff entry limit exceeded")
+                path = Path(entry.path)
+                rel = path.relative_to(root).as_posix()
+                path_bytes = len(rel.encode("utf-8"))
+                _require(path_bytes <= DIFF_PATH_LIMIT, "candidate diff path size limit exceeded")
+                byte_budget -= path_bytes + 2
+                _require(byte_budget >= 0, "candidate diff input size limit exceeded")
+                folded = rel.casefold()
+                _require(folded not in seen, "case-colliding report paths")
+                seen.add(folded)
+                if entry.is_dir(follow_symlinks=False):
+                    _physical(path, directory=True)
+                    stack.append(path)
+                else:
+                    _physical(path)
+                    files[rel] = path
+    return files, entry_budget, byte_budget
 
 
 def _pointer(path: tuple) -> str:
@@ -233,10 +243,10 @@ def _pointer(path: tuple) -> str:
 def _observe_diff(original: Path, candidate: Path) -> tuple[list[dict], str, str]:
     from .repair.regress import _MISSING, _diff_paths, _node_at
 
-    before, after = _inventory(original), _inventory(candidate)
+    before, entries, remaining = _inventory(original, DIFF_ENTRY_LIMIT, DIFF_TOTAL_LIMIT)
+    after, _, remaining = _inventory(candidate, entries, remaining)
     trees = [hashlib.sha256(), hashlib.sha256()]
     files = []
-    remaining = DIFF_TOTAL_LIMIT
     for rel in sorted(before.keys() | after.keys()):
         contents = []
         for tree, paths in zip(trees, (before, after), strict=True):

@@ -259,9 +259,25 @@ def test_observed_diff_limits_total_input_across_both_trees(tmp_path, monkeypatc
     original.write_bytes(b"a" * 16)
     changed.write_bytes(b"b" * 16)
     monkeypatch.setattr(result_store, "DIFF_FILE_LIMIT", 16)
-    monkeypatch.setattr(result_store, "DIFF_TOTAL_LIMIT", 32)
+    total = 2 * (len(original.name.encode("utf-8")) + 2 + 16)
+    monkeypatch.setattr(result_store, "DIFF_TOTAL_LIMIT", total)
     files, _, _ = result_store._observe_diff(before, after)
     assert [file["path"] for file in files] == ["asset.png"]
-    monkeypatch.setattr(result_store, "DIFF_TOTAL_LIMIT", 31)
+    monkeypatch.setattr(result_store, "DIFF_TOTAL_LIMIT", total - 1)
     with pytest.raises(ReceiptError, match="size limit exceeded"):
+        result_store._observe_diff(before, after)
+
+
+@pytest.mark.parametrize(("limit", "error"), [("DIFF_ENTRY_LIMIT", "entry limit"),
+                                             ("DIFF_PATH_LIMIT", "path size limit"),
+                                             ("DIFF_TOTAL_LIMIT", "input size limit")])
+def test_empty_files_still_consume_inventory_budget(tmp_path, monkeypatch, limit, error):
+    before, after = tmp_path / "original", tmp_path / "candidate"
+    before.mkdir()
+    after.mkdir()
+    (before / "seed.png").touch()
+    (after / "seed.png").touch()
+    (after / "additional.png").touch()
+    monkeypatch.setattr(result_store, limit, 2)
+    with pytest.raises(ReceiptError, match=error):
         result_store._observe_diff(before, after)
