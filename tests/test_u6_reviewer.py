@@ -294,13 +294,18 @@ def _unmix_typography(report: Path) -> None:
 
 def _run_review(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
                 reviewer: object, run_id: str,
-                fixer_id: str = FIXER) -> dict:
+                fixer_id: str = FIXER, *, bind_model: bool = True) -> dict:
     report = tmp_path / "Live.Report"
     shutil.copytree(FIXTURES / "mini_report", report)
+    model = None
+    if bind_model:
+        model = tmp_path / "Live.SemanticModel"
+        shutil.copytree(FIXTURES / "mini_model", model)
     _unmix_typography(report)
     _ready(monkeypatch)
     _stub_capture(monkeypatch)
-    return run_workflow(report_dir=str(report), mode="review",
+    return run_workflow(report_dir=str(report), model_dir=str(model) if model is not None else None,
+                        mode="review",
                         scope="desktop", config=_desktop_config(),
                         run_root=str(tmp_path / "runs"), run_id=run_id,
                         pid=4242, fixer_id=fixer_id, reviewer=reviewer)
@@ -361,6 +366,15 @@ def test_coordinator_reviewer_fail_fails_acceptance_not_execution(
     assert envelope["summary"]["visual_acceptance"]["status"] == "fail"
     assert envelope["verdict"] == "fail"
     assert envelope["summary"]["outcome"] == "not_accepted"
+
+
+def test_coordinator_review_blocks_when_source_model_is_unbound(tmp_path, monkeypatch):
+    reviewer = _SyntheticReviewer(observations=[
+        {"page_id": "P1", "check": "synthetic-layout-reviewed", "verdict": "pass"}])
+    envelope = _run_review(tmp_path, monkeypatch, reviewer, "u6-missing-model", bind_model=False)
+    assert _stages(envelope)["handoff"]["status"] == "pass"
+    assert envelope["verdict"] == "blocked"
+    assert envelope["summary"]["acceptance"] is False
 
 
 def test_coordinator_blocked_observation_blocks_handoff(
