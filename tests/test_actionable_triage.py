@@ -70,6 +70,23 @@ def test_triage_names_literal_titles_and_keeps_visual_ids(tmp_path: Path):
     issue = next(item for item in result["findings"]
                  if item["check"] == "layout.visuals_within_page")
     assert any("Revenue's trend (titlebox)" in label for label in issue["visual_labels"])
+    assert "Revenue's trend (titlebox)" in markdown(result)
+
+
+def test_markdown_shows_blocker_and_owner_decision_for_same_check(tmp_path: Path):
+    report = _fixture(tmp_path, moved=True)
+    result = analyze(str(report), run_root=str(tmp_path / "runs"), run_id="mixed")
+    finding = result["findings"][0]
+    finding["visual_labels"] = [f"Label ({i})" for i in range(5)]
+    finding["decision_count"] = 1
+    result["decisions"] = [
+        {"check": finding["check"], "status": "unsupported", "reason": "Missing interaction evidence"},
+        {"check": finding["check"], "status": "needs_owner_decision", "reason": "Choose the preferred layout"},
+    ]
+    output = markdown(result)
+    assert "Label (3) (+1 more; use --format json)" in output
+    assert "1 owner decision — Choose the preferred layout" in output
+    assert "Evidence needed — Missing interaction evidence" in output
 
 
 def test_triage_labels_use_visual_directory_for_location(tmp_path: Path):

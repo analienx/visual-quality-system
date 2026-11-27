@@ -365,7 +365,7 @@ def markdown(report: dict[str, Any]) -> str:
             return code(text)
         # These values are rendered as Markdown text, not markup. Escaping
         # also prevents report-derived image links from triggering fetches.
-        return "".join("\\" + char if char in r"\`*_[]()!<>" else char
+        return "".join("\\" + char if char in r"\`*_[]!<>" else char
                        for char in text)
 
     if report.get("status") != "diagnosed":
@@ -407,8 +407,18 @@ def markdown(report: dict[str, Any]) -> str:
                 "(candidate only; not applied)")
         if len(f["proposals"]) > 3:
             lines.append(f"   - +{len(f['proposals']) - 3} more candidate edits in JSON")
-        if f["decision_reasons"]:
-            lines.append(f"   - Blocker: {safe(f['decision_reasons'][0])}")
+        held = [item for item in report["decisions"] if item.get("check") == f["check"]]
+        if f["decision_count"]:
+            reason = next((item.get("reason") for item in held
+                           if item.get("status") == "needs_owner_decision" and item.get("reason")), None)
+            count = f["decision_count"]
+            label = "decision" if count == 1 else "decisions"
+            detail = f" — {safe(reason)}" if reason else ""
+            lines.append(f"   - {count} owner {label}{detail}")
+        blocker = next((item.get("reason") for item in held
+                        if item.get("status") != "needs_owner_decision" and item.get("reason")), None)
+        if blocker:
+            lines.append(f"   - Evidence needed — {safe(blocker)}")
     remaining = len(report["findings"]) - 3
     if remaining > 0:
         lines.append(f"\n{remaining} more finding(s); use --format json for the full list.")
