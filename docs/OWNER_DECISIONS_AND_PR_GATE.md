@@ -28,8 +28,9 @@ overwrite an existing file.
 
 ### 1. What a question looks like
 
-Real output for the committed fictional Contoso report
-(`examples/contoso-retail`), taken from `needs_review` in the `vqs fix` result:
+This example shows a typography question for a source with complete evidence
+and the `design_profile.policies.peer_typography_consistency` option enabled.
+Use the decision ID and options from your own run's `needs_review` output.
 
 ```json
 {
@@ -52,7 +53,8 @@ Real output for the committed fictional Contoso report
 | --- | --- | --- |
 | `size:<literal>` | Font/text-size cohorts whose members are all exactly addressable | Rewrites differing explicit sizes (`format.set_explicit`) and adds the size where a visual inherits it (`format.declare_explicit`, owner-only) |
 | `move:<visual>:<axis>:<value>` | Large or ambiguous overlaps with no automatic nudge | Moves one visual flush to a side of the other; each option is checked in-canvas and overlap-free against every neighbour |
-| `accept` | Every owner decision | Records an owner waiver for exactly that finding subject |
+| `accept` | Individual questions that offer a waiver | Records an owner waiver for exactly that finding subject |
+| `defer` | An answerable question you want to revisit | Keeps the question open without applying an edit or recording a waiver |
 
 Values come only from what the report already declares. VQS never invents a
 size that none of the visuals uses.
@@ -96,10 +98,11 @@ them when reading answers.
 4. The summary reports `owner_decisions` (who chose what), `waived_findings`
    and the usual `resolved_findings` / `remaining_findings`.
 
-On the Contoso report, answering four size questions and accepting the
-duplicate breakdown produces exit `0`, a **verified** candidate with exactly 7
-declared PBIR changes, typography resolved, no regressions and the original
-untouched.
+Typography and the 15% KPI row-height rule are both off by default. To see the
+answer and candidate workflow with complete source evidence, use the twin-card
+fixture in `tests/test_review_followups.py`. In the committed fictional Contoso
+report, some visual pairs require more evidence. Answering an existing question
+leaves those pairs unresolved and adoption blocked until the evidence is available.
 
 ### Seeing and adopting the result
 
