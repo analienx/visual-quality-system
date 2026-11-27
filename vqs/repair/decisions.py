@@ -33,6 +33,7 @@ ANSWERS_SCHEMA = "vqs.decision-answers/1"
 ACCEPT = "accept"
 DEFER = "defer"
 _DEFER_LABEL = "Defer this decision and keep it open"
+_TYPOGRAPHY = "typography.format_declaration_consistency"
 _MAX_ANSWERS = 500
 _MAX_NOTE = 2000
 
@@ -142,13 +143,16 @@ def public_view(decision: dict[str, Any]) -> dict[str, Any]:
             ("decision_id", "check", "status", "reason", "page", "visual",
              "cohort", "pair", "question") if key in decision}
     if isinstance(decision.get("options"), list):
-        view["options"] = [
-            {"id": option["id"], "effect": option["effect"],
-             "label": option["label"],
-             "edits": (len(option["operations"])
-                       if isinstance(option.get("operations"), list)
-                       else option.get("edits", 0))}
-            for option in decision["options"]]
+        options = []
+        for option in decision["options"]:
+            operations = option.get("operations")
+            projected = {"id": option["id"], "effect": option["effect"], "label": option["label"],
+                         "edits": len(operations) if isinstance(operations, list)
+                         else option.get("edits", 0)}
+            if decision.get("check") == _TYPOGRAPHY and (value := _font_value(option)):
+                projected["typography_value"] = value
+            options.append(projected)
+        view["options"] = options
     return view
 
 
@@ -223,16 +227,35 @@ def partition_decisions(records: Any, blockers: Any = None) -> tuple[list[dict],
     return [item for ident, item in questions.items() if ident not in invalid_ids], list(unique.values())
 
 
+def _font_value(option: dict) -> str | None:
+    if option["effect"] != "apply" or not option["id"].startswith("size:"):
+        return None
+    value = option["id"].removeprefix("size:")
+    if not value:
+        return None
+    if "operations" not in option:
+        return value if option.get("typography_value") == value else None
+    operations = option["operations"]
+    if not isinstance(operations, list) or not operations:
+        return None
+    if all(isinstance(op, dict)
+           and op.get("type") in ("format.set_explicit", "format.declare_explicit")
+           and op.get("value") == value and op.get("effective", value) == value
+           for op in operations):
+        return value
+    return None
+
+
 def typography_groups(questions: list[dict]) -> list[dict]:
     """Offer shared typography choices without changing individual authority."""
     members = sorted((item for item in questions
-                      if item.get("check") == "typography.format_declaration_consistency"
+                      if item.get("check") == _TYPOGRAPHY
                       and item.get("cohort")), key=lambda item: item["decision_id"])
     if len(members) < 2:
         return []
-    choices = [{option["id"]: option for option in item["options"]
-                if option["effect"] in ("apply", "defer")} for item in members]
-    common = set.intersection(*(set(options) for options in choices))
+    choices = [{option["id"] for option in item["options"]
+                if option["effect"] == "defer" or _font_value(option)} for item in members]
+    common = set.intersection(*choices)
     if not common:
         return []
     ids = [item["decision_id"] for item in members]
@@ -240,9 +263,11 @@ def typography_groups(questions: list[dict]) -> list[dict]:
     return [{"decision_id": "grp-" + digest[:24],
              "label": "Typography consistency",
              "members": ids,
-             "options": [{key: choices[0][ident][key] for key in ("id", "label", "effect")}
-                         for ident in sorted(common)
-                         if len({options[ident]["effect"] for options in choices}) == 1]}]
+             "options": [{"id": ident,
+                          "label": ("Defer all these questions" if ident == DEFER else
+                                    f"Set each cohort to {ident.removeprefix('size:')}"),
+                          "effect": "defer" if ident == DEFER else "apply"}
+                         for ident in sorted(common)]}]
 
 
 def template(decisions: list[dict[str, Any]],

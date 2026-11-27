@@ -14,7 +14,14 @@ import pytest
 
 from vqs.coordinator import run_workflow as _run_workflow
 from vqs.pbir import source_digest
-from vqs.repair.decisions import ANSWERS_SCHEMA, load, resolve, subject_of, waived_checks
+from vqs.repair.decisions import (
+    ANSWERS_SCHEMA,
+    load,
+    resolve,
+    subject_of,
+    typography_groups,
+    waived_checks,
+)
 from vqs.repair.recipes import RecipeError, bind_operation
 from vqs.repair.regress import _diff_paths
 from vqs.repair.synthesize import synthesize_plan
@@ -209,6 +216,45 @@ def test_group_and_member_answer_conflict_is_atomic(tmp_path):
     assert result["verdict"] == "blocked"
     step = next(stage for stage in result["stages"] if stage["stage"] == "owner_decisions")
     assert "answered twice" in step["reason"]
+    assert step["evidence"]["answered"] == []
+    assert result["summary"]["candidate"] is None
+
+
+def test_group_requires_the_same_verified_font_value_for_every_member():
+    source = "a" * 64
+    decisions = []
+    for index in (1, 2):
+        decisions.append({"status": "needs_owner_decision", "check": TYPO,
+                          "decision_id": f"dec-typography-{index}",
+                          "subject": f"{TYPO}|cohort={index}", "question": "Which size?",
+                          "cohort": str(index), "options": [
+                              {"id": "size:10D", "effect": "apply", "label": "Use 10",
+                               "operations": [{"type": "format.set_explicit",
+                                               "value": "10D", "writes": [f"{index}/visual.json"],
+                                               "path": ["fontSize"]}]}]})
+    (group,) = typography_groups(decisions)
+    answers = {"source_sha256": source, "answers": [
+        {"decision_id": group["decision_id"], "option": "size:10D"}]}
+    assert len(resolve(answers, decisions, source)["operations"]) == 2
+    decisions[1]["options"][0]["operations"][0]["value"] = "11D"
+    assert typography_groups(decisions) == []
+    rejected = resolve(answers, decisions, source)
+    assert rejected["issues"]
+    assert rejected["operations"] == rejected["waived"] == rejected["answered"] == []
+
+
+def test_owner_answer_is_stale_after_policy_change_on_same_source(tmp_path):
+    first = _blocked(tmp_path)
+    answers = _answers(first, lambda _: "accept")
+    result = run_workflow(report_dir=str(REPORT), mode="repair", scope="static",
+                          run_root=str(tmp_path / "runs"), run_id="changed-policy",
+                          authoring_backend="direct", decisions=answers,
+                          config={"design_profile": {"policies": {
+                              "kpi_row_height_15_percent": True}}})
+    assert result["verdict"] == "blocked"
+    step = next(stage for stage in result["stages"] if stage["stage"] == "owner_decisions")
+    assert "stale" in step["reason"]
+    assert step["evidence"]["source_sha256"] == answers["source_sha256"]
     assert step["evidence"]["answered"] == []
     assert result["summary"]["candidate"] is None
 

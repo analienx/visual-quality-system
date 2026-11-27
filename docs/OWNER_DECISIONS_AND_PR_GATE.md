@@ -154,6 +154,10 @@ answers empty. A group can apply a shared setting or defer its members.
 To keep a particular design as intentional, use that question's individual
 `accept` option.
 
+Decision IDs bind to the reviewed source and effective style policy. If
+either changes, generate new questions and collect new answers. Older answer
+files remain readable, and IDs from before policy binding require a refresh.
+
 Choose `defer` to keep a question open. A run can still apply unrelated
 candidate edits and verify them. If deferred questions remain, the run
 withholds acceptance and adoption guidance. A defer-only run with no safe
