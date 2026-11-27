@@ -136,8 +136,9 @@ def test_markdown_cannot_inject_links_or_code_spans(tmp_path: Path):
     result["report"] = hostile
     result["findings"][0]["recommendation"] = hostile
     output = markdown(result)
-    assert hostile not in output
-    assert r"\` \!\[probe\]\(https://tracker.invalid/pixel\)" in output
+    assert "**Report:** `` " + hostile + " ``" in output
+    result["report"] = "https://tracker.invalid/pixel"
+    assert "**Report:** ` https://tracker.invalid/pixel `" in markdown(result)
 
 
 def test_triage_cli_rejects_malformed_explicit_config(tmp_path: Path, capsys):

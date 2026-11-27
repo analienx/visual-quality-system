@@ -7,6 +7,7 @@ an optional typed plan must still pass candidate/CLI/Desktop gates to apply.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -341,6 +342,11 @@ def markdown(report: dict[str, Any]) -> str:
             (f"\\u{ord(char):04x}" if ord(char) <= 0xFFFF else f"\\U{ord(char):08x}")
             if unicodedata.category(char) in _UNSAFE else char
             for char in str(value))
+        # A GFM renderer can link bare addresses even when no link markup was
+        # supplied. Code spans show those values as text.
+        if re.search(r"(?i)https?://|\bwww\.|\S@\S", text):
+            fence = "`" * (1 + max((len(run) for run in re.findall(r"`+", text)), default=0))
+            return f"{fence} {text} {fence}"
         # These values are rendered as Markdown text, not markup. Escaping
         # also prevents report-derived image links from triggering fetches.
         return "".join("\\" + char if char in r"\`*_[]()!<>" else char
