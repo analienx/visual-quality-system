@@ -232,3 +232,36 @@ def test_observed_tree_detects_null_pointer_and_refuses_other_differences(tmp_pa
         pytest.skip("filesystem does not support hardlinks")
     with pytest.raises(ReceiptError, match="unshared file"):
         result_store._observe_diff(before, after)
+
+
+@pytest.mark.parametrize("suffix", [".json", ".png"])
+def test_observed_diff_rejects_oversized_file_before_reading(tmp_path, monkeypatch, suffix):
+    before, after = tmp_path / "original", tmp_path / "candidate"
+    before.mkdir()
+    after.mkdir()
+    changed = after / ("large" + suffix)
+    changed.write_bytes(b"x" * 33)
+    monkeypatch.setattr(result_store, "DIFF_FILE_LIMIT", 32)
+
+    def unexpected_open(*args, **kwargs):
+        pytest.fail("oversized file was opened")
+
+    monkeypatch.setattr(Path, "open", unexpected_open)
+    with pytest.raises(ReceiptError, match="size limit exceeded"):
+        result_store._observe_diff(before, after)
+
+
+def test_observed_diff_limits_total_input_across_both_trees(tmp_path, monkeypatch):
+    before, after = tmp_path / "original", tmp_path / "candidate"
+    before.mkdir()
+    after.mkdir()
+    original, changed = before / "asset.png", after / "asset.png"
+    original.write_bytes(b"a" * 16)
+    changed.write_bytes(b"b" * 16)
+    monkeypatch.setattr(result_store, "DIFF_FILE_LIMIT", 16)
+    monkeypatch.setattr(result_store, "DIFF_TOTAL_LIMIT", 32)
+    files, _, _ = result_store._observe_diff(before, after)
+    assert [file["path"] for file in files] == ["asset.png"]
+    monkeypatch.setattr(result_store, "DIFF_TOTAL_LIMIT", 31)
+    with pytest.raises(ReceiptError, match="size limit exceeded"):
+        result_store._observe_diff(before, after)

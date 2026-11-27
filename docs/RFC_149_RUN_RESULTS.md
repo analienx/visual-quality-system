@@ -118,8 +118,10 @@ The terminal event and stored envelope must agree on that verdict.
 - Independently walk the original and candidate report roots using the same
   relative-path and file-byte universe as repair tree confinement. Reject
   symlinks, junctions, reparse points, hardlinks, nonregular files and
-  case-folding path collisions. Sort normalized POSIX paths. Each changed file
-  records `path`, `kind` (`add`, `delete`, or `modify`), `before_sha256` and
+  case-folding path collisions. Bound each file read to 32 MiB and the input
+  across both trees to 64 MiB, including unchanged files bound by the tree
+  digests. Block when either limit is exceeded. Sort normalized POSIX paths.
+  Each changed file records `path`, `kind` (`add`, `delete`, or `modify`), `before_sha256` and
   `after_sha256`. Only the absent side of an addition or deletion is null.
   Each entry also has `json_changes`, a list sorted by `pointer`. Each
   change carries `pointer`, `before`, and `after`. Use standard JSON Pointer

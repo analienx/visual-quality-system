@@ -19,6 +19,8 @@ RESULT = "vqs.run-result/1"
 PIPELINE = "vqs.run/1"
 JSON_LIMIT = 32 * 1024 * 1024
 LOG_LIMIT = 2 * JSON_LIMIT
+DIFF_FILE_LIMIT = JSON_LIMIT
+DIFF_TOTAL_LIMIT = 2 * DIFF_FILE_LIMIT
 TERMINAL = {"completed": "pass", "failed": "fail", "blocked": "blocked"}
 CHILDREN = {"review": "vqs.check/1", "remeasure": "vqs.check/1",
             "repair": "vqs.repair/1", "verify": "vqs.verify-runtime/1"}
@@ -119,13 +121,13 @@ def _physical(path: Path, *, directory: bool = False) -> os.stat_result:
     return info
 
 
-def _bytes(path: Path, limit: int | None = JSON_LIMIT) -> bytes:
+def _bytes(path: Path, limit: int = JSON_LIMIT) -> bytes:
     seen = _physical(path)
-    _require(limit is None or seen.st_size <= limit, "receipt file size limit exceeded")
+    _require(seen.st_size <= limit, "receipt file size limit exceeded")
     with path.open("rb") as stream:
         _require(os.path.samestat(seen, os.fstat(stream.fileno())), "receipt path changed")
-        raw = stream.read() if limit is None else stream.read(limit + 1)
-    _require(limit is None or len(raw) <= limit, "receipt file size limit exceeded")
+        raw = stream.read(seen.st_size + 1)
+    _require(len(raw) == seen.st_size, "receipt file size changed during read")
     return raw
 
 
@@ -234,13 +236,19 @@ def _observe_diff(original: Path, candidate: Path) -> tuple[list[dict], str, str
     before, after = _inventory(original), _inventory(candidate)
     trees = [hashlib.sha256(), hashlib.sha256()]
     files = []
+    remaining = DIFF_TOTAL_LIMIT
     for rel in sorted(before.keys() | after.keys()):
-        prev = _bytes(before[rel], limit=None) if rel in before else None
-        new = _bytes(after[rel], limit=None) if rel in after else None
-        for tree, raw in zip(trees, (prev, new), strict=True):
-            if raw is not None:
+        contents = []
+        for tree, paths in zip(trees, (before, after), strict=True):
+            path = paths.get(rel)
+            raw = None
+            if path is not None:
+                raw = _bytes(path, limit=min(DIFF_FILE_LIMIT, remaining))
+                remaining -= len(raw)
                 for part in (rel.encode("utf-8"), b"\0", raw, b"\0"):
                     tree.update(part)
+            contents.append(raw)
+        prev, new = contents
         if prev == new:
             continue
         changes = []
