@@ -1,12 +1,14 @@
 """Regression tests for the independent review of PR #122."""
 from __future__ import annotations
 
+import json
 import shutil
 from pathlib import Path
 
 import pytest
 
 from vqs import gate
+from vqs.config import policy_sha256
 from vqs.coordinator import _owner_decisions, run_workflow
 from vqs.repair.decisions import (
     ANSWERS_SCHEMA,
@@ -108,15 +110,27 @@ def test_gate_reviews_baseline_with_the_head_config(tmp_path: Path,
 
 
 def test_review_mode_accepts_answers_from_a_repair_template(tmp_path: Path) -> None:
+    # Duplicate a fully measurable card in a disposable one-page fixture.
+    # Contoso also has unsupported comparison pairs, which cannot be waived.
+    fixture = Path(__file__).parent / "powerbi" / "fixtures" / "mini_report"
+    report = tmp_path / "Twins.Report"
+    shutil.copytree(fixture, report)
+    folder = report / "definition" / "pages" / "P1" / "visuals"
+    duplicate = json.loads((folder / "cardx" / "visual.json").read_text(encoding="utf-8"))
+    duplicate["name"] = "twin"
+    duplicate["position"].update(x=350, z=7, tabOrder=7)
+    (folder / "twin").mkdir()
+    (folder / "twin" / "visual.json").write_text(json.dumps(duplicate), encoding="utf-8")
     runs = str(tmp_path / "runs")
-    blocked = run_workflow(report_dir=str(REPORT), mode="repair", scope="static",
+    blocked = run_workflow(report_dir=str(report), mode="repair", scope="static",
                            run_root=runs, run_id="t", authoring_backend="direct")
     triage = blocked["summary"]["repair_triage"]
     answers = {"schema": ANSWERS_SCHEMA, "owner": "owner",
                "source_sha256": triage["decision_source_sha256"],
                "answers": [{"decision_id": d["decision_id"], "option": "accept"}
                            for d in triage["decisions"]]}
-    review = run_workflow(report_dir=str(REPORT), mode="review", scope="static",
+    assert triage["decisions"] and not triage["evidence_blockers"]
+    review = run_workflow(report_dir=str(report), mode="review", scope="static",
                           run_root=runs, run_id="r", decisions=answers)
     stage = next(s for s in review["stages"] if s["stage"] == "owner_decisions")
     assert stage["status"] == "pass", stage.get("reason")
@@ -126,7 +140,7 @@ def test_review_mode_accepts_answers_from_a_repair_template(tmp_path: Path) -> N
 def test_owner_merge_keeps_report_wide_affected_pages(tmp_path: Path) -> None:
     source = "a" * 64
     subject = "typography.format_declaration_consistency|cohort=x"
-    ident = decision_id(subject, source)
+    ident = decision_id(subject, source, policy_sha256())
     owner_op = {"type": "format.set_explicit",
                 "selector": {"page": "P1", "visual": "v"}, "target": "visual",
                 "path": ["visual", "objects", "labels", 0, "properties", "fontSize"],
@@ -146,8 +160,8 @@ def test_owner_merge_keeps_report_wide_affected_pages(tmp_path: Path) -> None:
              "triage": {"source_sha256": source, "decisions": [{
                  "check": "typography.format_declaration_consistency",
                  "status": "needs_owner_decision", "decision_id": ident,
-                 "subject": subject, "options": [
-                     {"id": "size:10D", "effect": "apply", "label": "",
+                 "subject": subject, "question": "Which font size should the cohort use?", "options": [
+                     {"id": "size:10D", "effect": "apply", "label": "Use 10 for the cohort",
                       "operations": [owner_op]}]}]},
              "plan": {"operations": [theme_op], "affected_pages": ["P1", "P2", "P3"],
                       "finding_checks": ["x"]},
