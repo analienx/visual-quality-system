@@ -315,3 +315,14 @@ def test_malformed_optional_visual_locations_do_not_crash():
     assert _locations({"evidence": {
         "conflicts": None, "failures": "unknown", "pending": [],
     }}) == []
+
+
+def test_proven_visual_locations_exclude_unverified_pairs():
+    from vqs.triage import _locations
+
+    evidence = {"evidence": {
+        "conflicts": [{"visuals": ["P1/proved-a", "P2/proved-b"]}],
+        "pending": [{"visuals": ["P1/not-measured", "P2/proved-b"]}],
+    }}
+    assert _locations(evidence, include_pending=False) == ["P1/proved-a", "P2/proved-b"]
+    assert _locations(evidence) == ["P1/not-measured", "P1/proved-a", "P2/proved-b"]

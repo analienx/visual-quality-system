@@ -130,7 +130,7 @@ def _priority(check: str, status: str) -> str:
     return "review"
 
 
-def _locations(detail: Any) -> list[str]:
+def _locations(detail: Any, *, include_pending: bool = True) -> list[str]:
     """Expose honest evidence locations; never invent per-visual provenance."""
     if not isinstance(detail, dict):
         return []
@@ -139,7 +139,8 @@ def _locations(detail: Any) -> list[str]:
         return []
     found: set[str] = set()
     rows = []
-    for key in ("conflicts", "failures", "pending", "findings"):
+    keys = ("conflicts", "failures", "findings")
+    for key in (*keys, "pending") if include_pending else keys:
         group = evidence.get(key)
         if isinstance(group, list):
             rows.extend(group)
@@ -168,7 +169,10 @@ def _summary_recommendation(check: str, status: str, detail: dict) -> str:
     if not isinstance(e, dict):
         return "Review the recorded evidence and identify the affected source visual."
     if status == "blocked":
-        reason = str(e.get("reason", "Required measurements are missing"))
+        reason = e.get("reason")
+        if not reason and e.get("unverified_pairs"):
+            reason = "Some visual pairs have unsupported comparison evidence"
+        reason = str(reason or "Required measurements are missing")
         return (f"Needs evidence: {reason}"[:250])
     choices = {
         "layout.visuals_within_page": "Move the proven out-of-canvas visual inside the page.",
@@ -176,9 +180,8 @@ def _summary_recommendation(check: str, status: str, detail: dict) -> str:
             "Potential visual overlap: inspect actual rendering first; "
             "reposition only if the overlap is unintended."),
         "layout.composition": (
-            "Remove redundant slicer caption; size KPI cohorts within 15% "
-            "of the canvas and align their paired grid anchors with the "
-            "matching detail panels. Edit a disposable candidate, validate "
+            "Review the reported caption and layout findings. Edit a "
+            "disposable candidate, validate "
             "with the Microsoft CLI and inspect a fresh full-canvas render."),
         "typography.text_contrast": "Improve foreground/background contrast; confirm rendered colors.",
         "typography.format_declaration_consistency":
@@ -254,6 +257,9 @@ def analyze(report: str, model: str | None = None, *,
     candidates = triaged.get("candidates", [])
     decisions = triaged.get("decisions", [])
     findings: list[dict[str, Any]] = []
+    evidence_checks = 0
+    questions = [item for item in decisions if item.get("status") == "needs_owner_decision"
+                 and item.get("decision_id") and item.get("options")]
     for finding in reviewed.get("findings", []):
         if not isinstance(finding, dict) or finding.get("status") == "pass":
             continue
@@ -273,16 +279,20 @@ def analyze(report: str, model: str | None = None, *,
         } for item in matched]
         held = [item for item in decisions if item.get("check") == check]
         locations = _locations(basis)
+        proven = _locations(basis, include_pending=False) if status == "fail" else []
+        evidence = basis.get("evidence", {})
+        if status == "blocked" or (isinstance(evidence, dict) and evidence.get("unverified_pairs")):
+            evidence_checks += 1
         findings.append({
             "check": check, "status": status,
             "priority": _priority(check, status),
             "locations": locations,
             "visual_labels": [friendly_names.get(location, location)
-                              for location in locations],
+                              for location in (proven or locations)],
             "recommendation": _summary_recommendation(check, status, basis),
             "candidate_count": len(matched),
             "proposals": proposals,
-            "decision_count": len(held),
+            "decision_count": sum(item.get("check") == check for item in questions),
             "next_step": ("review a typed candidate" if matched
                           else "capture missing render/semantic evidence"
                           if status == "blocked"
@@ -307,9 +317,9 @@ def analyze(report: str, model: str | None = None, *,
             "pages": coverage.get("parsed_pages"),
             "visuals": coverage.get("parsed_visuals"),
             "proven_issues": sum(f["status"] == "fail" for f in findings),
-            "needs_evidence": sum(f["status"] == "blocked" for f in findings),
+            "needs_evidence": evidence_checks,
             "typed_candidates": len(candidates),
-            "unresolved_decisions": len(decisions),
+            "unresolved_decisions": len(questions),
         },
         "findings": findings, "candidates": candidates,
         "decisions": decisions, "plan": plan,
@@ -336,17 +346,23 @@ def markdown(report: dict[str, Any]) -> str:
 
     from .evidence_report import _UNSAFE
 
-    def safe(value: Any) -> str:
-        text = "".join(
+    def clean(value: Any) -> str:
+        return "".join(
             "\\n" if char == "\n" else
             (f"\\u{ord(char):04x}" if ord(char) <= 0xFFFF else f"\\U{ord(char):08x}")
             if unicodedata.category(char) in _UNSAFE else char
             for char in str(value))
+
+    def code(text: str) -> str:
+        fence = "`" * (1 + max((len(run) for run in re.findall(r"`+", text)), default=0))
+        return f"{fence} {text} {fence}"
+
+    def safe(value: Any) -> str:
+        text = clean(value)
         # A GFM renderer can link bare addresses even when no link markup was
         # supplied. Code spans show those values as text.
         if re.search(r"(?i)https?://|\bwww\.|\S@\S", text):
-            fence = "`" * (1 + max((len(run) for run in re.findall(r"`+", text)), default=0))
-            return f"{fence} {text} {fence}"
+            return code(text)
         # These values are rendered as Markdown text, not markup. Escaping
         # also prevents report-derived image links from triggering fetches.
         return "".join("\\" + char if char in r"\`*_[]()!<>" else char
@@ -361,7 +377,7 @@ def markdown(report: dict[str, Any]) -> str:
     lines = [
         "# Power BI — actionable quality triage",
         "",
-        f"**Report:** {safe(report['report'])}",
+        f"**Report:** {code(clean(report['report']))}",
         (f"**Measured:** {s['pages']} pages / {s['visuals']} visuals"
         f" · {s['proven_issues']} rule failure(s)"
         f" · {s['needs_evidence']} check(s) needing evidence"),
@@ -377,7 +393,7 @@ def markdown(report: dict[str, Any]) -> str:
                      "quality remain unverified.")
     for i, f in enumerate(report["findings"][:3], 1):
         lines += [
-            (f"{i}. **[{safe(f['priority']).upper()}] {safe(f['check'])}**"
+            (f"{i}. **[{safe(f['priority']).upper()}]** {code(clean(f['check']))}"
             f" — {safe(f['status'])}"),
             f"   - {safe(f['recommendation'])}",
             f"   - Location: {safe(_location_summary(f['visual_labels']))}",
