@@ -9,11 +9,34 @@ import pytest
 
 from vqs import gate
 from vqs.cli import main
+from vqs.config import policy_sha256
 from vqs.pbir import source_digest
 from vqs.repair.decisions import ANSWERS_SCHEMA, decision_id
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "contoso-retail"
+MINI_REPORT = Path(__file__).resolve().parent / "powerbi" / "fixtures" / "mini_report"
 NEW_SUBJECT = "typography.format_declaration_consistency|cohort=card/labels.fontSize"
+
+
+STYLE_CONFIG = {"design_profile": {"policies": {"peer_typography_consistency": True}}}
+
+
+@pytest.fixture(autouse=True)
+def _project_policy(tmp_path, monkeypatch):
+    (tmp_path / "vqs.json").write_text(json.dumps(STYLE_CONFIG), encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+
+
+def _run(*args, **kwargs):
+    return gate.run(*args, config=STYLE_CONFIG, **kwargs)
+
+
+def _evaluate(report):
+    return gate.evaluate(report, config=STYLE_CONFIG)
+
+
+def _id(subject, source):
+    return decision_id(subject, source, policy_sha256(STYLE_CONFIG))
 
 
 def _copy(tmp_path: Path, name: str) -> Path:
@@ -29,6 +52,105 @@ def _set_size(report: Path, visual: str, obj: str, prop: str, raw: str) -> None:
     path.write_text(json.dumps(doc), encoding="utf-8")
 
 
+def _set_position(report: Path, visual: str, **position: int) -> None:
+    path = next(report.rglob(f"visuals/{visual}/visual.json"))
+    doc = json.loads(path.read_text(encoding="utf-8-sig"))
+    doc["position"].update(position)
+    path.write_text(json.dumps(doc), encoding="utf-8")
+
+
+@pytest.fixture
+def geometry_pair(tmp_path):
+    base, head = tmp_path / "base.Report", tmp_path / "head.Report"
+    for report in (base, head):
+        shutil.copytree(MINI_REPORT, report)
+    return base, head
+
+
+@pytest.mark.parametrize(("old_x", "new_x", "classification", "verdict"), [
+    (0, -100, "new", "fail"),
+    (-1, -100, "worsened", "fail"),
+    (-100, -1, "improved", "pass"),
+    (-1, -1, "unchanged", "pass"),
+    (-1, 0, "fixed", "pass"),
+])
+def test_overflow_uses_magnitude(geometry_pair, old_x, new_x, classification, verdict):
+    base, head = geometry_pair
+    _set_position(base, "cardx", x=old_x)
+    _set_position(head, "cardx", x=new_x)
+    result = gate.run(str(head), baseline=base)
+    assert result["verdict"] == verdict, result.get("reason")
+    (change,) = [item for item in result["geometry_changes"] if item.get("visual") == "cardx"]
+    assert (change["classification"], change["before"]["left"], change["after"]["left"]) == (
+        classification, abs(old_x), abs(new_x))
+    if verdict == "fail":
+        assert result["new"] == [change]
+
+
+def test_overlap_magnitude_reaches_sarif_and_annotations(geometry_pair, tmp_path):
+    base, head = geometry_pair
+    _set_position(base, "titlebox", width=625)
+    _set_position(head, "titlebox", width=650)
+    result = gate.run(str(head), baseline=base)
+    assert result["verdict"] == "fail", result.get("reason")
+    (change,) = result["new"]
+    assert (change["classification"], change["before"], change["after"]) == (
+        "worsened", 56.0, 1456.0)
+    (finding,) = gate.sarif(result, tmp_path)["runs"][0]["results"]
+    assert finding["baselineState"] == "updated"
+    assert finding["properties"]["before"] == 56.0
+    (annotation,) = gate.github_annotations(result, tmp_path)
+    assert "before=56.0" in annotation and "after=1456.0" in annotation
+
+
+def test_overflow_worsens_if_any_edge_grows(geometry_pair):
+    base, head = geometry_pair
+    _set_position(base, "cardx", x=-100, y=-1)
+    _set_position(head, "cardx", x=-1, y=-2)
+    result = gate.run(str(head), baseline=base)
+    assert result["verdict"] == "fail"
+    change = next(item for item in result["new"] if item.get("visual") == "cardx")
+    assert change["classification"] == "worsened"
+    assert change["before"]["top"] == 1.0 and change["after"]["top"] == 2.0
+
+
+def test_base_waiver_does_not_cover_worsening_overflow(geometry_pair):
+    base, head = geometry_pair
+    _set_position(base, "cardx", x=-1)
+    _set_position(head, "cardx", x=-100)
+    subject = "layout.visuals_within_page|page=P1|visual=cardx"
+    for report, verdict in ((base, "fail"), (head, "pass")):
+        digest = source_digest(report)
+        answers = {"schema": ANSWERS_SCHEMA, "owner": "owner", "source_sha256": digest,
+                   "answers": [{"decision_id": _id(subject, digest), "option": "accept"}]}
+        result = _run(str(head), baseline=base, decisions=answers)
+        assert result["verdict"] == verdict, result.get("reason")
+
+
+@pytest.mark.parametrize("defect", ["legacy", "policy", "edges", "nan", "pair", "duplicate"])
+def test_gate_blocks_unprovable_saved_geometry(geometry_pair, tmp_path, capsys, defect):
+    base, head = geometry_pair
+    baseline = tmp_path / "baseline.json"
+    assert main(["gate", str(base), "--emit-baseline", str(baseline)]) == 0
+    capsys.readouterr()
+    doc = json.loads(baseline.read_text(encoding="utf-8"))
+    if defect == "legacy":
+        doc["schema"] = gate.LEGACY_BASELINE_SCHEMA
+    elif defect == "policy":
+        doc["policy"]["sha256"] = policy_sha256()
+    elif defect == "edges":
+        doc["geometry"]["overflow"][0]["edges"] = []
+    elif defect == "nan":
+        doc["geometry"]["overflow"][0]["edges"]["left"] = float("nan")
+    elif defect == "pair":
+        doc["geometry"]["overlaps"].pop()
+    else:
+        doc["geometry"]["overflow"].append(doc["geometry"]["overflow"][0])
+    baseline.write_text(json.dumps(doc), encoding="utf-8")
+    assert main(["gate", str(head), "--baseline", str(baseline)]) == 2
+    assert json.loads(capsys.readouterr().out)["reason"]
+
+
 @pytest.fixture
 def pair(tmp_path: Path) -> tuple[Path, Path]:
     base, head = _copy(tmp_path, "base"), _copy(tmp_path, "head")
@@ -38,7 +160,7 @@ def pair(tmp_path: Path) -> tuple[Path, Path]:
 
 def test_unchanged_revision_passes_with_known_issues(tmp_path: Path) -> None:
     base = _copy(tmp_path, "base")
-    result = gate.run(str(base), baseline=base)
+    result = _run(str(base), baseline=base)
     assert result["verdict"] == "pass"
     assert result["head_verdict"] == "fail"  # known issues still exist
     assert result["counts"]["new"] == 0
@@ -47,7 +169,7 @@ def test_unchanged_revision_passes_with_known_issues(tmp_path: Path) -> None:
 
 def test_only_the_introduced_regression_is_new(pair, tmp_path: Path) -> None:
     base, head = pair
-    result = gate.run(str(head), baseline=base)
+    result = _run(str(head), baseline=base)
     assert result["verdict"] == "fail"
     assert [item["subject"] for item in result["new"]] == [NEW_SUBJECT]
     assert result["counts"]["unchanged"] == 5
@@ -67,7 +189,7 @@ def test_only_the_introduced_regression_is_new(pair, tmp_path: Path) -> None:
 def test_fixed_issue_is_reported_and_passes(tmp_path: Path) -> None:
     base, head = _copy(tmp_path, "base"), _copy(tmp_path, "head")
     _set_size(head, "product-opportunity", "grid", "textSize", "10D")
-    result = gate.run(str(head), baseline=base)
+    result = _run(str(head), baseline=base)
     assert result["verdict"] == "pass"
     assert "typography.format_declaration_consistency|cohort=pivotTable/grid.textSize" in (
         result["fixed"])
@@ -83,8 +205,8 @@ def test_emitted_baseline_round_trips(pair, tmp_path: Path, capsys) -> None:
     assert json.loads(capsys.readouterr().out)["baseline_written"] == str(stored)
     data = json.loads(stored.read_text(encoding="utf-8"))
     assert data["schema"] == gate.BASELINE_SCHEMA and len(data["items"]) == 5
-    from_json = gate.run(str(head), baseline=stored)
-    from_tree = gate.run(str(head), baseline=base)
+    from_json = _run(str(head), baseline=stored)
+    from_tree = _run(str(head), baseline=base)
     assert from_json["new"] == from_tree["new"]
 
 
@@ -92,15 +214,15 @@ def test_owner_waiver_bound_to_head_excuses_only_that_subject(pair) -> None:
     base, head = pair
     answers = {"schema": ANSWERS_SCHEMA, "owner": "owner",
                "source_sha256": source_digest(head), "answers": [
-                   {"decision_id": decision_id(NEW_SUBJECT, source_digest(head)),
+                   {"decision_id": _id(NEW_SUBJECT, source_digest(head)),
                     "option": "accept"}]}
-    result = gate.run(str(head), baseline=base, decisions=answers)
+    result = _run(str(head), baseline=base, decisions=answers)
     assert result["verdict"] == "pass"
     assert [item["subject"] for item in result["waived"]] == [NEW_SUBJECT]
     # The same answer written for the base revision matches nothing.
-    stale = dict(answers, answers=[{"decision_id": decision_id(
+    stale = dict(answers, answers=[{"decision_id": _id(
         NEW_SUBJECT, source_digest(base)), "option": "accept"}])
-    result = gate.run(str(head), baseline=base, decisions=stale)
+    result = _run(str(head), baseline=base, decisions=stale)
     assert result["verdict"] == "fail"
     assert result["unmatched_waivers"] == 1
 
@@ -111,15 +233,15 @@ def test_owner_waiver_bound_to_base_acknowledges_only_unchanged(pair) -> None:
     the base digest; they must still record the waiver for the unchanged
     subject, and never excuse anything the head introduces."""
     base, head = pair
-    known = next(item["subject"] for item in gate.evaluate(str(base))["items"]
+    known = next(item["subject"] for item in _evaluate(str(base))["items"]
                  if item["check"] == "insight.no_cross_page_duplicate_grain")
     answers = {"schema": ANSWERS_SCHEMA, "owner": "owner",
                "source_sha256": source_digest(base), "answers": [
-                   {"decision_id": decision_id(known, source_digest(base)),
+                   {"decision_id": _id(known, source_digest(base)),
                     "option": "accept"},
-                   {"decision_id": decision_id(NEW_SUBJECT, source_digest(base)),
+                   {"decision_id": _id(NEW_SUBJECT, source_digest(base)),
                     "option": "accept"}]}
-    result = gate.run(str(head), baseline=base, decisions=answers)
+    result = _run(str(head), baseline=base, decisions=answers)
     assert [item["subject"] for item in result["waived"]] == [known]
     assert [item["subject"] for item in result["new"]] == [NEW_SUBJECT]
     assert result["verdict"] == "fail"
@@ -135,20 +257,20 @@ def test_base_waivers_need_a_reviewed_base_revision(pair, tmp_path: Path,
     stored = tmp_path / "baseline.json"
     main(["gate", str(base), "--emit-baseline", str(stored)])
     capsys.readouterr()
-    known = next(item["subject"] for item in gate.evaluate(str(base))["items"]
+    known = next(item["subject"] for item in _evaluate(str(base))["items"]
                  if item["check"] == "insight.no_cross_page_duplicate_grain")
     answers = {"schema": ANSWERS_SCHEMA, "owner": "owner",
                "source_sha256": source_digest(base), "answers": [
-                   {"decision_id": decision_id(known, source_digest(base)),
+                   {"decision_id": _id(known, source_digest(base)),
                     "option": "accept"}]}
-    result = gate.run(str(head), baseline=stored, decisions=answers)
+    result = _run(str(head), baseline=stored, decisions=answers)
     assert result["waived"] == []
     assert result["unmatched_waivers"] == 1
 
 
 def test_no_baseline_means_everything_is_new(tmp_path: Path) -> None:
     base = _copy(tmp_path, "base")
-    result = gate.run(str(base))
+    result = _run(str(base))
     assert result["verdict"] == "fail"
     assert result["counts"]["new"] == 5
 
@@ -157,17 +279,17 @@ def test_no_baseline_means_everything_is_new(tmp_path: Path) -> None:
 def test_unreadable_inputs_block(tmp_path: Path, which: str) -> None:
     base = _copy(tmp_path, "base")
     if which == "head":
-        result = gate.run(str(tmp_path / "missing"), baseline=base)
+        result = _run(str(tmp_path / "missing"), baseline=base)
     else:
         bad = tmp_path / "baseline.json"
         bad.write_text('{"schema": "other"}', encoding="utf-8")
-        result = gate.run(str(base), baseline=bad)
+        result = _run(str(base), baseline=bad)
     assert result["verdict"] == "blocked"
 
 
 def test_github_annotation_escapes_workflow_commands(pair, tmp_path: Path) -> None:
     base, head = pair
-    result = gate.run(str(head), baseline=base)
+    result = _run(str(head), baseline=base)
     result["new"][0]["message"] = "line1\nline2 100%"
     (line,) = gate.github_annotations(result, tmp_path)
     assert line.startswith("::error file=head/Contoso Retail.Report/definition/report.json,")

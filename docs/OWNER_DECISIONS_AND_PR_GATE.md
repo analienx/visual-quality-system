@@ -153,33 +153,38 @@ owner, and never choose for them. Then call `vqs_run` again with
 vqs gate head/Sales.pbip --baseline base/Sales.pbip --sarif vqs.sarif --github
 ```
 
-* **Identity.** Findings are compared by *subject*: check plus
-  page/visual/cohort/pair. A known issue never fails an unrelated pull request.
-  A new one always does, including missing evidence that the change introduces
-  (`coverage:*`).
-* **Exit codes.** `0` nothing new · `1` new findings · `2` head or baseline
+* **Identity.** Findings are compared by check and page, visual, cohort, or
+  pair. The gate flags new findings and existing geometry that gets worse.
+* **Exit codes.** `0` no regression · `1` regression · `2` head or baseline
   unreadable. A coverage issue severe enough to stop measurement (an
   unreadable visual or model document) refuses the comparison rather than
   counting as new: the gate blocks with exit `2`, because an unprovable
   revision must never read as "nothing new".
-* **Outputs.** `--sarif` writes SARIF 2.1.0 with `baselineState` new/unchanged
+* **Geometry.** The gate compares each visual's four overflow edges and each
+  pair's intersection area in PBIR canvas units. Any edge increase is a
+  regression, even when another edge improves. Overlap comparisons keep the
+  existing intentional background exemption. Use `--out` for the before/after
+  measurements and classifications.
+* **Outputs.** `--sarif` writes SARIF 2.1.0 with `baselineState` new/updated/unchanged
   for GitHub code scanning. `--github` prints `::error` annotations. `--out`
   writes the full JSON. A **blocked** gate still writes SARIF and
   annotations, as one `vqs.gate.blocked` error carrying the reason, so the
   most severe outcome is the one CI can actually see.
-* **Stored baselines.** `vqs gate main/Sales.pbip --emit-baseline
-  vqs-baseline.json` writes a baseline that is reused with
-  `--baseline vqs-baseline.json`, so no second checkout is needed. Without
-  `--baseline` that call is a capture, not a comparison, and exits `0`.
+* **Stored baselines.** `vqs gate main/Sales.pbip --emit-baseline vqs-baseline.json`
+  writes a version 2 baseline with the base source digest, effective style
+  policy digest, and complete geometry including zero measurements. Reuse it
+  with `--baseline vqs-baseline.json`. Regenerate version 1 files from the base
+  revision using the head's style policy. A successful standalone capture exits `0`.
 * **Waivers.** `--decisions answers.json` excuses `accept` answers bound to the
   *head* revision. Answers bound to the reviewed *base* revision (you answered
   on the original and the PR head is the candidate) excuse only subjects the
-  base already had: a finding the change introduces did not exist when you
-  answered, so it is never excused. A stored JSON baseline carries no reviewed
+  base already had, provided the head hasn't worsened their geometry.
+  A stored JSON baseline carries no reviewed
   source and accepts no base-bound answers. Answers for any other revision
   match nothing and are counted in `unmatched_waivers`.
 
-Typical result for a change that alters one card label size:
+Typical result for a change that alters one card label size with peer
+typography consistency enabled:
 
 ```json
 {"verdict": "fail",
