@@ -138,4 +138,3 @@ def test_gate_uses_same_policy_for_head_and_report_baseline(tmp_path):
         config=_config(peer_typography_consistency=True))
     assert any(item["check"] == "typography.format_declaration_consistency"
                for item in gate._items(opted["findings"], facts))
-
