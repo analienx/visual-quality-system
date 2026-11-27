@@ -66,14 +66,24 @@ def test_sealed_report_compares_findings_and_shows_decisions(tmp_path, capsys):
 
 
 def test_actual_blocked_fictional_run_reports_unknown_after(tmp_path, capsys):
-    result = run_workflow(report_dir=str(REPORT), mode="repair", scope="static",
-                          run_root=str(tmp_path), run_id="actual", authoring_backend="direct")
+    project = tmp_path / "fictional"
+    shutil.copytree(REPORT.parent, project)
+    runs = tmp_path / "runs"
+    result = run_workflow(report_dir=str(project / REPORT.name), mode="repair", scope="static",
+                          run_root=str(runs), run_id="actual", authoring_backend="direct")
     assert result["verdict"] == "blocked"
-    assert main(["evidence-report", "--run-root", str(tmp_path), "--run-id", "actual"]) == 0
+    assert result["result_ref"]["run_id"] == "actual"
+    args = ["evidence-report", "--run-root", str(runs), "--run-id", "actual"]
+    assert main(args) == 0
     text = capsys.readouterr().out
     assert "unknown" in text.lower()
     assert all(q["decision_id"] in text for q in result["summary"]["repair_triage"]["decisions"])
     assert "blocked" in text
+
+    model = next((project / "Contoso Retail.SemanticModel").rglob("*.tmdl"))
+    model.write_bytes(model.read_bytes() + b"\n")
+    assert main(args) == 2
+    assert "stale" in capsys.readouterr().out.lower()
 
 
 @pytest.mark.parametrize("fault", ["tampered", "wrong-shape", "bad-tool", "missing-stages", "bad-id",

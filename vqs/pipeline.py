@@ -818,7 +818,8 @@ def review_report(*, report_dir: str | None = None,
                   config: dict[str, Any] | None = None,
                   run_root: str = ".vqs-runs",
                   run_id: str | None = None,
-                  resume_from: str | None = None) -> dict[str, Any]:
+                  resume_from: str | None = None,
+                  _result_bind_subject: bool = False) -> dict[str, Any]:
     """Review measured sources to a sealed verdict; static scope is live.
 
     ``desktop``/``release`` scopes honestly block (runtime adapters are
@@ -873,7 +874,14 @@ def review_report(*, report_dir: str | None = None,
                                   "effective_policy_sha256": policy_sha256(config)}
     if facts is None:
         assert report_dir is not None
-        provenance, issues = _source_provenance(report_dir, model_dir)
+        if _result_bind_subject:
+            from .result_store import measure_subject
+
+            measured = measure_subject(report_dir, model_dir, scope)
+            issues = [] if measured["status"] == "verified" else ["unbound review source or model"]
+            provenance = {key: measured[key] for key in ("source_sha256", "model_sha256")}
+        else:
+            provenance, issues = _source_provenance(report_dir, model_dir)
         provenance["config_schema"] = config.get("schema_version")
         provenance["effective_policy"] = effective_policy(config)
         provenance["effective_policy_sha256"] = policy_sha256(config)
@@ -884,6 +892,9 @@ def review_report(*, report_dir: str | None = None,
         if inspected["verdict"] == "blocked":
             inspected["tool"] = "vqs.review"
             return inspected
+        if _result_bind_subject and measure_subject(report_dir, model_dir, scope) != measured:
+            return blocked_envelope("vqs.review", ["source or model changed during review"],
+                                    provenance=provenance)
         facts = inspected["facts"]
     merged = merge_review_facts(facts, config)
     provenance["facts_sha256"] = hashlib.sha256(json.dumps(
@@ -1168,7 +1179,8 @@ def repair_candidate(plan_path: str, original: str,
                      authoring_backend: str = "auto",
                      authoring_assurance: str = "portable",
                      authoring_timeout: int = 300,
-                     authoring_allow_warnings: bool = False) -> dict[str, Any]:
+                     authoring_allow_warnings: bool = False,
+                     _result_subject: tuple[str | None, str] | None = None) -> dict[str, Any]:
     """Repair an ordinary plan; caller-supplied owner authority is unsupported.
 
     Owner-only operations require the coordinator's validated answers flow.
@@ -1177,7 +1189,8 @@ def repair_candidate(plan_path: str, original: str,
     return _repair_candidate(
         plan_path, original, candidate_root, run_root=run_root, run_id=run_id,
         authoring_backend=authoring_backend, authoring_assurance=authoring_assurance,
-        authoring_timeout=authoring_timeout, authoring_allow_warnings=authoring_allow_warnings)
+        authoring_timeout=authoring_timeout, authoring_allow_warnings=authoring_allow_warnings,
+        _result_subject=_result_subject)
 
 
 def _repair_candidate(plan_path: str, original: str,
@@ -1188,7 +1201,8 @@ def _repair_candidate(plan_path: str, original: str,
                      authoring_assurance: str = "portable",
                      authoring_timeout: int = 300,
                      authoring_allow_warnings: bool = False,
-                     sealed_owner_operations: frozenset[str] | None = None
+                     sealed_owner_operations: frozenset[str] | None = None,
+                     _result_subject: tuple[str | None, str] | None = None
                      ) -> dict[str, Any]:
     """Validate a repair plan, execute it, and seal the repair run.
 
@@ -1275,7 +1289,8 @@ def _repair_candidate(plan_path: str, original: str,
                            authoring_backend=authoring_backend,
                            authoring_assurance=authoring_assurance,
                            authoring_timeout=authoring_timeout,
-                           authoring_allow_warnings=authoring_allow_warnings)
+                           authoring_allow_warnings=authoring_allow_warnings,
+                           _result_subject=_result_subject)
 
 
 def _execute_repair(plan: dict[str, Any], original: str,
@@ -1286,10 +1301,12 @@ def _execute_repair(plan: dict[str, Any], original: str,
                     authoring_backend: str = "auto",
                     authoring_assurance: str = "portable",
                     authoring_timeout: int = 300,
-                    authoring_allow_warnings: bool = False) -> dict[str, Any]:
+                    authoring_allow_warnings: bool = False,
+                    _result_subject: tuple[str | None, str] | None = None) -> dict[str, Any]:
     """Run an already-validated plan and seal the outcome; never raises."""
     from .powerbi.author import adapter as author_adapter
     from .repair.execute import apply_plan
+    from .result_store import measure_subject
 
     if not isinstance(run_root, str) or not run_root:
         return blocked_envelope("vqs.repair",
@@ -1307,6 +1324,11 @@ def _execute_repair(plan: dict[str, Any], original: str,
                                         ["source changed since Microsoft metadata gate"])
         except RepairError as exc:
             return blocked_envelope("vqs.repair", [f"source unavailable: {exc}"])
+    original_subject = None
+    if _result_subject is not None:
+        original_subject = measure_subject(original, *_result_subject)
+        if original_subject["status"] != "verified":
+            return blocked_envelope("vqs.repair", ["unbound original source or model"])
     rid = run_id or f"repair-{uuid.uuid4().hex[:12]}"
     plan_sha = _canonical_sha256(plan)
     try:
@@ -1489,6 +1511,13 @@ def _execute_repair(plan: dict[str, Any], original: str,
                                 "path": "repairs.json"},
                       "authoring": {"sha256": authoring_sha,
                                     "path": "authoring.json"}}
+    if original_subject is not None:
+        if measure_subject(original, *_result_subject) != original_subject:
+            authoring["verdict"] = "blocked"
+            authoring["reason"] = "original report or model changed during repair"
+        else:
+            seal_artifacts.update(original_source_sha256=original_subject["source_sha256"],
+                                  original_model_sha256=original_subject["model_sha256"])
     repair_evidence = [{"kind": "sealed_repair", "run_id": rid,
                         "candidate": result.get("candidate"),
                         "before": result.get("before"),
