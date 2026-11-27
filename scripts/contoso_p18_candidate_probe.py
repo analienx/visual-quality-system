@@ -47,7 +47,9 @@ def run(workspace: Path) -> dict:
     source = source_project / "Contoso Retail.Report"
     before = tree_digest(source)
     measured = measure_report(str(source))
-    verdict = layout_composition(measured["rules"]["layout.composition"]["pages"])
+    verdict = layout_composition(
+        measured["rules"]["layout.composition"]["pages"],
+        kpi_row_height_15_percent=True)
     if verdict["status"] != "fail":
         raise ValueError("pinned pre-repair source did not reproduce failure")
     proposed = synthesize_plan([
@@ -62,7 +64,9 @@ def run(workspace: Path) -> dict:
                 "reason": applied.get("reason"),
                 "original_unchanged": tree_digest(source) == before}
     after = measure_report(str(candidate))
-    composition = layout_composition(after["rules"]["layout.composition"]["pages"])
+    composition = layout_composition(
+        after["rules"]["layout.composition"]["pages"],
+        kpi_row_height_15_percent=True)
     confined = verify_candidate(source, candidate, applied["edits"])
     unchanged = tree_digest(source) == before
     return {

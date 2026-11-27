@@ -71,8 +71,11 @@ def normalize_findings(findings: Any) -> list[dict[str, Any]]:
             for item in findings if isinstance(item, dict)]
 
 
-def decision_id(subject: str, source_sha256: str | None) -> str:
+def decision_id(subject: str, source_sha256: str | None,
+                policy_sha256: str | None = None) -> str:
     material = f"{subject}\n{source_sha256 or 'unbound'}"
+    if policy_sha256 is not None:
+        material += f"\n{policy_sha256}"
     return "dec-" + hashlib.sha256(material.encode("utf-8")).hexdigest()[:16]
 
 
@@ -90,7 +93,8 @@ def _question(decision: dict[str, Any]) -> str:
 
 
 def annotate(decisions: list[dict[str, Any]],
-             source_sha256: str | None) -> list[dict[str, Any]]:
+             source_sha256: str | None,
+             policy_sha256: str | None = None) -> list[dict[str, Any]]:
     """Give each owner decision an id, subject, question and options.
 
     Pre-compiled option operations receive their sealed provenance
@@ -105,7 +109,7 @@ def annotate(decisions: list[dict[str, Any]],
             out.append(record)
             continue
         subject = subject_of(record)
-        ident = decision_id(subject, source_sha256)
+        ident = decision_id(subject, source_sha256, policy_sha256)
         record["subject"] = subject
         record["decision_id"] = ident
         record["question"] = _question(record)

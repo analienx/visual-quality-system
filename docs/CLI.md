@@ -535,3 +535,24 @@ carries a top-level `authoring` block.
 vqs repair plan.json --original path/to/Example.Report --candidate-root path/to/candidate.Report --run-root runs --run-id repair-1
 vqs repair plan.json --original path/to/Example.Report --candidate-root path/to/candidate.Report --run-root runs --run-id repair-2 --authoring-backend direct
 ```
+# Style policy opt-ins
+
+`vqs.json` keeps existing `design_profile` keys opaque, but validates the
+optional `design_profile.policies` namespace. Both current preferences are
+disabled by default and must be enabled independently:
+
+```json
+{
+  "schema_version": "vqs.config/1",
+  "design_profile": {
+    "policies": {
+      "peer_typography_consistency": true,
+      "kpi_row_height_15_percent": true
+    }
+  }
+}
+```
+
+Unknown policy names, non-object `policies`, and non-boolean values block the
+run. The effective policy and its digest are sealed with review evidence; a
+legacy review without that identity must be re-run before proposal generation.

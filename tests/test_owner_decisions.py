@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from vqs.coordinator import run_workflow
+from vqs.coordinator import run_workflow as _run_workflow
 from vqs.pbir import source_digest
 from vqs.repair.decisions import ANSWERS_SCHEMA, load, resolve, subject_of, waived_checks
 from vqs.repair.recipes import RecipeError, bind_operation
@@ -25,6 +25,17 @@ REPORT = (Path(__file__).resolve().parents[1] / "examples" /
           "contoso-retail" / "Contoso Retail.Report")
 TYPO = "typography.format_declaration_consistency"
 GRAIN = "insight.no_cross_page_duplicate_grain"
+
+
+def run_workflow(**kwargs):
+    """These legacy owner-decision scenarios explicitly opt into typography."""
+    config = dict(kwargs.pop("config", {}) or {})
+    profile = dict(config.get("design_profile", {}) or {})
+    policies = dict(profile.get("policies", {}) or {})
+    policies["peer_typography_consistency"] = True
+    profile["policies"] = policies
+    config["design_profile"] = profile
+    return _run_workflow(config=config, **kwargs)
 
 
 def _blocked(tmp_path: Path, run_id: str = "first") -> dict:
@@ -362,8 +373,11 @@ def test_cli_template_and_answer_round_trip(tmp_path: Path, capsys) -> None:
     shutil.copytree(REPORT.parent, project)
     pbip = str(project / "Contoso Retail.pbip")
     runs = str(tmp_path / "runs")
+    config = tmp_path / "vqs.json"
+    config.write_text(json.dumps({"design_profile": {"policies": {
+        "peer_typography_consistency": True}}}), encoding="utf-8")
     assert main(["fix", pbip, "--run-root", runs, "--run-id", "f1",
-                 "--authoring-backend", "direct"]) == 2
+                 "--authoring-backend", "direct", "--config", str(config)]) == 2
     first = json.loads(capsys.readouterr().out)
     assert first["needs_review"][0]["options"]
     out = tmp_path / "answers.json"
@@ -379,7 +393,8 @@ def test_cli_template_and_answer_round_trip(tmp_path: Path, capsys) -> None:
         row["option"] = "size:10D" if "size:10D" in row["choices"] else "accept"
     out.write_text(json.dumps(skeleton), encoding="utf-8")
     assert main(["fix", pbip, "--run-root", runs, "--run-id", "f2",
-                 "--authoring-backend", "direct", "--decisions", str(out)]) == 0
+                 "--authoring-backend", "direct", "--decisions", str(out),
+                 "--config", str(config)]) == 0
     done = json.loads(capsys.readouterr().out)
     assert done["outcome"] == "accepted_with_waivers"
     assert done["waived"] == [GRAIN]
@@ -433,8 +448,11 @@ def test_fix_result_lists_changes_and_a_working_adopt_step(tmp_path: Path,
     shutil.copytree(REPORT.parent, project)
     pbip = str(project / "Contoso Retail.pbip")
     runs = str(tmp_path / "runs")
+    config = tmp_path / "vqs.json"
+    config.write_text(json.dumps({"design_profile": {"policies": {
+        "peer_typography_consistency": True}}}), encoding="utf-8")
     assert main(["fix", pbip, "--run-root", runs, "--run-id", "a1",
-                 "--authoring-backend", "direct"]) == 2
+                 "--authoring-backend", "direct", "--config", str(config)]) == 2
     first = json.loads(capsys.readouterr().out)
     assert first["changes"] == [] and first["adopt"] is None
     out = tmp_path / "answers.json"
@@ -447,7 +465,8 @@ def test_fix_result_lists_changes_and_a_working_adopt_step(tmp_path: Path,
         row["option"] = "size:10D" if "size:10D" in row["choices"] else "accept"
     out.write_text(json.dumps(skeleton), encoding="utf-8")
     assert main(["fix", pbip, "--run-root", runs, "--run-id", "a2",
-                 "--authoring-backend", "direct", "--decisions", str(out)]) == 0
+                 "--authoring-backend", "direct", "--decisions", str(out),
+                 "--config", str(config)]) == 0
     done = json.loads(capsys.readouterr().out)
     assert len(done["changes"]) == 7
     assert {"page", "visual", "property", "from", "to"} <= set(done["changes"][0])

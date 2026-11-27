@@ -101,7 +101,9 @@ def test_container_title_typography_detects_mixed_default_declarations(
          "visual": "cardy"},
     ]
     finding = next(x for x in run_check(
-        facts, tmp_path / "gate", run_id="container-title")["findings"]
+        facts, tmp_path / "gate", run_id="container-title",
+        config={"design_profile": {"policies": {
+            "peer_typography_consistency": True}}})["findings"]
         if x["check"] == "typography.format_declaration_consistency")
     # The design rule remains evidence-unknown; the pipeline's fail-closed
     # normalization deliberately converts that into a blocked gate.

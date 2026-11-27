@@ -273,7 +273,8 @@ def _edits(page: dict, before: dict, after: dict,
     return output
 
 
-def solve_composition(pages: Any) -> tuple[list[dict], list[dict]]:
+def solve_composition(pages: Any, *, kpi_row_height_15_percent: bool = False
+                      ) -> tuple[list[dict], list[dict]]:
     """Return deterministic typed edits and explicit unresolved decisions.
 
     The *current* static rule is recomputed against measured facts, not copied
@@ -282,7 +283,8 @@ def solve_composition(pages: Any) -> tuple[list[dict], list[dict]]:
     """
     if not isinstance(pages, list):
         return [], [{"reason": "source has no measured composition pages"}]
-    verdict = layout_composition(pages)
+    verdict = layout_composition(
+        pages, kpi_row_height_15_percent=kpi_row_height_15_percent)
     if verdict["status"] != "fail":
         return [], ([{"reason": "composition observations are unproved"}]
                     if verdict["status"] == "unknown" else [])

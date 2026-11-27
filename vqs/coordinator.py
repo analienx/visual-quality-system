@@ -144,6 +144,7 @@ def _open_run(run_root: str, run_id: str | None,
 def _provenance(report_dir: str | None, model_dir: str | None,
                 facts: dict | None, config: dict) -> tuple[dict, dict | None]:
     """Source/model/config digests for resume comparison."""
+    from vqs.config import policy_sha256
     from vqs.pipeline import _canonical_sha256, _source_provenance
 
     provenance, _issues = _source_provenance(report_dir, model_dir)
@@ -151,7 +152,8 @@ def _provenance(report_dir: str | None, model_dir: str | None,
               "model_sha256": provenance.get("model_sha256"),
               "facts_sha256": (_canonical_sha256(facts)
                                if isinstance(facts, dict) else None),
-              "config_sha256": _canonical_sha256(config)}
+              "config_sha256": _canonical_sha256(config),
+              "effective_policy_sha256": policy_sha256(config)}
     return provenance, digest
 
 
@@ -278,7 +280,7 @@ def run_workflow(*, report_dir: str | None = None,
     Returns a ``vqs.run`` envelope whose ``stages`` ledger records every
     step with its evidence. See the module docstring for the sequence.
     """
-    from vqs.config import default_config
+    from vqs.config import default_config, style_policy_issues
     from vqs.pipeline import blocked_envelope, inspect_report, merge_review_facts, review_report
     from vqs.run_store import append_event
 
@@ -310,6 +312,9 @@ def run_workflow(*, report_dir: str | None = None,
                 "pass either an owner plan or decision answers, not both"])
     runtime = scope in RUNTIME_SCOPES
     config = config if isinstance(config, dict) else default_config()
+    config_issues = style_policy_issues(config)
+    if config_issues:
+        return blocked_envelope(TOOL_ID, config_issues)
 
     authoring_attestation_sha: str | None = None
     if mode == "repair":
@@ -346,6 +351,7 @@ def run_workflow(*, report_dir: str | None = None,
                 "source_sha256": digest["source_sha256"],
                 "model_sha256": digest["model_sha256"],
                 "config_sha256": digest["config_sha256"],
+                "effective_policy_sha256": digest["effective_policy_sha256"],
                 "candidate_root": candidate_root,
                 "plan_path": plan_path,
                 "plan_sha256": _optional_file_sha(plan_path),
@@ -371,6 +377,7 @@ def run_workflow(*, report_dir: str | None = None,
                            "source_sha256": digest["source_sha256"],
                            "model_sha256": digest["model_sha256"],
                            "config_sha256": digest["config_sha256"],
+                           "effective_policy_sha256": digest["effective_policy_sha256"],
                            "candidate_root": candidate_root,
                            "plan_path": plan_path,
                            "plan_sha256": _optional_file_sha(plan_path),
@@ -901,12 +908,14 @@ def _owner_decisions(state: dict, record: Any, params: dict) -> bool:
         source = (_sealed_review_source(params["run_root"],
                                         state.get("review_id"))
                   or state.get("source_sha256"))
+        from vqs.config import policy_sha256
         from vqs.repair.decisions import normalize_findings
 
         # Envelope findings must yield the same ids the template offered.
         decisions = synthesize_plan(
             normalize_findings(state.get("review_findings")),
-            state.get("merged"), source_sha256=source)["decisions"]
+            state.get("merged"), source_sha256=source,
+            policy_sha256=policy_sha256(state.get("config")))["decisions"]
     state["decision_source_sha256"] = source
     resolved = resolve(answers, decisions, source)
     issues = list(resolved["issues"])
@@ -1163,7 +1172,8 @@ def _verify_sequence(run_dir: Any, rid: str, stages: list,
         if entry is None:
             again = review_report(
                 report_dir=state["candidate"],
-                run_root=run_root, run_id=_child_id(rid, "remeasure"))
+                config=state.get("config"), run_root=run_root,
+                run_id=_child_id(rid, "remeasure"))
             state["quality_after"] = again["verdict"]
             state["remeasure_findings"] = again.get("findings", [])
             if again["verdict"] == "blocked":

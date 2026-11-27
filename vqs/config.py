@@ -8,9 +8,9 @@ callers surface the issues as blocked reasons.
 
 Schema ``vqs.config/1`` keys (unknown top-level keys are rejected):
 
-- ``design_profile``: opaque dict recorded into review provenance so
-  later lanes can resolve thresholds; the current rules do not consume
-  it and it is never silently applied.
+- ``design_profile``: otherwise-opaque dict recorded into review
+  provenance. Its optional ``policies`` object has the two validated,
+  opt-in style-policy booleans documented by :func:`effective_policy`.
 - ``supported_states``: saved-state names a review may target
   (default ``["default"]``).
 - ``questions``/``oracles``: lists appended to review facts; base
@@ -22,6 +22,7 @@ Schema ``vqs.config/1`` keys (unknown top-level keys are rejected):
 """
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
@@ -32,6 +33,43 @@ _KNOWN_KEYS = frozenset({
     "schema_version", "design_profile", "supported_states", "questions",
     "oracles", "recipes", "data_permissions",
 })
+
+_POLICY_KEYS = frozenset({
+    "peer_typography_consistency", "kpi_row_height_15_percent",
+})
+
+
+def style_policy_issues(config: dict[str, Any]) -> list[str]:
+    """Validate the reserved style policy namespace for all entry points."""
+    profile = config.get("design_profile", {})
+    if not isinstance(profile, dict) or "policies" not in profile:
+        return []
+    policies = profile["policies"]
+    if not isinstance(policies, dict):
+        return ["design_profile.policies must be an object"]
+    issues = []
+    for key in sorted(policies, key=str):
+        if key not in _POLICY_KEYS:
+            issues.append(f"unknown design_profile.policies key: {key}")
+        elif type(policies[key]) is not bool:
+            issues.append(f"design_profile.policies.{key} must be a boolean")
+    return issues
+
+
+def effective_policy(config: dict[str, Any] | None = None) -> dict[str, bool]:
+    """Return the complete, canonical style policy (all defaults explicit)."""
+    profile = config.get("design_profile", {}) if isinstance(config, dict) else {}
+    policies = profile.get("policies", {}) if isinstance(profile, dict) else {}
+    if not isinstance(policies, dict):
+        policies = {}
+    return {key: policies.get(key, False) is True for key in sorted(_POLICY_KEYS)}
+
+
+def policy_sha256(config: dict[str, Any] | None = None) -> str:
+    """Stable identity of the effective policy, independent of opaque config."""
+    raw = json.dumps(effective_policy(config), sort_keys=True,
+                     separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
 
 
 def default_config() -> dict[str, Any]:
@@ -59,6 +97,7 @@ def _issues_for(data: Any) -> list[str]:
     for key in ("design_profile", "recipes"):
         if key in data and not isinstance(data[key], dict):
             issues.append(f"{key} must be an object")
+    issues.extend(style_policy_issues(data))
     states = data.get("supported_states", ["default"])
     if (not isinstance(states, list) or not states
             or not all(isinstance(s, str) and s for s in states)):

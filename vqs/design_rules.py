@@ -724,7 +724,8 @@ def layout_visuals_within_page(pages: Sequence[dict] | None) -> dict:
     return _finding(rule, "pass", pages=len(pages))
 
 
-def layout_composition(pages: Sequence[dict] | None) -> dict:
+def layout_composition(pages: Sequence[dict] | None, *,
+                       kpi_row_height_15_percent: bool = False) -> dict:
     """Flag three independently grounded PBIR composition policy defects.
 
     The 15% KPI-row height cap comes from the pinned Microsoft card sizing
@@ -794,7 +795,7 @@ def layout_composition(pages: Sequence[dict] | None) -> dict:
                 continue
             probed += 1
             oversized = [m for m in row if m["h"] > 0.15 * height + 0.01]
-            if oversized:
+            if kpi_row_height_15_percent and oversized:
                 findings.append({"kind": "kpi_row_crowding", "page": pid,
                                  "max_height_pct": 15, "canvas_height": height,
                                  "cards": [{"visual": m["id"], "height": m["h"],
@@ -831,6 +832,7 @@ def layout_composition(pages: Sequence[dict] | None) -> dict:
                                  "tolerance": tolerance})
     if findings:
         return _finding(rule, "fail", findings=findings, checks=probed,
+                        kpi_row_height_15_percent=kpi_row_height_15_percent,
                         basis="PBIR declared layout, rendered review required")
     if ignored:
         return _finding(rule, "unknown", reason="Missing page geometry",

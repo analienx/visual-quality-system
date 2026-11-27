@@ -535,7 +535,7 @@ def _plan_within_conflict(check: str, conflict: dict, tracked: dict,
     return candidates, []
 
 
-def _plan_composition(facts: Any, all_pages: list[str]
+def _plan_composition(facts: Any, all_pages: list[str], *, kpi_height: bool
                       ) -> tuple[list[dict], list[dict]]:
     """Convert independently recomputed grid constraints into typed repairs.
 
@@ -551,7 +551,7 @@ def _plan_composition(facts: Any, all_pages: list[str]
         known_pages.update(page["page"] for page in pages
                            if isinstance(page, dict)
                            and isinstance(page.get("page"), str))
-    edits, held = solve_composition(pages)
+    edits, held = solve_composition(pages, kpi_row_height_15_percent=kpi_height)
     candidates = []
     decisions = [_decision(_COMPOSITION_CHECK, "needs_owner_decision",
                            problem["reason"], problem.get("page"))
@@ -853,7 +853,8 @@ def _plan_format_binding(check: str, binding: Any, all_pages: list[str]
 def synthesize_plan(findings: Any, facts: Any, *,
                     source_run_id: str | None = None,
                     source_sha256: str | None = None,
-                    facts_sha256: str | None = None) -> dict[str, Any]:
+                    facts_sha256: str | None = None,
+                    policy_sha256: str | None = None) -> dict[str, Any]:
     """Triage sealed findings into candidates, decisions, and a plan.
 
     Only ``fail``/``blocked`` findings are considered; anything that
@@ -867,7 +868,8 @@ def synthesize_plan(findings: Any, facts: Any, *,
     result = _synthesize(findings, facts, source_run_id=source_run_id,
                          source_sha256=source_sha256,
                          facts_sha256=facts_sha256)
-    result["decisions"] = annotate(result["decisions"], source_sha256)
+    result["decisions"] = annotate(result["decisions"], source_sha256,
+                                   policy_sha256)
     return result
 
 
@@ -979,7 +981,11 @@ def _synthesize(findings: Any, facts: Any, *,
                     candidates.extend(made)
                     decisions.extend(held)
             elif check == _COMPOSITION_CHECK:
-                made, held = _plan_composition(facts, all_pages)
+                detail = item.get("detail")
+                evidence = detail.get("evidence") if isinstance(detail, dict) else None
+                kpi_height = (isinstance(evidence, dict)
+                              and evidence.get("kpi_row_height_15_percent") is True)
+                made, held = _plan_composition(facts, all_pages, kpi_height=kpi_height)
                 candidates.extend(made)
                 decisions.extend(held)
             elif _finding_binding(item) is not None:

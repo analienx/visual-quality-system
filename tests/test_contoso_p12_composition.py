@@ -27,7 +27,8 @@ def original(tmp_path: Path) -> Path:
 
 def _policy(folder: Path) -> dict:
     report = folder / "Contoso Retail.Report"
-    return layout_composition(composition_facts(read_report_files(report)))
+    return layout_composition(composition_facts(read_report_files(report)),
+                              kpi_row_height_15_percent=True)
 
 
 def test_original_p10_explicitly_fails_all_three_missed_defects(original):
@@ -44,7 +45,9 @@ def test_original_p10_explicitly_fails_all_three_missed_defects(original):
         "layout.composition", "fail", result)
     rule_input = measure_report(str(original / "Contoso Retail.Report"))["rules"]
     assert "layout.composition" in rule_input
-    assert layout_composition(rule_input["layout.composition"]["pages"])["status"] == "fail"
+    assert layout_composition(
+        rule_input["layout.composition"]["pages"],
+        kpi_row_height_15_percent=True)["status"] == "fail"
 
 
 def test_p12_candidate_fixes_all_three_and_preserves_other_source(original, tmp_path):
