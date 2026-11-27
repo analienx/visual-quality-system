@@ -48,7 +48,10 @@ def test_composite_action_is_read_only_and_installs_its_reviewed_checkout() -> N
     assert "pull_request:" in workflow
     assert "REVIEWED_VQS_COMMIT" in workflow
     assert "REPLACE_WITH" not in workflow
-    assert 'pip install --no-deps --no-build-isolation "$GITHUB_ACTION_PATH"' in ACTION
+    assert 'pip install "$GITHUB_ACTION_PATH"' in ACTION
+    assert "--no-build-isolation" not in ACTION
+    assert "python -I -m vqs gate" in ACTION
+    assert 'mktemp -d "$RUNNER_TEMP/vqs-gate.XXXXXX"' in ACTION
     assert "git+https://" not in ACTION
     assert "github.event.pull_request.head.sha" not in ACTION  # parsed as event data, then attested
     assert "actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683" in ACTION
@@ -120,6 +123,7 @@ def test_changed_geometry_fails_and_annotation_uses_changed_line(tmp_path: Path)
     base, head = _copies(tmp_path)
     visual = next(head.rglob("visuals/card-units/visual.json"))
     document = json.loads(visual.read_text(encoding="utf-8-sig"))
+    document = {"unrelated": "changed first", **document}
     document["position"]["x"] = -1000
     visual.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
     code, result = _run_gate(head, base, tmp_path)
@@ -135,18 +139,61 @@ def test_changed_geometry_fails_and_annotation_uses_changed_line(tmp_path: Path)
         result, head, base, "Contoso Retail.Report", "Contoso Retail.Report")
     geometry = next(line for line in lines if "layout.visuals_within_page" in line)
     assert "file=Contoso Retail.Report/" in geometry
-    assert ",line=" in geometry
+    annotated_line = int(geometry.split(",line=", 1)[1].split(",", 1)[0])
+    assert '"x": -1000' in visual.read_text(encoding="utf-8").splitlines()[annotated_line - 1]
 
 
-def test_renamed_report_maps_annotation_to_old_base_path(tmp_path: Path) -> None:
-    base, head = tmp_path / "base", tmp_path / "head"
-    base_file = base / "old.Report" / "definition" / "report.json"
-    head_file = head / "new.Report" / "definition" / "report.json"
-    base_file.parent.mkdir(parents=True)
-    head_file.parent.mkdir(parents=True)
-    base_file.write_text('{\n  "value": 1\n}\n', encoding="utf-8")
-    head_file.write_text('{\n  "value": 2\n}\n', encoding="utf-8")
+def test_renamed_pbip_maps_annotation_to_canonical_report(tmp_path: Path) -> None:
+    base, head = _copies(tmp_path)
+    (base / "Contoso Retail.pbip").rename(base / "old.pbip")
+    (base / "Contoso Retail.Report").rename(base / "old.Report")
+    (head / "Contoso Retail.pbip").rename(head / "new.pbip")
+    (head / "Contoso Retail.Report").rename(head / "new.Report")
+    visual = next((head / "new.Report").rglob("visuals/card-units/visual.json"))
+    document = json.loads(visual.read_text(encoding="utf-8-sig"))
+    document["position"]["x"] = -1000
+    visual.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
     result = {"verdict": "fail", "new": [{
-        "check": "example", "message": "changed", "status": "fail"}]}
-    assert consumer_gate.annotations(result, head, base, "new.Report", "old.Report") == [
-        "::error file=new.Report/definition/report.json,line=2,title=example::changed"]
+        "check": "layout.visuals_within_page", "message": "changed", "status": "fail",
+        "page": "d9bc3b8f90439bcc", "visual": "card-units"}]}
+    lines = consumer_gate.annotations(result, head, base, "new.pbip", "old.pbip")
+    assert len(lines) == 1
+    assert "file=new.Report/definition/pages/d9bc3b8f90439bcc/visuals/card-units/visual.json" in lines[0]
+    assert ",line=" in lines[0]
+
+
+def test_direct_report_blocks_model_bypath_outside_checkout(tmp_path: Path) -> None:
+    root, outside = tmp_path / "repo", tmp_path / "outside.SemanticModel"
+    report = root / "Sales.Report"
+    (report / "definition" / "pages").mkdir(parents=True)
+    (outside / "definition").mkdir(parents=True)
+    (report / "definition.pbir").write_text(json.dumps({
+        "datasetReference": {"byPath": {"path": "../../outside.SemanticModel"}}}),
+        encoding="utf-8")
+    with pytest.raises(SystemExit, match="model byPath resolves outside"):
+        consumer_gate._project_sources(root, "Sales.Report", "head report")
+
+
+def test_malformed_gate_result_is_one_blocked_annotation(tmp_path: Path) -> None:
+    assert consumer_gate.annotations({"verdict": "fail", "new": ["wrong"]},
+                                     tmp_path, tmp_path, "x", "x") == [
+        "::error title=vqs.gate.blocked::gate result missing or malformed"]
+
+
+def test_geometry_annotation_refuses_uncontained_visual_id(tmp_path: Path) -> None:
+    result = {"verdict": "fail", "new": [{
+        "check": "layout.visuals_within_page", "message": "invalid selector",
+        "page": "P1", "visual": "../outside"}]}
+    assert consumer_gate.annotations(result, tmp_path, tmp_path, "x", "x") == [
+        "::error title=vqs.gate.blocked::gate result missing or malformed"]
+
+
+def test_source_tree_builds_with_isolated_wheel_initialization(tmp_path: Path) -> None:
+    wheel_dir = tmp_path / "wheels"
+    wheel_dir.mkdir()
+    completed = subprocess.run(
+        [sys.executable, "-m", "pip", "wheel", "--no-deps", "--wheel-dir", str(wheel_dir), str(ROOT)],
+        cwd=tmp_path, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
+    )
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    assert len(list(wheel_dir.glob("visual_quality_system-*.whl"))) == 1

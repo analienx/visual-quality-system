@@ -23,7 +23,7 @@ runs:
         VQS_REPORT_PATH: ${{ inputs.report-path }}
         VQS_BASE_REPORT_PATH: ${{ inputs.base-report-path }}
       run: >-
-        python "$GITHUB_ACTION_PATH/scripts/consumer_gate.py" validate
+        python -I "$GITHUB_ACTION_PATH/scripts/consumer_gate.py" validate
         --event "$GITHUB_EVENT_PATH" --output "$GITHUB_OUTPUT"
 
     - name: Check out exact pull-request head
@@ -42,7 +42,11 @@ runs:
         path: .vqs-consumer/base
         persist-credentials: false
 
-    - name: Attest sources and install reviewed VQS action
+    - name: Install reviewed VQS action
+      shell: bash
+      run: python -I -m pip install "$GITHUB_ACTION_PATH"
+
+    - name: Attest exact report and model sources
       shell: bash
       env:
         VQS_HEAD_SHA: ${{ steps.config.outputs.head_sha }}
@@ -50,10 +54,9 @@ runs:
         VQS_REPORT_PATH: ${{ steps.config.outputs.report_path }}
         VQS_BASE_REPORT_PATH: ${{ steps.config.outputs.base_report_path }}
       run: |
-        python "$GITHUB_ACTION_PATH/scripts/consumer_gate.py" attest \
+        python -I "$GITHUB_ACTION_PATH/scripts/consumer_gate.py" attest \
           --head-root "$GITHUB_WORKSPACE/.vqs-consumer/head" \
           --base-root "$GITHUB_WORKSPACE/.vqs-consumer/base"
-        python -m pip install --no-deps --no-build-isolation "$GITHUB_ACTION_PATH"
 
     - name: Compare static findings and annotate regressions
       shell: bash
@@ -63,14 +66,16 @@ runs:
       run: |
         head_root="$GITHUB_WORKSPACE/.vqs-consumer/head"
         base_root="$GITHUB_WORKSPACE/.vqs-consumer/base"
-        result="$RUNNER_TEMP/vqs-gate-result.json"
-        sarif="$RUNNER_TEMP/vqs-gate.sarif"
+        work_dir="$(mktemp -d "$RUNNER_TEMP/vqs-gate.XXXXXX")"
+        trap 'rm -rf "$work_dir"' EXIT
+        result="$work_dir/result.json"
+        sarif="$work_dir/gate.sarif"
         set +e
-        python -m vqs gate "$head_root/$VQS_REPORT_PATH" \
+        python -I -m vqs gate "$head_root/$VQS_REPORT_PATH" \
           --baseline "$base_root/$VQS_BASE_REPORT_PATH" \
           --sarif "$sarif" --sarif-root "$head_root" --out "$result"
         gate_status=$?
         set -e
-        python "$GITHUB_ACTION_PATH/scripts/consumer_gate.py" annotate \
+        python -I "$GITHUB_ACTION_PATH/scripts/consumer_gate.py" annotate \
           --result "$result" --head-root "$head_root" --base-root "$base_root"
         exit "$gate_status"

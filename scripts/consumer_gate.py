@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-import difflib
 import json
 import os
 import re
@@ -19,7 +18,7 @@ def _fail(message: str) -> None:
 
 
 def _relative(value: str, label: str) -> str:
-    if not value or "\\" in value or any(ord(character) < 32 for character in value):
+    if not value or any(char in value for char in "\\:") or any(ord(char) < 32 for char in value):
         _fail(f"{label} must be a non-empty repository-relative POSIX path")
     path = PurePosixPath(value)
     if path.is_absolute() or any(part in ("", ".", "..") for part in path.parts):
@@ -59,8 +58,11 @@ def validate(event: Path, output: Path) -> None:
 
 
 def _contained(root: Path, relative: str, label: str) -> Path:
-    root = root.resolve(strict=True)
-    candidate = (root / Path(relative)).resolve(strict=True)
+    try:
+        root = root.resolve(strict=True)
+        candidate = (root / Path(relative)).resolve(strict=True)
+    except (OSError, RuntimeError):
+        _fail(f"{label} is missing or unreadable")
     if not candidate.is_relative_to(root):
         _fail(f"{label} resolves outside its repository checkout")
     return candidate
@@ -68,6 +70,7 @@ def _contained(root: Path, relative: str, label: str) -> Path:
 
 def _attest_tree(root: Path, selected: Path, label: str) -> None:
     """Reject source indirection that could make VQS read outside checkout."""
+    canonical_root = root.resolve(strict=True)
     paths = [selected]
     if selected.is_dir():
         paths.extend(selected.rglob("*"))
@@ -76,8 +79,57 @@ def _attest_tree(root: Path, selected: Path, label: str) -> None:
             resolved = path.resolve(strict=True)
         except OSError:
             _fail(f"{label} contains an unreadable source path")
-        if path.is_symlink() or not resolved.is_relative_to(root.resolve(strict=True)):
+        if path.is_symlink() or not resolved.is_relative_to(canonical_root):
             _fail(f"{label} contains a source path outside its repository checkout")
+
+
+def _definition_model(report: Path, root: Path, label: str) -> Path | None:
+    definition = report / "definition.pbir"
+    if not definition.is_file():
+        return None
+    try:
+        document = json.loads(definition.read_text(encoding="utf-8-sig"))
+        reference = document.get("datasetReference", {}).get("byPath", {}).get("path")
+    except (OSError, ValueError, AttributeError):
+        _fail(f"{label} definition.pbir is unreadable or malformed")
+    if reference is None:
+        return None
+    if not isinstance(reference, str) or not reference or "\x00" in reference:
+        _fail(f"{label} model byPath is malformed")
+    try:
+        model = (report / reference).resolve(strict=True)
+    except OSError:
+        _fail(f"{label} model byPath is missing")
+    if not model.is_relative_to(root.resolve(strict=True)):
+        _fail(f"{label} model byPath resolves outside its repository checkout")
+    definition_model = model / "definition"
+    return definition_model if definition_model.is_dir() else model
+
+
+def _project_sources(root: Path, relative: str, label: str) -> tuple[Path, Path | None]:
+    """Use installed VQS resolution, then enforce physical repository ownership."""
+    from vqs.source_paths import resolve_project_input
+
+    selected = _contained(root, relative, label)
+    try:
+        report_raw, model_raw = resolve_project_input(str(selected))
+    except ValueError as exc:
+        _fail(f"{label} cannot be resolved: {exc}")
+    report = Path(report_raw).resolve(strict=True)
+    model = Path(model_raw).resolve(strict=True) if model_raw else None
+    root_resolved = root.resolve(strict=True)
+    if not report.is_relative_to(root_resolved):
+        _fail(f"{label} report resolves outside its repository checkout")
+    if model is not None and not model.is_relative_to(root_resolved):
+        _fail(f"{label} model resolves outside its repository checkout")
+    _attest_tree(root, report, label)
+    referenced_model = _definition_model(report, root, label)
+    if model is not None and referenced_model is not None and model != referenced_model:
+        _fail(f"{label} canonical model disagrees with definition.pbir byPath")
+    model = referenced_model or model
+    if model is not None:
+        _attest_tree(root, model, f"{label} model")
+    return report, model
 
 
 def _revision(root: Path) -> str:
@@ -98,13 +150,7 @@ def attest(head_root: Path, base_root: Path) -> None:
     for root, sha, path, label in expected:
         if not _SHA.fullmatch(sha) or _revision(root) != sha:
             _fail(f"{label} checkout is not the exact event revision")
-        selected = _contained(root, path, label)
-        _attest_tree(root, selected, label)
-        if selected.is_file() and selected.suffix.lower() == ".pbip":
-            for project in selected.parent.glob("*.Report"):
-                _attest_tree(root, project, label)
-            for project in selected.parent.glob("*.SemanticModel"):
-                _attest_tree(root, project, label)
+        _project_sources(root, path, label)
 
 
 def _escape(value: str, *, property_value: bool = False) -> str:
@@ -125,38 +171,94 @@ def _artifact(report: Path, item: dict[str, Any]) -> Path:
     return target
 
 
-def _changed_line(head: Path, base: Path) -> int | None:
-    try:
-        after = head.read_text(encoding="utf-8-sig").splitlines()
-        before = base.read_text(encoding="utf-8-sig").splitlines() if base.is_file() else []
-    except OSError:
+def _geometry_line(head: Path, base: Path, item: dict[str, Any]) -> int | None:
+    if item.get("check") not in ("layout.visuals_within_page", "layout.no_visual_overlap"):
         return None
-    for tag, _a1, _a2, b1, b2 in difflib.SequenceMatcher(a=before, b=after).get_opcodes():
-        if tag in ("replace", "insert") and b2 > b1:
-            return b1 + 1
+    try:
+        after_text = head.read_text(encoding="utf-8-sig")
+        before_text = base.read_text(encoding="utf-8-sig")
+        after_doc, before_doc = json.loads(after_text), json.loads(before_text)
+        after_position, before_position = after_doc["position"], before_doc["position"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if not isinstance(after_position, dict) or not isinstance(before_position, dict):
+        return None
+    keys = [key for key in ("x", "y", "width", "height")
+            if before_position.get(key) != after_position.get(key)]
+    if len(keys) != 1:
+        return None
+    lines = after_text.splitlines()
+    if len(lines) == 1:
+        return 1
+    position_lines = [index for index, line in enumerate(lines)
+                      if re.search(r'"position"\s*:', line)]
+    if len(position_lines) != 1:
+        return None
+    (position_line,) = position_lines
+    depth = 0
+    started = False
+    for index in range(position_line, len(lines)):
+        line = lines[index]
+        depth += line.count("{") - line.count("}")
+        started = started or "{" in line
+        if re.search(rf'"{re.escape(keys[0])}"\s*:', line):
+            return index + 1
+        if started and depth <= 0:
+            break
     return None
+
+
+def _safe_id(value: Any) -> bool:
+    return (isinstance(value, str) and bool(value) and value not in (".", "..")
+            and not any(char in value for char in "/\\:")
+            and not any(ord(char) < 32 for char in value))
+
+
+def _valid_result(result: Any) -> bool:
+    if not isinstance(result, dict) or result.get("verdict") not in ("pass", "fail", "blocked"):
+        return False
+    if result["verdict"] == "blocked":
+        return isinstance(result.get("reason"), str)
+    items = result.get("new")
+    if not isinstance(items, list):
+        return False
+    for item in items:
+        if (not isinstance(item, dict) or not isinstance(item.get("check"), str)
+                or not isinstance(item.get("message"), str)):
+            return False
+        for key in ("page", "visual"):
+            if item.get(key) is not None and not _safe_id(item[key]):
+                return False
+        pair = item.get("pair")
+        if pair is not None and (not isinstance(pair, list)
+                                 or not all(isinstance(value, str) for value in pair)):
+            return False
+        if (item["check"] == "layout.no_visual_overlap" and pair is not None
+                and (len(pair) != 2 or not all(_safe_id(value) for value in pair))):
+            return False
+    return True
 
 
 def annotations(result: dict[str, Any], head_root: Path, base_root: Path,
                 report_path: str, base_report_path: str) -> list[str]:
-    if result.get("verdict") == "blocked" or not isinstance(result.get("new"), list):
+    if not _valid_result(result):
+        return ["::error title=vqs.gate.blocked::gate result missing or malformed"]
+    if result.get("verdict") == "blocked":
         reason = str(result.get("reason") or "gate result missing or malformed")
         return [f"::error title=vqs.gate.blocked::{_escape(reason)}"]
-    head_report = head_root / report_path
-    base_report = base_root / base_report_path
+    head_report, _ = _project_sources(head_root, report_path, "head report")
+    base_report, _ = _project_sources(base_root, base_report_path, "base report")
     lines = []
     for item in result["new"]:
-        if not isinstance(item, dict):
-            continue
         candidates = [item]
-        if isinstance(item.get("pair"), list):
+        if item["check"] == "layout.no_visual_overlap" and isinstance(item.get("pair"), list):
             candidates = [{**item, "visual": visual} for visual in item["pair"]]
         selected = _artifact(head_report, candidates[0])
         line = None
         for candidate in candidates:
             head_file = _artifact(head_report, candidate)
             suffix = head_file.relative_to(head_report)
-            exact = _changed_line(head_file, base_report / suffix)
+            exact = _geometry_line(head_file, base_report / suffix, candidate)
             if exact is not None:
                 selected, line = head_file, exact
                 break
@@ -178,11 +280,14 @@ def annotate(result_path: Path, head_root: Path, base_root: Path) -> None:
     try:
         result = json.loads(result_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        result = {"verdict": "blocked", "reason": "VQS did not produce a valid gate result"}
+        print("::error title=vqs.gate.blocked::VQS did not produce a readable gate result")
+        raise SystemExit(2) from None
     report = _relative(os.environ.get("VQS_REPORT_PATH", ""), "report-path")
     base_report = _relative(os.environ.get("VQS_BASE_REPORT_PATH", ""), "base-report-path")
     for line in annotations(result, head_root, base_root, report, base_report):
         print(line)
+    if not _valid_result(result):
+        raise SystemExit(2)
 
 
 def main() -> None:
