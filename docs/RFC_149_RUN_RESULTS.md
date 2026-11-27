@@ -153,3 +153,65 @@ changed inputs, and legacy receipts. Run the installed CLI and MCP on Windows
 and Linux with two unrelated fictional projects. Data and analytical claims
 still require their own scope-bound evidence from [#131](https://github.com/analienx/visual-quality-system/issues/131)
 and [#142](https://github.com/analienx/visual-quality-system/issues/142).
+
+## Compact CLI and modern MCP interface for independent review
+
+The owner approved one compact projection for both surfaces on 27 November
+2026. Absolute local paths and full values stay in the private receipt.
+The following proposal leaves the private receipt producer and reader intact.
+
+### Entry points and verification
+
+- `vqs run --summary`, `vqs fix`, and the compact `vqs_run` projection on
+  modern MCP use `vqs.run-summary/2`. MCP text and `structuredContent` encode
+  the same object. Unflagged full `vqs run`, explicit `--report-out`, and the
+  legacy MCP full route retain the existing private envelope. Other MCP
+  tools keep their current response contracts.
+- Resolve the parent result inside the invocation's private run root. Read
+  it with `read_result(run_dir, current=True)`. Bind the returned reference
+  to the run ID, fixed `result.json` path, schema and exact bytes. Derive
+  the projection from the verified stored envelope and receipt fields.
+- A historical stage ledger, absent result reference, failed verification,
+  source drift or changed candidate produces a `blocked` compact response
+  with a fixed reason code. The compact CLI exit uses the projected verdict.
+  The full private route retains its original terminal result semantics.
+
+### Fields and privacy
+
+| Field | Shape |
+| --- | --- |
+| `schema`, `tool`, `status` | `vqs.run-summary/2`, `vqs.run`, and `verified`, `blocked`, `compact_overflow` or `private_details_required` |
+| `run_id`, `result_ref` | Validated run ID or null. Reference carries verified `schema`, `run_id`, `path`, and `sha256`, or is null if verification failed |
+| `verdict`, `outcome` | Stored values in a verified projection. Both are `blocked` when details are unavailable |
+| `source_sha256`, `model_sha256` | Verified run-start identities or null when unavailable or inapplicable |
+| `changes` | Verification classification and ordered rows with relative POSIX paths, operation kind, before and after file hashes, and count of observed JSON changes. Include rows only for verified observed changes |
+| `needs_review`, `decision_groups` | Complete answerable questions and groups with stable IDs, safe structural identifiers, question or label text, and each option's `id`, `label` and `effect` |
+| `evidence_blockers` | Stable check and subject identifiers and a classification. They supply no answerable option |
+| `decision_source_sha256` | Digest required by `vqs.decision-answers/1`, or null |
+| `adopt` | Null or `{tool, run_id, scope, owner_approval_required}` for the verified repair child. The caller reuses the invocation's private run root |
+| `counts`, `digests` | Question, group, blocker and observed-change row counts and canonical SHA-256 digests keyed by collection name |
+| `reason_code` | Null in the normal response or a fixed classification for blocked/private/overflow responses |
+
+All keys appear in every response. A blocked response uses null or empty
+collections for unavailable evidence and adoption. Fixed diagnostics replace
+free-form exceptions, source paths, raw notes, plans, JSON-pointer values,
+raw answers and shell commands. Preserve validated relative change paths.
+Question and option text must pass path and control-character checks. When
+safe output would change the meaning of a question, return
+`private_details_required` with the verified reference and complete counts
+and digests. Both surfaces apply the same field allowlist.
+
+The budget is 6,000 bytes for indented UTF-8 JSON and its ending LF. If the
+complete response exceeds it, return `compact_overflow`, retain the verified
+reference and original counts and digests, omit detailed rows and disable
+adoption. Questions and their options are presented in full or unavailable.
+Adoption guidance requires current source, model and candidate identities,
+a verified change set, a sealed repair child, and the applicable acceptance
+prerequisites. Promotion still requires explicit owner approval.
+
+Review the field and version migration above before enabling the new wire
+shape. Tests cover CLI and modern MCP equality, legacy full compatibility,
+absolute paths and controls in report-derived strings, source/model/candidate
+drift, malformed or swapped references, observed versus proposed edits,
+unwaivable blockers, deferred questions, overflow digests, and installed
+Windows and Linux parity.
