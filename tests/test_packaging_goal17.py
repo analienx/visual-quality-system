@@ -52,7 +52,9 @@ def test_installed_cli_mcp_parity_outside_checkout(tmp_path: Path) -> None:
     sealed = json.loads(manifest_path.read_text(encoding="utf-8"))
     assert sealed["sealed"] is True
     assert sealed["run_id"] == "pkg-cli"
-    assert sealed["status"] == cli_envelope["verdict"]
+    assert sealed["status"] == {
+        "pass": "completed", "fail": "failed", "blocked": "blocked",
+    }[cli_envelope["verdict"]]
     assert sealed["artifacts"]["source_sha256"] == cli_envelope["provenance"]["source_sha256"]
 
     request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
