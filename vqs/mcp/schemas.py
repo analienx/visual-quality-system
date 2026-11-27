@@ -121,8 +121,9 @@ TOOL_SPECS: tuple[dict[str, Any], ...] = (
      "description": (
          "Agent-led Power BI auto-fix coordinator. Use mode=repair to inspect, "
          "synthesize supported edits, apply only to a disposable candidate, "
-         "verify the diff, and remeasure quality. Blocked findings come back "
-         "as answerable questions (needs_review: decision_id + options); show "
+         "verify the diff, and remeasure quality. Owner choices appear in "
+         "needs_review (decision_id + options), with common typography choices "
+         "in decision_groups. Missing evidence appears in evidence_blockers. Show "
          "them to the owner and re-run with decisions={schema: "
          "'vqs.decision-answers/1', owner, source_sha256, answers: "
          "[{decision_id, option}]}. Never choose options on the owner's behalf. "

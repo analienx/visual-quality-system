@@ -655,6 +655,10 @@ def _decisions_template(args) -> int:
         return 2
     skeleton = template(decisions, source)
     if not skeleton["answers"]:
+        if skeleton["evidence_blockers"]:
+            print(json.dumps({"status": "blocked", "reason": "required evidence is missing",
+                              "evidence_blockers": skeleton["evidence_blockers"], "answers": []}))
+            return 2
         print(json.dumps({"status": "pass", "reason": "no open owner decisions",
                           "answers": []}))
         return 0

@@ -31,6 +31,8 @@ from .recipes import OWNER_DECISION_PROOF
 
 ANSWERS_SCHEMA = "vqs.decision-answers/1"
 ACCEPT = "accept"
+DEFER = "defer"
+_DEFER_LABEL = "Defer this decision and keep it open"
 _MAX_ANSWERS = 500
 _MAX_NOTE = 2000
 
@@ -123,6 +125,8 @@ def annotate(decisions: list[dict[str, Any]],
                 ops.append(op)
             choices.append({"id": option["id"], "effect": "apply",
                             "label": option["label"], "operations": ops})
+        choices.append({"id": DEFER, "effect": "defer",
+                        "label": _DEFER_LABEL, "operations": []})
         choices.append({"id": ACCEPT, "effect": "waive",
                         "label": "Keep the current design as intentional "
                                  "(owner waiver; recorded, never a pass)",
@@ -141,18 +145,113 @@ def public_view(decision: dict[str, Any]) -> dict[str, Any]:
         view["options"] = [
             {"id": option["id"], "effect": option["effect"],
              "label": option["label"],
-             "edits": len(option.get("operations", []))}
+             "edits": (len(option["operations"])
+                       if isinstance(option.get("operations"), list)
+                       else option.get("edits", 0))}
             for option in decision["options"]]
     return view
+
+
+def _option_valid(option: Any) -> bool:
+    if not isinstance(option, dict):
+        return False
+    ident, effect = option.get("id"), option.get("effect")
+    return (isinstance(ident, str) and bool(ident)
+            and isinstance(option.get("label"), str) and bool(option["label"])
+            and ((ident == ACCEPT and effect == "waive")
+                 or (ident == DEFER and effect == "defer")
+                 or (ident not in (ACCEPT, DEFER) and effect == "apply")))
+
+
+def _blocker(record: dict, reason: str) -> dict:
+    return {"kind": "evidence_blocker", "status": "unsupported",
+            "check": record.get("check") if isinstance(record.get("check"), str) else "?",
+            "reason": reason,
+            **{key: record[key] for key in ("page", "visual", "cohort", "subject")
+               if isinstance(record.get(key), str)},
+            **({"pair": record["pair"]} if isinstance(record.get("pair"), list)
+               and all(isinstance(item, str) for item in record["pair"]) else {})}
+
+
+def partition_decisions(records: Any, blockers: Any = None) -> tuple[list[dict], list[dict]]:
+    """Read internal synthesis or a historical/current public projection."""
+    questions: dict[str, dict] = {}
+    invalid_ids: set[str] = set()
+    pending = []
+    if not isinstance(records, list):
+        pending.append(_blocker({}, "decision list is malformed"))
+        records = []
+    if blockers is not None and not isinstance(blockers, list):
+        pending.append(_blocker({}, "evidence blocker list is malformed"))
+        blockers = []
+    for record in records:
+        if isinstance(record, dict) and record.get("status") == "covered_by_candidate":
+            continue
+        if not isinstance(record, dict):
+            pending.append(_blocker({}, "decision record is malformed"))
+            continue
+        if record.get("status") == "unsupported":
+            reason = record.get("reason")
+            pending.append(_blocker(record, reason if isinstance(reason, str) and reason
+                                    else "required decision evidence is unavailable"))
+            continue
+        ident, options = record.get("decision_id"), record.get("options")
+        if (record.get("status") != "needs_owner_decision"
+                or not all(isinstance(record.get(k), str) and record[k]
+                           for k in ("decision_id", "check", "question"))
+                or not ident.startswith("dec-")
+                or not isinstance(options, list) or not options
+                or not all(_option_valid(option) for option in options)
+                or len({option["id"] for option in options}) != len(options)):
+            pending.append(_blocker(record, "decision question is malformed"))
+            if isinstance(ident, str):
+                invalid_ids.add(ident)
+            continue
+        previous = questions.get(ident)
+        if previous is not None and previous != record:
+            invalid_ids.add(ident)
+            pending.append(_blocker(record, "conflicting duplicate decision ID"))
+        questions.setdefault(ident, record)
+    for record in blockers or []:
+        if isinstance(record, dict) and record.get("status") == "unsupported":
+            reason = record.get("reason")
+            pending.append(_blocker(record, reason if isinstance(reason, str) and reason
+                                    else "required decision evidence is unavailable"))
+        else:
+            pending.append(_blocker({}, "evidence blocker record is malformed"))
+    unique = {json.dumps(item, sort_keys=True): item for item in pending}
+    return [item for ident, item in questions.items() if ident not in invalid_ids], list(unique.values())
+
+
+def typography_groups(questions: list[dict]) -> list[dict]:
+    """Offer shared typography choices without changing individual authority."""
+    members = sorted((item for item in questions
+                      if item.get("check") == "typography.format_declaration_consistency"
+                      and item.get("cohort")), key=lambda item: item["decision_id"])
+    if len(members) < 2:
+        return []
+    choices = [{option["id"]: option for option in item["options"]
+                if option["effect"] in ("apply", "defer")} for item in members]
+    common = set.intersection(*(set(options) for options in choices))
+    if not common:
+        return []
+    ids = [item["decision_id"] for item in members]
+    digest = hashlib.sha256("\n".join(ids).encode("utf-8")).hexdigest()
+    return [{"decision_id": "grp-" + digest[:24],
+             "label": "Typography consistency",
+             "members": ids,
+             "options": [{key: choices[0][ident][key] for key in ("id", "label", "effect")}
+                         for ident in sorted(common)
+                         if len({options[ident]["effect"] for options in choices}) == 1]}]
 
 
 def template(decisions: list[dict[str, Any]],
              source_sha256: str | None) -> dict[str, Any]:
     """An answers skeleton listing every open question and its options."""
-    questions = [public_view(item) for item in decisions
-                 if isinstance(item, dict) and item.get("decision_id")]
+    questions, blockers = partition_decisions(decisions)
     return {"schema": ANSWERS_SCHEMA, "source_sha256": source_sha256,
-            "owner": "", "answers": [
+            "owner": "", "groups": typography_groups(questions),
+            "evidence_blockers": blockers, "answers": [
                 {"decision_id": item["decision_id"], "option": "",
                  "question": item.get("question"),
                  "choices": [option["id"] for option in item.get("options", [])]}
@@ -186,11 +285,14 @@ def load(document: Any) -> tuple[dict[str, Any] | None, list[str]]:
             issues.append(f"answer {index} is not an object")
             continue
         ident, option = entry.get("decision_id"), entry.get("option")
-        if not isinstance(ident, str) or not ident.startswith("dec-"):
+        if not isinstance(ident, str) or not ident.startswith(("dec-", "grp-")):
             issues.append(f"answer {index} has no decision_id")
             continue
-        if not isinstance(option, str) or not option:
+        if option == "":
             # Unanswered template rows are allowed and simply skipped.
+            continue
+        if not isinstance(option, str):
+            issues.append(f"answer {index} option must be a string")
             continue
         if ident in seen:
             issues.append(f"decision {ident} answered twice")
@@ -228,12 +330,32 @@ def resolve(answers: dict[str, Any], decisions: list[dict[str, Any]],
                             "source revision; re-run and answer the current "
                             "decisions")],
                 "operations": [], "waived": [], "answered": []}
-    by_id = {item["decision_id"]: item for item in decisions
-             if isinstance(item, dict) and item.get("decision_id")}
+    questions, _ = partition_decisions(decisions)
+    by_id = {item["decision_id"]: item for item in questions}
+    groups = {item["decision_id"]: item for item in typography_groups(questions)}
+    expanded: dict[str, dict] = {}
+    for entry in answers["answers"]:
+        ident = entry["decision_id"]
+        group = groups.get(ident)
+        if ident.startswith("grp-"):
+            if group is None or not any(option["id"] == entry["option"]
+                                       for option in group["options"]):
+                issues.append(f"unknown or stale decision group or option {ident}")
+                continue
+            members = group["members"]
+        else:
+            members = [ident]
+        for decision_id_ in members:
+            if decision_id_ in expanded:
+                issues.append(f"decision {decision_id_} answered twice")
+            else:
+                expanded[decision_id_] = {**entry, "decision_id": decision_id_}
+    if len(expanded) > _MAX_ANSWERS:
+        issues.append("too many expanded decision answers")
     operations: list[dict[str, Any]] = []
     waived: list[str] = []
     answered: list[dict[str, Any]] = []
-    for entry in answers["answers"]:
+    for entry in expanded.values():
         decision = by_id.get(entry["decision_id"])
         if decision is None:
             issues.append(f"unknown or stale decision {entry['decision_id']}")
@@ -244,17 +366,31 @@ def resolve(answers: dict[str, Any], decisions: list[dict[str, Any]],
             issues.append(f"decision {entry['decision_id']} has no option "
                           f"{entry['option']!r}")
             continue
+        effect = option["effect"]
+        selected_ops = option.get("operations")
+        if (not isinstance(selected_ops, list)
+                or (effect == "apply") != bool(selected_ops)
+                or any(not isinstance(op, dict) or not isinstance(op.get("writes"), list)
+                       or not op["writes"] or not isinstance(op["writes"][0], str)
+                       or not isinstance(op.get("path"), list)
+                       or not all(type(segment) in (str, int) for segment in op["path"])
+                       for op in selected_ops)):
+            issues.append(f"decision {entry['decision_id']} has malformed operations")
+            continue
+        if not isinstance(decision.get("subject"), str) or not decision["subject"]:
+            issues.append(f"decision {entry['decision_id']} is missing its subject")
+            continue
         record = {"decision_id": decision["decision_id"],
                   "subject": decision["subject"],
                   "check": decision.get("check"),
-                  "option": option["id"], "effect": option["effect"],
-                  "edits": len(option["operations"]),
+                  "option": option["id"], "effect": effect,
+                  "edits": len(selected_ops),
                   **({"note": entry["note"]} if entry.get("note") else {})}
         answered.append(record)
-        if option["effect"] == "waive":
+        if effect == "waive":
             waived.append(decision["subject"])
-        else:
-            operations.extend(dict(op) for op in option["operations"])
+        elif effect == "apply":
+            operations.extend(dict(op) for op in selected_ops)
     targets: dict[tuple[str, tuple], Any] = {}
     for op in operations:
         key = (op["writes"][0], tuple(op["path"]))
@@ -262,6 +398,8 @@ def resolve(answers: dict[str, Any], decisions: list[dict[str, Any]],
             issues.append("two answered options write different values to "
                           f"{op['writes'][0]} {list(op['path'])}")
         targets[key] = op.get("value")
+    if issues:
+        return {"issues": issues, "operations": [], "waived": [], "answered": []}
     return {"issues": issues, "operations": operations,
             "waived": sorted(set(waived)), "answered": answered}
 

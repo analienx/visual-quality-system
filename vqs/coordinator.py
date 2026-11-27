@@ -32,7 +32,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from vqs.repair.decisions import public_view
+from vqs.repair.decisions import partition_decisions, public_view, typography_groups
 
 TOOL_ID = "vqs.run"
 
@@ -978,6 +978,8 @@ def _owner_decisions(state: dict, record: Any, params: dict) -> bool:
         return False
     state["waived_subjects"] = resolved["waived"]
     state["answered"] = resolved["answered"]
+    state["deferred_ids"] = [item["decision_id"] for item in resolved["answered"]
+                             if item["effect"] == "defer"]
     note = ("" if params["mode"] != "review" or not operations
             else "; edits apply only in propose/repair mode")
     record(_stage("owner_decisions", "pass",
@@ -1568,19 +1570,16 @@ def _next_actions(verdict: str, rid: str, scope: str,
             actions.append("hand the sealed bundle to the independent "
                            "reviewer (fixer/reviewer separation holds)")
         return actions
+    triage = summary.get("repair_triage", {})
     if verdict == "blocked":
-        triage = summary.get("repair_triage", {})
         if triage.get("status") == "no_safe_candidate":
-            return [
-                ("no safe automatic edit was source-proven; each entry in "
-                 "summary.repair_triage.decisions is an answerable question "
-                 "with concrete options"),
-                (f"run `vqs decisions template --run-id {rid}` (same "
-                 "--run-root), let the owner pick one option per question, "
-                 "then re-run with --decisions <answers.json>; never retry "
-                 "propose with unchanged facts"),
-                "no original report or model was modified or promoted",
-            ]
+            actions = ["no safe automatic edit was source-proven"]
+            if triage.get("decisions"):
+                actions.append(f"run `vqs decisions template --run-id {rid}` with the same "
+                               "--run-root, collect owner choices and re-run with --decisions")
+            if triage.get("evidence_blockers"):
+                actions.append("collect the measurements listed in repair_triage.evidence_blockers")
+            return actions
         return [(f"resolve blocked stage(s): "
                  f"{', '.join(summary['blocked_stages'])}"),
                 f"resume with vqs run --resume-from {rid}"]
@@ -1643,6 +1642,9 @@ def _finish(run_dir: Any, rid: str, stages: list, state: dict,
                           and entry.get("stage") == "propose"), {})
     propose_evidence = (propose_entry.get("evidence")
                         if isinstance(propose_entry, dict) else None)
+    questions, evidence_blockers = partition_decisions(
+        propose_evidence.get("decisions", []) if isinstance(propose_evidence, dict) else [])
+    deferred_ids = state.get("deferred_ids", [])
     proposed = (propose_evidence.get("candidates")
                 if isinstance(propose_evidence, dict) else [])
     candidate_count = len(proposed) if isinstance(proposed, list) else 0
@@ -1701,6 +1703,7 @@ def _finish(run_dir: Any, rid: str, stages: list, state: dict,
         visual=visual_acceptance["status"],
         runtime=scope in RUNTIME_SCOPES, scope=scope,
         authority=str(reviewer_authority.get("status")))
+    acceptance = acceptance and not evidence_blockers and not deferred_ids
     summary = {
         "mode": mode, "scope": scope,
         "review_verdict": state.get("review_verdict"),
@@ -1722,11 +1725,10 @@ def _finish(run_dir: Any, rid: str, stages: list, state: dict,
                        if state.get("owner_decisions_applied")
                        else "candidates_available" if candidate_count
                        else "not_requested"),
-            "decisions": [
-                public_view(item)
-                for item in (propose_evidence.get("decisions", [])
-                             if isinstance(propose_evidence, dict) else [])
-                if isinstance(item, dict)],
+            "decisions": [public_view(item) for item in questions],
+            "decision_groups": typography_groups(questions),
+            "evidence_blockers": evidence_blockers,
+            "deferred_ids": deferred_ids,
             # Ids in "decisions" bind to this reviewed revision. Answer
             # them with `vqs decisions template` + `--decisions FILE`.
             "decision_source_sha256": (

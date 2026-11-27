@@ -147,6 +147,22 @@ owner, and never choose for them. Then call `vqs_run` again with
 `decisions={...}`, the same document as `answers.json`. Use
 `decision_source_sha256` from the first result as `source_sha256`.
 
+When several typography questions offer the same choice, the CLI and MCP
+show a `decision_groups` entry. To choose for the whole group, put its
+`decision_id` and a listed option in the answers file. Leave the member
+answers empty. A group can apply a shared setting or defer its members.
+To keep a particular design as intentional, use that question's individual
+`accept` option.
+
+Choose `defer` to keep a question open. A run can still apply unrelated
+candidate edits and verify them. If deferred questions remain, the run
+withholds acceptance and adoption guidance. A defer-only run with no safe
+edits produces no candidate.
+
+Missing measurements appear under `evidence_blockers`. Collect the
+requested evidence before reconsidering those findings. When compact output
+overflows, consult the full run result before answering.
+
 ## Pull-request gate (`vqs gate`)
 
 ```console

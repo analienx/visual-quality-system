@@ -75,9 +75,9 @@ def test_blocked_run_exposes_answerable_questions(tmp_path: Path) -> None:
             "label": item["options"][-1]["label"]}
     by_cohort = {item.get("cohort"): item for item in decisions}
     grid = by_cohort["pivotTable/grid.textSize"]
-    assert [o["id"] for o in grid["options"]] == ["size:10D", "size:11D", "accept"]
+    assert [o["id"] for o in grid["options"]] == ["size:10D", "size:11D", "defer", "accept"]
     grain = next(item for item in decisions if item["check"] == GRAIN)
-    assert [o["id"] for o in grain["options"]] == ["accept"]
+    assert [o["id"] for o in grain["options"]] == ["defer", "accept"]
     assert len(grain["pair"]) == 2
     # Same revision -> identical ids (answers survive a re-run).
     again = _blocked(tmp_path, "second")["summary"]["repair_triage"]
@@ -89,7 +89,13 @@ def test_blocked_run_exposes_answerable_questions(tmp_path: Path) -> None:
 def test_answers_fix_typography_and_waive_grain(tmp_path: Path) -> None:
     before = source_digest(REPORT)
     blocked = _blocked(tmp_path)
+    triage = blocked["summary"]["repair_triage"]
+    (group,) = triage["decision_groups"]
+    assert "size:10D" in {option["id"] for option in group["options"]}
     answers = _answers(blocked, _ten_or_accept)
+    answers["answers"] = [entry for entry in answers["answers"]
+                          if entry["decision_id"] not in group["members"]]
+    answers["answers"].append({"decision_id": group["decision_id"], "option": "size:10D"})
     result = run_workflow(report_dir=str(REPORT), mode="repair",
                           scope="static", run_root=str(tmp_path / "runs"),
                           run_id="answered", authoring_backend="direct",
@@ -123,6 +129,78 @@ def test_answers_fix_typography_and_waive_grain(tmp_path: Path) -> None:
         changed += [(rel.parts[-2], diff) for diff in _diff_paths(old, new)]
     assert len(changed) == 7
     assert all(diff[-1] in ("fontSize", "Value") for _visual, diff in changed)
+
+
+def test_deferring_typography_group_keeps_questions_open(tmp_path):
+    original = source_digest(REPORT)
+    first = _blocked(tmp_path)
+    triage = first["summary"]["repair_triage"]
+    (group,) = triage["decision_groups"]
+    assert len(group["members"]) == 4
+    assert "accept" not in {option["id"] for option in group["options"]}
+    answers = _answers(first, lambda _: "")
+    answers["answers"] = [{"decision_id": group["decision_id"], "option": "defer"}]
+    result = run_workflow(report_dir=str(REPORT), mode="repair", scope="static",
+                          run_root=str(tmp_path / "runs"), run_id="deferred",
+                          authoring_backend="direct", decisions=answers)
+    assert result["verdict"] == "blocked"
+    assert result["summary"]["candidate"] is None
+    assert result["summary"]["waived_findings"] == []
+    assert set(result["summary"]["repair_triage"]["deferred_ids"]) == set(group["members"])
+    from vqs.agent_summary import summarize
+
+    concise = summarize(result)
+    assert set(group["members"]) <= {item["decision_id"] for item in concise["needs_review"]}
+    assert concise["adopt"] is None
+    assert source_digest(REPORT) == original
+
+
+def test_group_and_member_answer_conflict_is_atomic(tmp_path):
+    first = _blocked(tmp_path)
+    (group,) = first["summary"]["repair_triage"]["decision_groups"]
+    answers = _answers(first, lambda _: "")
+    answers["answers"] = [{"decision_id": group["decision_id"], "option": "defer"},
+                          {"decision_id": group["members"][0], "option": "accept"}]
+    result = run_workflow(report_dir=str(REPORT), mode="repair", scope="static",
+                          run_root=str(tmp_path / "runs"), run_id="double",
+                          authoring_backend="direct", decisions=answers)
+    assert result["verdict"] == "blocked"
+    step = next(stage for stage in result["stages"] if stage["stage"] == "owner_decisions")
+    assert "answered twice" in step["reason"]
+    assert step["evidence"]["answered"] == []
+    assert result["summary"]["candidate"] is None
+
+
+def test_deferred_typography_allows_independent_geometry_repair(tmp_path):
+    from vqs.agent_summary import summarize
+
+    project = tmp_path / "copy"
+    shutil.copytree(REPORT.parent, project)
+    report = project / REPORT.name
+    title = next(report.rglob("e7ef03f1bb28be594591/visual.json"))
+    visual = json.loads(title.read_text(encoding="utf-8-sig"))
+    visual["position"]["x"] = -1
+    title.write_text(json.dumps(visual), encoding="utf-8")
+    original = source_digest(report)
+    common = {"report_dir": str(report), "mode": "repair", "scope": "static",
+              "run_root": str(tmp_path / "runs"), "authoring_backend": "direct"}
+    first = run_workflow(**common, run_id="seeded")
+    (group,) = first["summary"]["repair_triage"]["decision_groups"]
+    answers = _answers(first, lambda _: "")
+    answers["answers"] = [{"decision_id": group["decision_id"], "option": "defer"}]
+    result = run_workflow(**common, run_id="seeded-deferred", decisions=answers)
+    summary = result["summary"]
+    assert "layout.visuals_within_page" in summary["resolved_findings"]
+    assert TYPO in summary["remaining_findings"]
+    assert summary["candidate_status"]["status"] == "verified"
+    assert not summary["acceptance"] and not summary["waived_findings"]
+    concise = summarize(result)
+    assert concise.get("adopt") is None
+    if overflow := concise.get("compact_overflow"):
+        assert overflow["owner_decisions_pending"] >= len(group["members"])
+    else:
+        assert set(group["members"]) <= {item["decision_id"] for item in concise["needs_review"]}
+    assert source_digest(report) == original
 
 
 def test_waivers_only_accept_original_without_candidate(tmp_path: Path) -> None:
