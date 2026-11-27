@@ -18,7 +18,7 @@ closed. Required fields may only be null where documented.
 | `schema`, `pipeline` | Exact version strings above |
 | `run_id`, `resumed_from` | Safe single-segment run IDs. `resumed_from` is null for a fresh run. |
 | `status`, `sealed` | `completed`, `failed`, or `blocked`. `sealed` is true. |
-| `params` | Existing coordinator resume parameters. The source, model, facts, config, effective policy, plan and answers digest fields keep their current names. The result independently binds these fields to the inputs it examined. |
+| `params` | Required resume object, defined below |
 | `event_count`, `events_sha256` | Positive event count and digest of the exact JSONL bytes |
 | `artifacts` | Exactly `stages` and `result`, each an object containing a fixed `path` (`stages.json` or `result.json`) and `sha256` |
 | `bindings` | Object with `tool: vqs.run/1` and `child_runs_sha256` |
@@ -33,13 +33,30 @@ to 32 MiB each, JSON nesting to 64, and strings and collection counts to the
 file limit. Reach a bound or parse error by returning blocked. Each JSONL
 line uses the same strict reader and the event log is bounded to 64 MiB.
 
+`params` has exactly these keys.
+
+- `mode` is review, propose, or repair. `scope` is static, desktop, or
+  release. `authoring_backend` is the selected backend and `fixer_id` is
+  the declared fixer string.
+- `report_dir`, `model_dir`, `candidate_root` and `plan_path` are private
+  paths or null when that input was absent.
+- `source_sha256`, `model_sha256`, `facts_sha256`, `plan_sha256`,
+  `decisions_sha256` and `authoring_attestation_sha256` are digests or
+  null when the input was absent or could not be bound. A required but
+  unbound identity blocks the result.
+- `config_sha256` and `effective_policy_sha256` are always digests. Use
+  the coordinator's existing canonical config digest and
+  `vqs.config.policy_sha256`, respectively. The latter hashes the two
+  fully resolved style booleans in sorted, compact UTF-8 JSON without a
+  trailing newline.
+
 `result.json` has exactly five top-level fields.
 
 | Field | Shape and checks |
 | --- | --- |
 | `schema` | `vqs.run-result/1` |
 | `envelope` | Complete private `vqs.run/1` result, including the ordered stages, findings, plan, summary and next actions. Its run ID and verdict match the terminal manifest and event. |
-| `identities` | `run_start` and `run_end` each have `source_sha256` and `model_sha256`, plus `status` (`verified`, `inapplicable`, or `blocked`). `candidate` carries the same shape. Also bind `config_sha256`, `effective_policy_sha256`, `facts_sha256`, `plan_sha256` and `decisions_sha256`. |
+| `identities` | `run_start` and `run_end` each have `source_sha256` and `model_sha256`, plus `status` (`verified`, `inapplicable`, or `blocked`). `candidate` carries the same shape plus `original_tree_sha256` and `candidate_tree_sha256`. Also bind `config_sha256`, `effective_policy_sha256`, `facts_sha256`, `plan_sha256` and `decisions_sha256`. |
 | `changes` | `declared_plan_sha256`, `verification` (`verified`, `not_run`, or `blocked`), `files` and `problems`. The declared plan remains in the envelope. |
 | `child_runs` | Ordered array of objects with `stage`, `run_id`, `pipeline`, `status`, `manifest_sha256` and `bindings`. |
 
@@ -47,8 +64,10 @@ Facts-only inputs have inapplicable source identities. A report-backed run
 needs verified run-start and run-end source digests. A report with no local
 model can use a null model digest only when the requested scope can proceed
 with source alone and the report declares no unresolved model dependency.
-An absent candidate is inapplicable. A present candidate requires verified
-source and model digests where applicable. The optional input digests are
+An absent candidate is inapplicable and its tree digests are null. A present
+candidate requires verified source and model digests where applicable, and
+both original and candidate tree digests from `vqs.repair.execute.tree_digest`.
+The optional input digests are
 null only where those inputs were absent. Source or model drift blocks the
 result. Digests come from the existing PBIR source and TMDL model functions.
 
@@ -58,7 +77,9 @@ stored envelope has no `result_ref`. Its ordered stages must equal the
 decoded sealed `stages.json` array. The terminal JSONL event fields are
 `kind` (the manifest status), `verdict` (pass, fail, or blocked),
 `result_sha256`, `stages_sha256` and `child_runs_sha256`. The event carries
-no parent manifest digest.
+no parent manifest digest. The manifest status and event kind map
+`completed` to `pass`, `failed` to `fail`, and `blocked` to `blocked`.
+The terminal event and stored envelope must agree on that verdict.
 
 ## Verification and recovery
 
@@ -82,9 +103,17 @@ no parent manifest digest.
   `remeasure` use `vqs.check/1`, `repair` uses `vqs.repair/1`, and a sealed
   runtime verification uses `vqs.verify-runtime/1`. Resolve each child by
   validated ID under the same physical run root. Sort by stage and run ID.
+  Hash the canonical bytes of that exact sorted array as
+  `child_runs_sha256`. Each `manifest_sha256` hashes the child's entire
+  published manifest file, including its own seal field.
   Reject duplicates, inconsistent stage bindings, unsealed children and
-  changed manifest bytes. Require source/model bindings for the reviewed
-  subject and original/candidate bindings for repair and runtime verification.
+  changed manifest bytes. The child `bindings` contains exactly
+  `source_sha256`, `model_sha256`, `original_tree_sha256` and
+  `candidate_tree_sha256`. Review binds the original input and remeasure
+  binds the candidate. Both use null tree digests. Repair and runtime
+  verification bind the original report source and model plus both tree
+  digests. Match these values against the child's sealed evidence and the
+  corresponding parent identities. Absent mandatory child evidence blocks.
   Verify children before sealing and before exposing their evidence.
 - Independently walk the original and candidate report roots using the same
   relative-path and file-byte universe as repair tree confinement. Reject
@@ -96,16 +125,22 @@ no parent manifest digest.
   change carries `pointer`, `before`, and `after`. Use standard JSON Pointer
   escaping (`~` becomes `~0`, `/` becomes `~1`). A side is
   `{"present":false}` when absent or `{"present":true,"value":...}` when
-  present, including actual nulls. Readable non-JSON files have an empty
-  `json_changes` list.
-  Any unreadable or undeclared difference blocks verification.
+  present, including actual nulls. Files ending in `.json`, `.pbir`, or
+  `.pbip` must parse as JSON. A malformed document blocks verification.
+  A readable changed `.tmdl`, `.png`, `.jpg`, `.jpeg`, or `.webp` file
+  may carry an empty `json_changes` list when the confinement verifier
+  authorizes that path. Any unreadable, unsupported or undeclared difference
+  blocks verification.
 - Legacy manifests remain readable as sealed stage ledgers. They lack
   full-result proof. Compact CLI and MCP output derives from verified v2
   results and exposes run IDs, counts, classifications and digests. Keep
   private paths, raw answers and plan values in the private full result.
   Overflow returns the result reference and complete decision/blocker
   counts and digests. Adoption guidance requires the verified result and
-  a current source and candidate check. Owner approval remains separate.
+  current source, model and tree digest checks. Owner approval remains
+  separate. Legacy full `vqs.run/1` CLI and MCP output remains a private
+  compatibility route with stage-ledger proof. Compact summary and modern
+  MCP projection require verified v2 result evidence.
 
 Require fault injection after each publication step, malformed and oversized
 records, duplicate keys, file and child substitution, wrong subject bindings,
