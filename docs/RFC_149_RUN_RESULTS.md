@@ -188,7 +188,7 @@ The following proposal leaves the private receipt producer and reader intact.
 | `needs_review`, `decision_groups` | Questions are `{decision_id, check, question, options}`. Groups are `{decision_id, label, members, options}`. Each option is `{id, label, effect}` with effect `apply`, `defer`, or `waive`. `members` is the list of question IDs |
 | `evidence_blockers` | Rows `{check, blocker_id, classification}`. Hash the canonical private blocker record for `blocker_id`. `classification` is `unsupported` |
 | `decision_source_sha256` | Digest required by `vqs.decision-answers/1`, or null |
-| `adopt` | Null or `{tool: vqs_promote, run_id, scope: static, owner_approval_required: true}` for the verified repair child. The caller reuses the invocation's private run root |
+| `adopt` | Null or `{tool: vqs_promote, run_id, scope: static, owner_approval_required: true}` for a verified repair child of a stored `static` run only. The caller reuses the invocation's private run root |
 | `counts`, `digests` | Both objects have exactly `needs_review`, `decision_groups`, `evidence_blockers`, and `changes`. Counts are nonnegative integers. Digests are lowercase SHA-256 |
 | `reason_code` | Null, `receipt_missing`, `receipt_unverifiable`, `unsupported_result_shape`, `unsafe_display_fields`, or `response_over_budget` |
 
@@ -229,12 +229,13 @@ bounded compact run ID of at most 96 UTF-8 bytes so every fallback can fit.
 Apply display safety before size overflow. Adoption guidance requires current
 source, model where applicable, and candidate identities, verified changes,
 a sealed repair child, stored acceptance, no unresolved or deferred owner
-questions and no evidence blockers. Promotion still requires explicit owner
-approval.
+questions and no evidence blockers. Verified Desktop and release results keep
+`adopt` null until an equally scoped route is reviewed. Promotion still
+requires explicit owner approval.
 
 Review the field and version migration above before enabling the new wire
 shape. Tests cover CLI and modern MCP equality, legacy full compatibility,
 absolute paths and controls in report-derived strings, source/model/candidate
 drift, malformed or swapped references, observed versus proposed edits,
-unwaivable blockers, deferred questions, overflow digests, and installed
-Windows and Linux parity.
+unwaivable blockers, deferred questions, overflow digests, Desktop or release
+scope without static adoption guidance, and installed Windows and Linux parity.
