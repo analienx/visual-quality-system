@@ -296,7 +296,8 @@ def compare(head: dict[str, Any], baseline: dict[str, Any] | None,
              if baseline is not None else set())
     allowed = set(waived or [])
     prior = set(acknowledged or []) & known
-    severity = _compare_geometry(head, baseline) if baseline is not None and "geometry" in head else []
+    severity = (_compare_geometry(head, baseline) if baseline is not None
+                and "geometry" in head and "geometry" in baseline else [])
     regression = {item["subject"]: item for item in severity
                   if item["classification"] in ("new", "worsened")}
     new, unchanged, excused = [], [], []
@@ -311,7 +312,6 @@ def compare(head: dict[str, Any], baseline: dict[str, Any] | None,
         else:
             new.append(item)
     fixed = sorted(known - {item["subject"] for item in head["items"]})
-    severity = _compare_geometry(head, baseline) if baseline is not None else []
     for item in regression.values():
         if item["subject"] in allowed:
             excused.append(item)
@@ -455,9 +455,13 @@ def _artifact(report: str | None, item: dict[str, Any], root: Path) -> str | Non
         return None
     base = Path(report)
     page, visual = item.get("page"), item.get("visual")
-    if not page and isinstance(item.get("pair"), list) and item["pair"]:
-        first = str(item["pair"][0])
-        page, _, visual = first.partition("/") if "/" in first else (None, "", None)
+    pair = item.get("pair")
+    if not visual and isinstance(pair, list) and pair and isinstance(pair[0], str):
+        first_page, separator, first_visual = pair[0].partition("/")
+        if separator:
+            page, visual = first_page, first_visual
+        elif page:
+            visual = first_page
     # Report-wide items (cohorts, model checks) anchor on report.json so
     # code scanning and annotations always point at a real file.
     target = base / "definition" / "report.json"

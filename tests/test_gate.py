@@ -99,8 +99,18 @@ def test_overlap_magnitude_reaches_sarif_and_annotations(geometry_pair, tmp_path
     (finding,) = gate.sarif(result, tmp_path)["runs"][0]["results"]
     assert finding["baselineState"] == "updated"
     assert finding["properties"]["before"] == 56.0
+    uri = finding["locations"][0]["physicalLocation"]["artifactLocation"]["uri"]
+    assert uri == f"head.Report/definition/pages/P1/visuals/{change['pair'][0]}/visual.json"
     (annotation,) = gate.github_annotations(result, tmp_path)
+    assert f"file={uri}" in annotation
     assert "before=56.0" in annotation and "after=1456.0" in annotation
+
+
+def test_compare_accepts_item_only_inputs():
+    item = {"subject": "example", "status": "fail"}
+    result = gate.compare({"items": [item]}, {"items": [item]})
+    assert result["unchanged"] == [item]
+    assert result["geometry_changes"] == []
 
 
 def test_overflow_worsens_if_any_edge_grows(geometry_pair):
