@@ -1,5 +1,6 @@
 """Emitter tests: page-insight inventory, trees, maps, categories."""
 import json
+from copy import deepcopy
 from pathlib import Path
 
 import pytest
@@ -166,6 +167,41 @@ def test_part_to_whole_presentation_is_unverified() -> None:
     for kind in ("pieChart", "donutChart"):
         node = {"visualType": kind, "query": {"queryState": {}}}
         assert _comparison_analysis(node, {}, {}, {})["presentation"]["state"] == "unsupported"
+
+
+@pytest.mark.parametrize("context", ["default", "saved-filter", "no-filter", "bad-interactions", "axis-scale"])
+def test_duplicate_pair_respects_unverified_view_context(monkeypatch, context):
+    from vqs import pbir
+    from vqs.design_rules import insight_no_duplicate_grain
+    from vqs.powerbi.insights import INSIGHT_COMPARISON_CONTRACT
+
+    source = pbir.read_report_files(MINI)
+    original = source["visuals"]["P1", "cardx"]["visual"]
+    original["visualType"] = "columnChart"
+    state = original["query"]["queryState"]
+    state["Y"] = state.pop("Values")
+    twin = deepcopy(source["visuals"]["P1", "cardx"])
+    source["visuals"]["P1", "twin"] = twin
+    if context == "saved-filter":
+        slicer = source["visuals"]["P1", "slicera"]["visual"]
+        slicer["objects"] = {"general": [{"properties": {"filter": {"filter": {}}}}]}
+    elif context == "no-filter":
+        source["pages"]["P1"]["visualInteractions"] = [
+            {"source": "slicera", "target": "twin", "type": "NoFilter"}]
+    elif context == "bad-interactions":
+        source["pages"]["P1"]["visualInteractions"] = [{"target": "twin"}]
+    elif context == "axis-scale":
+        for node, scale in ((original, "Linear"), (twin["visual"], "Log")):
+            node["objects"] = {"valueAxis": [{"properties": {"axisScale": {
+                "expr": {"Literal": {"Value": f"'{scale}'"}}}}}]}
+    monkeypatch.setattr(pbir, "read_report_files", lambda _: source)
+    rows = [row for row in page_insights(MINI)["visuals"] if row["visual"] in {"cardx", "twin"}]
+    if context == "no-filter":
+        first, second = rows
+        assert first["analysis"]["filters"]["page"]["state"] == "complete"
+        assert second["analysis"]["filters"]["page"]["state"] == "unsupported"
+    result = insight_no_duplicate_grain(rows, comparison_contract=INSIGHT_COMPARISON_CONTRACT)
+    assert result["status"] == ("fail" if context == "default" else "unknown")
 
 
 def test_mini_report_omits_tree_and_map_sections() -> None:

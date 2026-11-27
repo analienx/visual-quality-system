@@ -363,20 +363,58 @@ def _comparison_filters(doc: object) -> dict:
     return {"state": "complete", "predicates": predicates}
 
 
-def _comparison_analysis(node: dict, report: object, page: dict, visual: dict) -> dict:
+def _has_format_property(group: object, key: str) -> bool:
+    entries = group if isinstance(group, list) else [group]
+    return any(isinstance(entry, dict) and isinstance(entry.get("properties"), dict)
+               and key in entry["properties"] for entry in entries)
+
+
+def _saved_slicer_filter(visual: dict) -> bool:
+    from vqs.theme import SLICER_TYPES
+
+    node = visual.get("visual")
+    kind = node.get("visualType") if isinstance(node, dict) else None
+    if not isinstance(kind, str) or kind not in SLICER_TYPES:
+        return False
+    objects = node.get("objects")
+    return isinstance(objects, dict) and _has_format_property(objects.get("general"), "filter")
+
+
+def _interaction_targets(page: dict) -> set[str] | None:
+    """Explicit interactions need live evidence for their affected visual."""
+    interactions = page.get("visualInteractions", [])
+    if not isinstance(interactions, list):
+        return None
+    targets = set()
+    for item in interactions:
+        if (not isinstance(item, dict) or not all(isinstance(item.get(key), str) and item[key]
+                for key in ("source", "target", "type"))):
+            return None
+        targets.add(item["target"])
+    return targets
+
+
+def _comparison_analysis(node: dict, report: object, page: dict, visual: dict,
+                         *, page_context_unknown: bool = False) -> dict:
     visual_type = node.get("visualType")
     kind = visual_type.casefold() if isinstance(visual_type, str) else ""
     # These describe the visual transform, not the model measure's unit.
     # Pie/donut presentations may express a part-to-whole relationship whose
-    # interpretation cannot be inferred from the visual type alone.
+    # interpretation cannot be inferred from the visual type alone. An
+    # explicit axis scale also needs evidence beyond a source-value mode.
     mode = "percent_of_total" if kind in _PERCENT_TYPES else "source_value"
+    objects = node.get("objects", {})
+    axis_override = isinstance(objects, dict) and any(
+        _has_format_property(group, "axisScale") for group in objects.values())
     presentation = {"state": "complete", "mode": mode} if (
-        kind in _ROLE_REGISTRY and kind not in {"piechart", "donutchart"}) else {
+        kind in _ROLE_REGISTRY and kind not in {"piechart", "donutchart"} and not axis_override) else {
         "state": "unsupported", "mode": None}
+    page_filters = ({"state": "unsupported", "predicates": []} if page_context_unknown
+                    else _comparison_filters(page))
     return {"contract": INSIGHT_COMPARISON_CONTRACT,
             "bindings": _comparison_bindings(node),
             "filters": {"report": _comparison_filters(report),
-                        "page": _comparison_filters(page),
+                        "page": page_filters,
                         "visual": _comparison_filters(visual)},
             "presentation": presentation}
 
@@ -591,6 +629,9 @@ def page_insights(report_dir: str, model_dir: str | None = None) -> dict:
             continue
         display = page.get("displayName")
         page_filters = _valued_filters_in(page)
+        saved_filter = any(_saved_slicer_filter(visual) for (pid, _), visual in found["visuals"].items()
+                           if pid == page_id)
+        interaction_targets = _interaction_targets(page)
         entries = []
         for (pid, visual_id) in sorted(found["visuals"]):
             if pid != page_id:
@@ -640,7 +681,9 @@ def page_insights(report_dir: str, model_dir: str | None = None) -> dict:
                                                   "page": page_filters,
                                                   "report": report_filters},
                                 "analysis": _comparison_analysis(
-                                    node, report_doc, page, visual)})
+                                    node, report_doc, page, visual,
+                                    page_context_unknown=(saved_filter or interaction_targets is None
+                                                          or visual_id in interaction_targets))})
             # Tree/map classification is independent of parseable refs: a
             # tree or map with no bindings is a broken visual the rules
             # must see (missing_analyze / no_location_field), not a skip.
