@@ -131,6 +131,8 @@ def test_repair_mode_static_end_to_end(tmp_path: Path) -> None:
     shutil.copytree(POWERBI_FIX / "mini_model", model)
     envelope = run_workflow(report_dir=str(report), model_dir=str(model),
                             mode="repair", scope="static",
+                            config={"design_profile": {"policies": {
+                                "peer_typography_consistency": True}}},
                             run_root=str(tmp_path / "runs"),
                             run_id="u2-repair")
     assert envelope["verdict"] == "blocked", envelope["summary"]

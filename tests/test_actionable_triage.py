@@ -11,6 +11,8 @@ from vqs.cli import main
 from vqs.triage import _report_input, analyze, markdown
 
 SOURCE = Path(__file__).parent / "powerbi" / "fixtures" / "mini_report"
+TYPOGRAPHY_POLICY = {"design_profile": {
+    "policies": {"peer_typography_consistency": True}}}
 
 
 def _fixture(tmp_path: Path, *, moved: bool = False) -> Path:
@@ -28,7 +30,7 @@ def _fixture(tmp_path: Path, *, moved: bool = False) -> Path:
 def test_readable_triage_separates_render_unknown_from_failure(tmp_path: Path):
     report = _fixture(tmp_path)
     result = analyze(str(report), run_root=str(tmp_path / "runs"),
-                     run_id="baseline")
+                     run_id="baseline", config=TYPOGRAPHY_POLICY)
     assert result["status"] == "diagnosed"
     assert result["summary"]["pages"] == 1
     assert result["summary"]["visuals"] == 5
@@ -283,7 +285,7 @@ def test_functional_triage_to_verified_repair_reduces_defects(tmp_path: Path):
     original = _fixture(tmp_path, moved=True)
     original_sha = tree_digest(original)
     before = analyze(str(original), run_root=str(tmp_path / "runs"),
-                     run_id="before")
+                     run_id="before", config=TYPOGRAPHY_POLICY)
     assert before["summary"]["proven_issues"] == 1
     assert before["plan"] is not None
     plan_path = tmp_path / "safe-plan.json"
@@ -297,7 +299,7 @@ def test_functional_triage_to_verified_repair_reduces_defects(tmp_path: Path):
     verified = verify_candidate(run_root=str(tmp_path / "runs"), run_id="fix")
     assert verified["verdict"] == "pass", verified
     after = analyze(str(candidate), run_root=str(tmp_path / "runs"),
-                    run_id="after")
+                    run_id="after", config=TYPOGRAPHY_POLICY)
     assert after["status"] == "diagnosed", after
     assert after["summary"]["proven_issues"] == 0
     assert after["summary"]["typed_candidates"] == 0

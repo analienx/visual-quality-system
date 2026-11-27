@@ -19,7 +19,6 @@ def test_real_contoso_only_owner_dependent_fixes_remain(tmp_path: Path) -> None:
     summary = result["summary"]
     assert summary["remaining_findings"] == [
         "insight.no_cross_page_duplicate_grain",
-        "typography.format_declaration_consistency",
     ]
     assert summary["candidates_proposed"] == 0
     assert summary["candidate"] is None
@@ -27,19 +26,16 @@ def test_real_contoso_only_owner_dependent_fixes_remain(tmp_path: Path) -> None:
     assert summary["repair_triage"]["requires_proven_fix_or_owner_plan"] is True
     assert summary["repair_triage"]["promotion_performed"] is False
     decisions = summary["repair_triage"]["decisions"]
-    assert len(decisions) >= 3
-    assert all(d["status"] == "needs_owner_decision" for d in decisions)
-    assert any("overview/detail" in d["reason"] for d in decisions)
-    # The reason must not tell the owner to gather evidence "before any
-    # edit" while the same decision carries concrete size options.
-    assert any("collect rendered evidence" in d["reason"] for d in decisions)
-    assert not any("before any edit" in d["reason"] for d in decisions)
-    assert any("explicit visual-size declarations diverge" in d["reason"]
-               for d in decisions)
-    assert not any("layout.no_visual_overlap" == d["check"]
-                   for d in decisions)
+    (decision,) = decisions
+    assert decision["status"] == "needs_owner_decision"
+    assert decision["check"] == "insight.no_cross_page_duplicate_grain"
+    assert "overview/detail" in decision["reason"]
+    blockers = summary["repair_triage"]["evidence_blockers"]
+    assert {item["check"] for item in blockers} == {
+        "insight.no_duplicate_grain", "insight.no_cross_page_duplicate_grain"}
+    assert all("options" not in item for item in blockers)
     assert all("run propose mode" not in s for s in result["blocked_reasons"])
-    assert any("never retry propose" in action for action in result["next_actions"])
+    assert any("evidence_blockers" in action for action in result["next_actions"])
     assert source_digest(REPORT) == before
     assert result["stages"][-1]["stage"] == "summary"
 

@@ -1,10 +1,8 @@
 """Answerable owner decisions: questions -> owner answers -> verified candidate.
 
-Uses the committed fictional Contoso Retail PBIR, whose real static repair
-run is blocked by two owner-dependent checks (typography cohorts and a
-cross-page duplicate grain). Answers must turn that dead end into a
-verified candidate or recorded waivers without guessing, without touching
-the original, and fail closed on stale, unknown or conflicting answers.
+Uses a disposable fictional PBIP with fully measured duplicate evidence for
+positive owner-decision controls. Unmodified Contoso provides a separate
+negative control for unsupported comparisons.
 """
 from __future__ import annotations
 
@@ -21,10 +19,54 @@ from vqs.repair.recipes import RecipeError, bind_operation
 from vqs.repair.regress import _diff_paths
 from vqs.repair.synthesize import synthesize_plan
 
-REPORT = (Path(__file__).resolve().parents[1] / "examples" /
-          "contoso-retail" / "Contoso Retail.Report")
+CONTOSO = (Path(__file__).resolve().parents[1] / "examples" /
+           "contoso-retail" / "Contoso Retail.Report")
+REPORT = CONTOSO
 TYPO = "typography.format_declaration_consistency"
 GRAIN = "insight.no_cross_page_duplicate_grain"
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _fully_measured_owner_fixture(tmp_path_factory):
+    project = tmp_path_factory.mktemp("fully-measured-owner") / "project"
+    shutil.copytree(CONTOSO.parent, project)
+    report = project / CONTOSO.name
+    for path in report.rglob("visual.json"):
+        document = json.loads(path.read_text(encoding="utf-8-sig"))
+        visual = document.get("visual")
+        if not isinstance(visual, dict):
+            continue
+        if visual.get("visualType") == "donutChart":
+            visual["visualType"] = "clusteredColumnChart"
+        elif visual.get("visualType") == "pivotTable":
+            # Use a single displayed level in this synthetic source. Preserve
+            # value bindings and typography declarations used by the tests.
+            state = visual["query"]["queryState"]
+            for role in state.values():
+                role["projections"] = [p for p in role["projections"]
+                                       if p.get("active", True)]
+        else:
+            continue
+        path.write_text(json.dumps(document), encoding="utf-8")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setitem(globals(), "REPORT", report)
+        yield
+
+
+def test_contoso_comparison_gaps_are_visible_and_unwaivable(tmp_path):
+    common = {"report_dir": str(CONTOSO), "mode": "repair", "scope": "static",
+              "run_root": str(tmp_path / "runs"), "authoring_backend": "direct"}
+    first = run_workflow(**common, run_id="blocked-evidence")
+    triage = first["summary"]["repair_triage"]
+    checks = {item["check"] for item in triage["evidence_blockers"]}
+    assert {"insight.no_duplicate_grain", GRAIN} <= checks
+    assert all("decision_id" not in item and "options" not in item
+               for item in triage["evidence_blockers"])
+    answered = run_workflow(**common, run_id="answered-evidence",
+                            decisions=_answers(first, lambda _: "accept"))
+    assert answered["verdict"] == "blocked"
+    assert not answered["summary"]["acceptance"]
+    assert GRAIN not in answered["summary"]["waived_findings"]
 
 
 def run_workflow(**kwargs):
