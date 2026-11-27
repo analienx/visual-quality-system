@@ -726,15 +726,15 @@
       "id": "WP-40", "stage": "S11", "title": "Distinguish duplicate analyses", "issue": 170,
       "depends_on": [], "lane": "design-rules",
       "owned_paths": ["vqs/design_rules.py", "vqs/powerbi/insights.py", "tests/test_insight_rules.py", "tests/powerbi/test_insights.py"],
-      "state": "blocked", "verification": "partial", "blocker": "Shared facts interface review and independent verifier required.",
+      "state": "blocked", "verification": "partial", "blocker": "Independent static review requested fixes for saved slicer filters, interactions and axis scale.",
       "required_gate": "G0", "evidence_required": ["synthetic-grain-and-filter-negative-controls", "two-fictional-source-triage", "independent-review"],
       "pull_request": null, "verified_commit": null, "evidence_uri": null
     },
     {
       "id": "WP-41", "stage": "S11", "title": "Detect worsening geometry in the PR gate", "issue": 176,
-      "depends_on": [], "lane": "quality-gate",
+      "depends_on": ["WP-42"], "lane": "quality-gate",
       "owned_paths": ["vqs/gate.py", "vqs/cli.py", "tests/test_gate.py"],
-      "state": "blocked", "verification": "not_run", "blocker": "Gate baseline interface review and policy coordination required.",
+      "state": "blocked", "verification": "partial", "blocker": "Core geometry comparison passed static review. Follow-up checks and the reviewed WP-42 merge are pending.",
       "required_gate": "G0", "evidence_required": ["baseline-migration-negative-controls", "geometry-regression-tests", "independent-review"],
       "pull_request": null, "verified_commit": null, "evidence_uri": null
     },
@@ -742,7 +742,7 @@
       "id": "WP-42", "stage": "S11", "title": "Make typography and KPI style policies opt-in", "issue": 172,
       "depends_on": [], "lane": "design-policy",
       "owned_paths": ["vqs/config.py", "vqs/pipeline.py", "vqs/repair/composition_reflow.py"],
-      "state": "blocked", "verification": "not_run", "blocker": "Shared configuration and facts interface review required.",
+      "state": "blocked", "verification": "partial", "blocker": "Local candidate passed independent static review. Owner authorization to publish and merge remains pending.",
       "required_gate": "G0-G3", "evidence_required": ["policy-default-and-opt-in-controls", "cli-mcp-consistency", "independent-review"],
       "pull_request": null, "verified_commit": null, "evidence_uri": null
     },
@@ -774,7 +774,7 @@
       "id": "WP-46", "stage": "S11", "title": "Seal complete run results and verified changes", "issue": 177,
       "depends_on": [], "lane": "evidence",
       "owned_paths": ["vqs/coordinator.py", "vqs/run_store.py", "vqs/evidence_report.py", "vqs/repair/regress.py"],
-      "state": "blocked", "verification": "not_run", "blocker": "Independent shared-envelope interface review in issue 149 required.",
+      "state": "blocked", "verification": "partial", "blocker": "Private receipts passed independent review. The compact CLI and modern MCP interface needs separate review under issue 149.",
       "required_gate": "G0-G3", "evidence_required": ["atomic-seal-and-tamper-controls", "historical-run-compatibility", "independent-review"],
       "pull_request": null, "verified_commit": null, "evidence_uri": null
     },
