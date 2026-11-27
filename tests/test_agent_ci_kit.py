@@ -1,118 +1,152 @@
-"""Exercise the documented consumer gate with fictional, separate checkouts."""
+"""Consumer action: immutable source, exact revisions, safe paths and annotations."""
 from __future__ import annotations
 
+import importlib.util
 import json
-import os
 import shutil
 import subprocess
 import sys
-import textwrap
 from pathlib import Path
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = ROOT / "examples" / "contoso-retail"
-WORKFLOW = ROOT / "examples" / "ci" / "powerbi-quality.yml"
+ACTION = (ROOT / "action.yml").read_text(encoding="utf-8")
+SPEC = importlib.util.spec_from_file_location(
+    "consumer_gate", ROOT / "scripts" / "consumer_gate.py")
+assert SPEC and SPEC.loader
+consumer_gate = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(consumer_gate)
 
 
-@pytest.mark.parametrize(
-    ("scenario", "code", "verdict"),
-    [("unchanged", 0, "pass"), ("new", 1, "fail"), ("missing-base", 2, "blocked")],
-)
-def test_installed_gate_on_fictional_revisions(
-    tmp_path: Path, scenario: str, code: int, verdict: str,
-) -> None:
-    workspace = tmp_path / "řešení with spaces"
-    base, head = workspace / "base", workspace / "head"
-    shutil.copytree(EXAMPLE, base)
-    shutil.copytree(EXAMPLE, head)
-    if scenario == "new":
-        visual = next(head.rglob("visuals/card-096ca6e7/visual.json"))
-        doc = json.loads(visual.read_text(encoding="utf-8-sig"))
-        doc["visual"]["objects"]["labels"][0]["properties"]["fontSize"]["expr"][
-            "Literal"]["Value"] = "30D"
-        visual.write_text(json.dumps(doc), encoding="utf-8")
-    baseline = base / ("missing.pbip" if scenario == "missing-base" else "Contoso Retail.pbip")
-    sarif, result = tmp_path / "gate.sarif", tmp_path / "gate.json"
-    env = os.environ.copy()
-    env.pop("PYTHONPATH", None)
-    env["PYTHONIOENCODING"] = "utf-8"
+def _run_gate(head: Path, base: Path, tmp_path: Path) -> tuple[int, dict]:
+    result = tmp_path / "gate.json"
+    sarif = tmp_path / "gate.sarif"
     completed = subprocess.run(
         [sys.executable, "-m", "vqs", "gate", str(head / "Contoso Retail.pbip"),
-         "--baseline", str(baseline), "--sarif", str(sarif), "--sarif-root", str(head),
-         "--out", str(result), "--github"],
-        cwd=tmp_path, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
+         "--baseline", str(base / "Contoso Retail.pbip"), "--out", str(result),
+         "--sarif", str(sarif), "--sarif-root", str(head)],
+        cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace",
         check=False,
     )
-    assert completed.returncode == code, completed.stdout + completed.stderr
-    assert json.loads(result.read_text(encoding="utf-8"))["verdict"] == verdict
-    log = json.loads(sarif.read_text(encoding="utf-8"))
-    assert log["version"] == "2.1.0"
-    results = log["runs"][0]["results"]
-    if scenario == "new":
-        introduced = next(item for item in results if item.get("baselineState") == "new")
-        location = introduced["locations"][0]["physicalLocation"]["artifactLocation"]["uri"]
-        # Repository-relative, as in the consumer's repo: the checkout's
-        # `head/` directory exists only on the runner, so a `head/...` path
-        # could never be placed on the pull request's changed files.
-        assert location == "Contoso Retail.Report/definition/report.json"
-        assert "file=Contoso Retail.Report/definition/report.json" in completed.stdout
-        assert "::error" in completed.stdout
-    elif scenario == "missing-base":
-        assert results[0]["ruleId"] == "vqs.gate.blocked"
-        assert "::error" in completed.stdout
+    document = json.loads(result.read_text(encoding="utf-8"))
+    document["_sarif"] = json.loads(sarif.read_text(encoding="utf-8"))
+    return completed.returncode, document
 
 
-def _workflow_script(step: str) -> str:
-    content = WORKFLOW.read_text(encoding="utf-8")
-    section = content.split(f"      - name: {step}\n", 1)[1].split("\n      - name:", 1)[0]
-    return textwrap.dedent(section.split("        run: |\n", 1)[1])
+def _copies(tmp_path: Path) -> tuple[Path, Path]:
+    base, head = tmp_path / "base", tmp_path / "head"
+    shutil.copytree(EXAMPLE, base)
+    shutil.copytree(EXAMPLE, head)
+    return base, head
 
 
-@pytest.mark.skipif(os.name == "nt", reason="workflow uses Linux bash")
-def test_workflow_validation_and_quoting(tmp_path: Path) -> None:
-    env = os.environ.copy()
-    env.update(VQS_REVISION="f" * 40, HEAD_REPORT="a/Sales.pbip", BASE_REPORT="b/Sales.pbip")
-    validation = _workflow_script("Validate configuration")
-
-    def run(script: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            ["bash", "-e", "-o", "pipefail", "-c", script], cwd=tmp_path, env=env,
-            capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
-        )
-
-    assert run(validation).returncode == 0
-    env["VQS_REVISION"] = "REPLACE_WITH_REVIEWED_40_HEX_COMMIT"
-    assert run(validation).returncode == 2
-    env["VQS_REVISION"] = "f" * 40
-    env["BASE_REPORT"] = "../outside.pbip"
-    assert run(validation).returncode == 2
-    env["BASE_REPORT"] = "b/Sales.pbip"
-
-    # A hostile-looking report filename must remain one literal argument.
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    fake = bin_dir / "vqs"
-    fake.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$ARGS_FILE"\n', encoding="utf-8")
-    fake.chmod(0o755)
-    env.update(
-        PATH=str(bin_dir) + os.pathsep + env.get("PATH", ""),
-        GITHUB_WORKSPACE=str(tmp_path), RUNNER_TEMP=str(tmp_path), ARGS_FILE=str(tmp_path / "args"),
-        HEAD_REPORT="report ' $(touch injected) & å.pbip",
-    )
-    assert run(_workflow_script("Compare static findings")).returncode == 0
-    args = (tmp_path / "args").read_text(encoding="utf-8").splitlines()
-    assert args[1] == f"{tmp_path}/head/{env['HEAD_REPORT']}"
-    assert args[args.index("--sarif-root") + 1] == f"{tmp_path}/head"
-    assert not (tmp_path / "injected").exists()
+def test_composite_action_is_read_only_and_installs_its_reviewed_checkout() -> None:
+    workflow = (ROOT / "examples" / "ci" / "powerbi-quality.yml").read_text(encoding="utf-8")
+    assert "permissions:\n  contents: read" in workflow
+    assert "pull_request:" in workflow
+    assert "REVIEWED_VQS_COMMIT" in workflow
+    assert "REPLACE_WITH" not in workflow
+    assert 'pip install --no-deps --no-build-isolation "$GITHUB_ACTION_PATH"' in ACTION
+    assert "git+https://" not in ACTION
+    assert "github.event.pull_request.head.sha" not in ACTION  # parsed as event data, then attested
+    assert "actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683" in ACTION
 
 
-def test_workflow_is_bounded_and_annotates_repository_paths() -> None:
-    """Platform-independent checks of the copyable sample itself."""
-    content = WORKFLOW.read_text(encoding="utf-8")
-    # A hung gate must not hold a hosted runner for the 6-hour default.
-    assert "    timeout-minutes: 20\n" in content
-    # Annotations must name repository paths, not the runner's checkout dir.
-    assert '--sarif-root "$GITHUB_WORKSPACE/head"' in content
-    assert '--sarif-root "$GITHUB_WORKSPACE" ' not in content
+def test_validate_uses_exact_event_shas_and_defaults_base_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    event = tmp_path / "event.json"
+    event.write_text(json.dumps({"pull_request": {
+        "head": {"sha": "a" * 40, "repo": {"full_name": "fork/repo"}},
+        "base": {"sha": "b" * 40, "repo": {"full_name": "owner/repo"}}}}), encoding="utf-8")
+    output = tmp_path / "output"
+    monkeypatch.setenv("VQS_REPORT_PATH", "reports/Sales.pbip")
+    monkeypatch.setenv("VQS_BASE_REPORT_PATH", "")
+    consumer_gate.validate(event, output)
+    assert output.read_text(encoding="utf-8").splitlines() == [
+        "head_sha=" + "a" * 40, "base_sha=" + "b" * 40,
+        "head_repository=fork/repo", "base_repository=owner/repo",
+        "report_path=reports/Sales.pbip", "base_report_path=reports/Sales.pbip"]
+
+
+@pytest.mark.parametrize("path", ["../outside.pbip", "reports/../../outside.pbip", "/x.pbip", r"x\y.pbip"])
+def test_validate_rejects_report_path_traversal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str,
+) -> None:
+    event = tmp_path / "event.json"
+    event.write_text(json.dumps({"pull_request": {
+        "head": {"sha": "a" * 40, "repo": {"full_name": "fork/repo"}},
+        "base": {"sha": "b" * 40, "repo": {"full_name": "owner/repo"}}}}), encoding="utf-8")
+    monkeypatch.setenv("VQS_REPORT_PATH", path)
+    monkeypatch.setenv("VQS_BASE_REPORT_PATH", "")
+    with pytest.raises(SystemExit, match="within|POSIX"):
+        consumer_gate.validate(event, tmp_path / "output")
+
+
+def test_physical_symlink_escape_is_rejected(tmp_path: Path) -> None:
+    root, outside = tmp_path / "repo", tmp_path / "outside"
+    root.mkdir()
+    outside.mkdir()
+    try:
+        (root / "report.pbip").symlink_to(outside / "report.pbip")
+    except OSError:
+        pytest.skip("symlink creation unavailable")
+    (outside / "report.pbip").write_text("{}", encoding="utf-8")
+    with pytest.raises(SystemExit, match="outside"):
+        consumer_gate._contained(root, "report.pbip", "report")
+
+
+def test_missing_baseline_blocks(tmp_path: Path) -> None:
+    base, head = _copies(tmp_path)
+    (base / "Contoso Retail.pbip").unlink()
+    code, result = _run_gate(head, base, tmp_path)
+    assert code == 2
+    assert result["verdict"] == "blocked"
+    assert "baseline" in result["reason"]
+
+
+def test_unrelated_file_does_not_fail_gate(tmp_path: Path) -> None:
+    base, head = _copies(tmp_path)
+    (head / "README.txt").write_text("unrelated\n", encoding="utf-8")
+    code, result = _run_gate(head, base, tmp_path)
+    assert code == 0
+    assert result["verdict"] == "pass"
+    assert result["counts"]["new"] == 0
+
+
+def test_changed_geometry_fails_and_annotation_uses_changed_line(tmp_path: Path) -> None:
+    base, head = _copies(tmp_path)
+    visual = next(head.rglob("visuals/card-units/visual.json"))
+    document = json.loads(visual.read_text(encoding="utf-8-sig"))
+    document["position"]["x"] = -1000
+    visual.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+    code, result = _run_gate(head, base, tmp_path)
+    assert code == 1
+    assert result["verdict"] == "fail"
+    sarif_results = result["_sarif"]["runs"][0]["results"]
+    geometry_result = next(entry for entry in sarif_results
+                           if entry["ruleId"] == "layout.visuals_within_page")
+    assert geometry_result["baselineState"] in ("new", "updated")
+    assert geometry_result["locations"][0]["physicalLocation"]["artifactLocation"]["uri"].endswith(
+        "visuals/card-units/visual.json")
+    lines = consumer_gate.annotations(
+        result, head, base, "Contoso Retail.Report", "Contoso Retail.Report")
+    geometry = next(line for line in lines if "layout.visuals_within_page" in line)
+    assert "file=Contoso Retail.Report/" in geometry
+    assert ",line=" in geometry
+
+
+def test_renamed_report_maps_annotation_to_old_base_path(tmp_path: Path) -> None:
+    base, head = tmp_path / "base", tmp_path / "head"
+    base_file = base / "old.Report" / "definition" / "report.json"
+    head_file = head / "new.Report" / "definition" / "report.json"
+    base_file.parent.mkdir(parents=True)
+    head_file.parent.mkdir(parents=True)
+    base_file.write_text('{\n  "value": 1\n}\n', encoding="utf-8")
+    head_file.write_text('{\n  "value": 2\n}\n', encoding="utf-8")
+    result = {"verdict": "fail", "new": [{
+        "check": "example", "message": "changed", "status": "fail"}]}
+    assert consumer_gate.annotations(result, head, base, "new.Report", "old.Report") == [
+        "::error file=new.Report/definition/report.json,line=2,title=example::changed"]

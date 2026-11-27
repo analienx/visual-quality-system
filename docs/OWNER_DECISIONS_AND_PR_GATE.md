@@ -169,6 +169,30 @@ overflows, consult the full run result before answering.
 
 ## Pull-request gate (`vqs gate`)
 
+### Minimal consumer workflow
+
+Copy [`examples/ci/powerbi-quality.yml`](../examples/ci/powerbi-quality.yml) into the
+consumer repository and replace `REVIEWED_VQS_COMMIT` with a full 40-character VQS
+commit that the consumer has reviewed. The commit is deliberately not filled in here:
+the action reference is part of the consumer's supply-chain decision and must be an
+immutable release source, never a branch, tag, or invented future digest.
+
+The action accepts one required repository-relative `report-path`. When a pull request
+renames the report, set `base-report-path` to its old location; otherwise the head path
+is used at both revisions. It reads the exact `pull_request.head.sha` and
+`pull_request.base.sha` from the event, checks out and attests those revisions, rejects
+lexical and physical path escapes, and installs VQS from the action's separately pinned
+`github.action_path` checkout. It does not install or execute the consumer PR as VQS
+code. The sample grants only `contents: read`.
+
+Gate failures become workflow annotations on repository-relative report files. A line
+number is included only when the corresponding head/base PBIR source diff proves a
+changed line; otherwise the annotation remains file-level. Exit 0/1/2 retains the v2
+`pass`/`fail`/`blocked` meaning below. A green action is static evidence only, not native
+Desktop, G2/G4, or G6 acceptance. Actual annotation placement on a hosted disposable
+consumer pull request remains unverified until that separately authorized observation
+is performed.
+
 ```console
 vqs gate head/Sales.pbip --baseline base/Sales.pbip --sarif vqs.sarif --github
 ```
