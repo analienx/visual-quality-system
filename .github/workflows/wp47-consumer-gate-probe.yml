@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   vqs-gate:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Run pinned VQS pull-request gate
         uses: analienx/visual-quality-system@7993e73b9b33be9034bdf3ca2258e4bf5ac35a6b
