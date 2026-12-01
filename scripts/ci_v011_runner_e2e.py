@@ -149,7 +149,7 @@ def owner_decisions_and_gate(vqs: Path, project: Path, pbip_file: str,
         [str(vqs), "fix", str(project / pbip_file), "--run-root", str(runs),
          "--run-id", "d2", "--decisions", str(answers_path),
          "--report-out", str(answered_path), "--config", str(typography_config)],
-        private, env, allowed=(0,), timeout=180)
+        private, env, allowed=(1,), timeout=180)
     require(compact_answered["schema"] == "vqs.run-summary/2"
             and compact_answered["status"] == "verified"
             and compact_answered["verdict"] == "fail"
