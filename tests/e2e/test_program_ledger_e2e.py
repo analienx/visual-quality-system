@@ -112,7 +112,7 @@ def test_e2e_ledger_valid_with_zero_verified_and_wp00_runnable() -> None:
     assert summary["independently_verified"] == 0
     assert summary["initial_release_packages"] == 14
     assert summary["deferred"] == 1
-    assert summary["next_runnable"] == ["WP-00"]
+    assert summary["next_runnable"] == ["WP-00", "WP-49"]
 
 
 def test_e2e_status_snapshot_matches_machine_ledger() -> None:
@@ -171,7 +171,7 @@ def test_e2e_roadmap_cli_check_and_json_report(tmp_path: Path) -> None:
     out.write_text(direct_json.stdout, encoding="utf-8")
     parsed = json.loads(out.read_text(encoding="utf-8"))
     assert parsed["independently_verified"] == 0
-    assert parsed["next_runnable"] == ["WP-00"]
+    assert parsed["next_runnable"] == ["WP-00", "WP-49"]
 
 
 def test_e2e_vqs_inventory_roundtrip(tmp_path: Path, capsys) -> None:

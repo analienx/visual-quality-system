@@ -6,21 +6,21 @@
 **Baseline:** [BASELINE.md](../docs/BASELINE.md) at `5fda4e5`.
 **State meaning:** [protocol](../docs/LEDGER_AND_AGENT_PROTOCOL.md).
 
-## Usability work packages — 27 November 2026
+## Usability work packages — 1 December 2026
 
 | Package | Issue | Dependencies | Snapshot |
 | --- | --- | --- | --- |
-| WP-40 | [#170](https://github.com/analienx/visual-quality-system/issues/170) | — | Static review requested fixes for saved slicer filters, interactions and axis scale |
-| WP-41 | [#176](https://github.com/analienx/visual-quality-system/issues/176) | WP-42 | Core comparison passed static review. Minor follow-up and WP-42 merge pending |
-| WP-42 | [#172](https://github.com/analienx/visual-quality-system/issues/172) | — | Passed static review. Owner authorization to publish and merge pending |
-| WP-43 | [#171](https://github.com/analienx/visual-quality-system/issues/171) | WP-40, WP-42 | Static review requested two CLI presentation fixes |
-| WP-44 | [#173](https://github.com/analienx/visual-quality-system/issues/173) | WP-43 | Source simulation complete. Desktop authorization and native evidence pending |
-| WP-45 | [#175](https://github.com/analienx/visual-quality-system/issues/175) | WP-42 | Static logic passed review. Walkthrough correction and WP-42 merge pending |
-| WP-46 | [#177](https://github.com/analienx/visual-quality-system/issues/177) | — | Private receipts passed independent review. Compact interface review pending in [#149](https://github.com/analienx/visual-quality-system/issues/149) |
-| WP-47 | [#174](https://github.com/analienx/visual-quality-system/issues/174) | WP-41, WP-42 | Local implementation passed static review. Reviewed release pin and hosted PR evidence pending |
-| WP-48 | [#179](https://github.com/analienx/visual-quality-system/issues/179) | — | Static inputs verified. Desktop authorization and independent render review pending |
-| WP-49 | [#178](https://github.com/analienx/visual-quality-system/issues/178) | WP-40, WP-42, WP-43, WP-45, WP-46 | Protocol passed review. Candidate verification, human sessions and seven-day follow-up pending |
-| WP-50 | [#180](https://github.com/analienx/visual-quality-system/issues/180) | — | Dependency corrected. Final reconciliation requires reviewed merged revisions and evidence |
+| WP-40 | [#170](https://github.com/analienx/visual-quality-system/issues/170) | — | Static verified in [PR #182](https://github.com/analienx/visual-quality-system/pull/182) (`7993e73`), 14/14 checks green |
+| WP-41 | [#176](https://github.com/analienx/visual-quality-system/issues/176) | WP-42 | Static verified in [PR #182](https://github.com/analienx/visual-quality-system/pull/182) (`7993e73`), 14/14 checks green |
+| WP-42 | [#172](https://github.com/analienx/visual-quality-system/issues/172) | — | Static verified in [PR #182](https://github.com/analienx/visual-quality-system/pull/182) (`7993e73`), 14/14 checks green |
+| WP-43 | [#171](https://github.com/analienx/visual-quality-system/issues/171) | WP-40, WP-42 | Static verified in [PR #182](https://github.com/analienx/visual-quality-system/pull/182) (`7993e73`), 14/14 checks green |
+| WP-44 | [#173](https://github.com/analienx/visual-quality-system/issues/173) | WP-43 | Blocked by Power BI Desktop dirty-on-open / witnessed-Save rewriting tracked files; outside v0.3.0 claim |
+| WP-45 | [#175](https://github.com/analienx/visual-quality-system/issues/175) | WP-42 | Static verified in [PR #182](https://github.com/analienx/visual-quality-system/pull/182) (`7993e73`), 14/14 checks green |
+| WP-46 | [#177](https://github.com/analienx/visual-quality-system/issues/177) | — | Private receipts and compact CLI/MCP interface ([#149](https://github.com/analienx/visual-quality-system/issues/149)) independently verified and merged in [PR #182](https://github.com/analienx/visual-quality-system/pull/182) (`7993e73`) |
+| WP-47 | [#174](https://github.com/analienx/visual-quality-system/issues/174) | WP-41, WP-42 | Static verified in [PR #182](https://github.com/analienx/visual-quality-system/pull/182) (`7993e73`) and exercised live on hosted disposable PR #183 (`runs/46660942644` exit 1 + line 248 annotation, `runs/46661210447` exit 0) |
+| WP-48 | [#179](https://github.com/analienx/visual-quality-system/issues/179) | — | Blocked by Power BI Desktop dirty-on-open / witnessed-Save blocker and Desktop authorization; outside v0.3.0 claim |
+| WP-49 | [#178](https://github.com/analienx/visual-quality-system/issues/178) | WP-40, WP-42, WP-43, WP-45, WP-46 | Protocol frozen and merged in [PR #182](https://github.com/analienx/visual-quality-system/pull/182); runnable on v0.3.0 for two-author sessions and seven-day retention |
+| WP-50 | [#180](https://github.com/analienx/visual-quality-system/issues/180) | — | Reconciled in `release/v0.3.0` prep against merged revisions and reviewed evidence; remains in review pending separate signoff |
 
 The committed Contoso example is fictional. The unrelated banking source is pinned and attributed in [#152](https://github.com/analienx/visual-quality-system/issues/152), and its source and data remain outside public VQS commits. Native evidence and author follow-up remain separate milestones.
 

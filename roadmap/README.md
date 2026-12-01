@@ -6,24 +6,37 @@ VQS helps people and their agents improve Power BI reports with source-grounded 
 
 ## Release path
 
-### v0.2.0 — current release
+### v0.3.0 — current release
+
+**Published 1 December 2026.** Actionable `vqs triage` onboarding (WP-43),
+duplicate-analysis false-positive reduction (WP-40), independently opt-in
+typography/KPI style policies (WP-42), geometry-aware `vqs gate` with baseline
+v2 (WP-41) and a pinned composite GitHub Action verified live on a hosted PR
+(WP-47), grouped/deferrable owner decisions (WP-45), and atomically sealed
+complete run receipts with a path-free compact CLI/MCP interface (WP-46 / #149)
+are shipped.
+[Download](https://github.com/analienx/visual-quality-system/releases/tag/v0.3.0)
+· [SHA-256 checksums](https://github.com/analienx/visual-quality-system/releases/download/v0.3.0/SHA256SUMS)
+· [Release notes and verification](../docs/RELEASE_NOTES_v0.3.0.md#published-source-and-verification).
+
+The static usability stack is merged in
+[PR #182](https://github.com/analienx/visual-quality-system/pull/182) at
+[`7993e73`](https://github.com/analienx/visual-quality-system/commit/7993e73b9b33be9034bdf3ca2258e4bf5ac35a6b).
+Native Desktop before/after demonstrations (WP-44 [#173](https://github.com/analienx/visual-quality-system/issues/173),
+WP-48 [#179](https://github.com/analienx/visual-quality-system/issues/179))
+and human author pilot execution (WP-49 [#178](https://github.com/analienx/visual-quality-system/issues/178))
+remain explicitly outside the `v0.3.0` claim.
+
+### v0.2.0 — previous release
 
 **Published 18 November 2026**, from tag `v0.2.0` at
 [`af146ef`](https://github.com/analienx/visual-quality-system/commit/af146efce3a9d9fd6c9894f7f3e6f2c1cbe53d37).
 Experimental rendered pixel observations (overall verdict always blocked),
 a stage-ledger evidence report, a copyable agent/CI quality gate, and
-capture-readiness and guided-adoption hardening are shipped.
-[Download](https://github.com/analienx/visual-quality-system/releases/tag/v0.2.0)
-· [SHA-256 checksums](https://github.com/analienx/visual-quality-system/releases/download/v0.2.0/SHA256SUMS)
-· [Release notes and verification](../docs/RELEASE_NOTES_v0.2.0.md#published-source-and-verification).
+capture-readiness and guided-adoption hardening.
+[Release notes](../docs/RELEASE_NOTES_v0.2.0.md).
 
-The candidate and hardening PRs [#160](https://github.com/analienx/visual-quality-system/pull/160)
-and [#167](https://github.com/analienx/visual-quality-system/pull/167) are merged;
-integration issue [#159](https://github.com/analienx/visual-quality-system/issues/159)
-is closed. Its owner-approved scope freeze keeps the work below separate
-from the published version.
-
-### v0.1.2 — previous release
+### v0.1.2 — earlier release
 
 **Published 7 November 2026.** Source-only Power BI review, owner decisions, explicit candidate adoption and static pull-request gates. [Release notes](../docs/RELEASE_NOTES_v0.1.2.md).
 
@@ -31,7 +44,7 @@ from the published version.
 
 **Published 30 October 2026.** Local CLI/MCP and candidate repairs. [Release notes](../docs/RELEASE_NOTES_v0.1.1.md).
 
-The source-only v0.2.0 release does not certify native Desktop rendering, live-data parity or a whole report. Those claims require separate evidence and acceptance; see the [acceptance matrix](../docs/ACCEPTANCE_MATRIX.md).
+The source-only v0.3.0 release does not certify native Desktop rendering, live-data parity or a whole report. Those claims require separate evidence and acceptance; see the [acceptance matrix](../docs/ACCEPTANCE_MATRIX.md).
 
 ## Product direction
 

@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="docs/media/showcase/vqs-brand.svg" width="100%" alt="Visual Quality System v0.2.0 — Power BI source checks and candidate repair">
+  <img src="docs/media/showcase/vqs-brand.svg" width="100%" alt="Visual Quality System v0.3.0 — Power BI source checks and candidate repair">
   <h2>Fix the report. Verify the fix.</h2>
   <p><strong>Give your AI agent a Power BI project. Inspect the source, repair a copy and review what changed.</strong></p>
   <p>Local CLI/MCP · Reversible candidate repairs · Owner-controlled adoption</p>
@@ -9,7 +9,7 @@
     <a href="docs/AGENT_AUTOFIX_ARCHITECTURE.md">How it works</a> ·
     <a href="#real-power-bi-showcase">Real report gallery</a> ·
     <a href="docs/CLI.md">CLI</a> ·
-    <a href="docs/RELEASE_NOTES_v0.2.0.md">Latest release</a> ·
+    <a href="docs/RELEASE_NOTES_v0.3.0.md">Latest release</a> ·
     <a href="docs/OWNER_DECISIONS_AND_PR_GATE.md">Decisions &amp; adoption</a> ·
     <a href="docs/README.md">All docs</a>
   </p>
@@ -17,24 +17,24 @@
     <a href="https://github.com/analienx/visual-quality-system/actions/workflows/ci.yml"><img src="https://github.com/analienx/visual-quality-system/actions/workflows/ci.yml/badge.svg" alt="GitHub CI status"></a>
     <img src="https://img.shields.io/badge/Python-3.11%2B-3270B7" alt="Python 3.11 and newer">
     <img src="https://img.shields.io/badge/License-Apache--2.0-18977A" alt="Apache 2.0">
-    <a href="https://github.com/analienx/visual-quality-system/releases/tag/v0.2.0"><img src="https://img.shields.io/badge/Released-v0.2.0-18977A" alt="v0.2.0 released on 18 November 2026"></a>
+    <a href="https://github.com/analienx/visual-quality-system/releases/tag/v0.3.0"><img src="https://img.shields.io/badge/Released-v0.3.0-18977A" alt="v0.3.0 released on 1 December 2026"></a>
   </p>
 </div>
 
-## Latest release · v0.2.0
+## Latest release · v0.3.0
 
-**Published 18 November 2026** · Python 3.11+ · Local CLI/MCP
+**Published 1 December 2026** · Python 3.11+ · Local CLI/MCP
 
-[**Download v0.2.0 and verify checksums**](https://github.com/analienx/visual-quality-system/releases/tag/v0.2.0) · [What's new, and the limits](docs/RELEASE_NOTES_v0.2.0.md) · [All published releases](docs/RELEASES.md)
+[**Download v0.3.0 and verify checksums**](https://github.com/analienx/visual-quality-system/releases/tag/v0.3.0) · [What's new, and the limits](docs/RELEASE_NOTES_v0.3.0.md) · [All published releases](docs/RELEASES.md)
 
-VQS turns source-provable Power BI defects into **reversible repair candidates**. This release adds experimental rendered pixel observations that report where two captures differ and whether those differences fall inside the visuals you edited (its overall verdict is always blocked in this version), a readable evidence report for a sealed run's stage ledger, and a copyable CI quality gate. The original report is not silently changed, and **no report-level acceptance is claimed**.
+VQS turns source-provable Power BI defects into **reversible repair candidates**. This release makes `vqs triage` the actionable first workflow, reduces duplicate-analysis false positives, makes typography and KPI sizing policies independently opt-in, upgrades `vqs gate` to catch worsening overlap/overflow with a pinned composite GitHub Action, supports grouped and deferrable owner decisions, and seals complete run receipts with a path-free compact CLI/MCP interface. The original report is not silently changed, and **no report-level acceptance is claimed**.
 
 ### Get started
 
 Download the wheel from the release above, verify its checksum, then run:
 
 ```bash
-python -m pip install ./visual_quality_system-0.2.0-py3-none-any.whl
+python -m pip install ./visual_quality_system-0.3.0-py3-none-any.whl
 vqs triage "path/to/Sales.pbip"
 ```
 
@@ -62,19 +62,19 @@ An agent can use the same engine through the `vqs-mcp` entrypoint. In CI, `vqs g
 
 Before choosing a design option or adopting a candidate, read [owner decisions, waivers and adoption](docs/OWNER_DECISIONS_AND_PR_GATE.md). On Windows, use **PowerShell**, not Command Prompt, for the generated adoption command. Only the owner can authorize adoption.
 
-**Supported boundary:** v0.2.0 is a **source-level** review and safe candidate-repair release. It does not certify arbitrary native Desktop rendering, interactions, live DAX parity, G2/G4/G6 signoff, or Word/DOCX. A blocked result is not a successful repair. [Read the exact limits](docs/RELEASE_NOTES_v0.2.0.md#limits--read-this-before-relying-on-the-release).
+**Supported boundary:** v0.3.0 is a **source-level** triage, review, PR-gating, and safe candidate-repair release. It does not certify arbitrary native Desktop rendering, interactions, live DAX parity, G2/G4/G6 signoff, or Word/DOCX. A blocked result is not a successful repair. [Read the exact limits](docs/RELEASE_NOTES_v0.3.0.md#limits--read-this-before-relying-on-the-release).
 
 | What you need | Where to go |
 | :--- | :--- |
-| **Use the released CLI/MCP** | [Install and repair a copy](docs/USER_GUIDE.md#start-with-the-published-release) · [Download and verify the artifacts](https://github.com/analienx/visual-quality-system/releases/tag/v0.2.0) |
-| **Understand experimental evidence** | [Pixel observations and stage-ledger limits](docs/RELEASE_NOTES_v0.2.0.md#what-is-new) |
-| **See what comes next** | [v0.3 / acceptance-track dependencies](roadmap/README.md#v03-acceptance-track) |
+| **Use the released CLI/MCP** | [Install and repair a copy](docs/USER_GUIDE.md#start-with-the-published-release) · [Download and verify the artifacts](https://github.com/analienx/visual-quality-system/releases/tag/v0.3.0) |
+| **What changed in v0.3.0** | [Triage, opt-in policies, sealed receipts and PR gate](docs/RELEASE_NOTES_v0.3.0.md#what-is-new) |
+| **See what comes next** | [Remaining acceptance track & native demos](roadmap/README.md#v03-acceptance-track) |
 
 ## How VQS works
 
 **Microsoft tooling** helps author and validate Power BI reports. **VQS** measures defects, applies allowed changes to a separate candidate, records evidence and exposes what still needs an owner's decision. These tools complement each other.
 
-<a href="docs/diagrams/vqs-product-loop-mobile.svg"><img src="docs/diagrams/vqs-product-loop-mobile.svg" alt="v0.2.0 source workflow: inspect PBIP source, repair a separate copy, recheck static properties and show a candidate or unanswered owner questions; native acceptance remains a separate track" width="720"></a>
+<a href="docs/diagrams/vqs-product-loop-mobile.svg"><img src="docs/diagrams/vqs-product-loop-mobile.svg" alt="v0.3.0 source workflow: inspect PBIP source, repair a separate copy, recheck static properties and show a candidate or unanswered owner questions; native acceptance remains a separate track" width="720"></a>
 
 [**Open the diagram full size**](docs/diagrams/vqs-product-loop-mobile.svg) · [**Full product roadmap**](roadmap/README.md) · [How the agent/repair architecture works](docs/AGENT_AUTOFIX_ARCHITECTURE.md)
 
@@ -212,8 +212,8 @@ vqs theme audit ./organic-candidate
 | :--- | :--- | :--- |
 | **Source** | Layout, categorical color distinctness, supported formatting, bindings and checks with exact file evidence | Actual Desktop pixels or arbitrary dynamic state |
 | **Candidate** | Declared typed edits, unchanged original, rollback path, source diff and supported authoring validation | That every unrelated issue has disappeared |
-| **Native acceptance track** | Source-bound full-page renders and supported interaction/DAX checks require separate runtime evidence | v0.2.0 does not certify native rendering, data parity or interactions |
-| **Review and adoption** | A sealed stage ledger, candidate details and an explicit owner-controlled adoption step | A complete sealed result envelope or G2/G4/G6 report acceptance |
+| **Native acceptance track** | Source-bound full-page renders and supported interaction/DAX checks require separate runtime evidence | v0.3.0 does not certify native rendering, data parity or interactions |
+| **Review and adoption** | Atomically sealed run manifests, verified change records, path-free compact results and an explicit owner-controlled adoption step | G2/G4/G6 report acceptance or autonomous promotion |
 
 The 14 approved theme families include **28 Light/Dark modes** with real source-bound native previews. Their default-state capture and color checks do **not** certify every dropdown state, cross-report interaction, or production G2/G4/G6. [Release history and engineering records](docs/RELEASES.md) · [Evidence and acceptance](docs/ACCEPTANCE_MATRIX.md) · [Native acceptance work](https://github.com/analienx/visual-quality-system/issues/16).
 
@@ -225,9 +225,9 @@ The 14 approved theme families include **28 Light/Dark modes** with real source-
 | **Power BI report authors** | [Getting started](docs/USER_GUIDE.md) · [Premium design guide](docs/PREMIUM_POWERBI.md) · [Theme palette library](docs/APPROVED_THEME_LIBRARY.md) |
 | **BI platform engineers** | [Architecture](docs/ARCHITECTURE.md) · [CLI](docs/CLI.md) · [Power BI integration & native evidence](docs/VISUAL_QA_V2_P16_NATIVE_DESKTOP_UIA.md) |
 | **Quality reviewers** | [Acceptance matrix](docs/ACCEPTANCE_MATRIX.md) · [Screenshot provenance](docs/images/adaptive-showcase/PROVENANCE.json) · [Native gallery](docs/REAL_THEME_SHOWCASE.md) |
-| **Releases and history** | [Latest v0.2.0 release notes](docs/RELEASE_NOTES_v0.2.0.md) · [All published releases](docs/RELEASES.md) · [Development changelog](CHANGELOG.md) |
+| **Releases and history** | [Latest v0.3.0 release notes](docs/RELEASE_NOTES_v0.3.0.md) · [All published releases](docs/RELEASES.md) · [Development changelog](CHANGELOG.md) |
 | **Contributors** | [Product roadmap](roadmap/README.md) · [Contributor guide](CONTRIBUTING.md) · [All documentation](docs/README.md) |
 
 VQS focuses on **Power BI**. Word/DOCX assurance is a separate optional component, not a blocker for a Power BI-only release. Source inspection is local by default; private customer screenshots and caches must not be checked in or uploaded without explicit authorization.
 
-<sub>Apache-2.0 · v0.2.0 source CLI/MCP released · Power BI first (Word/DOCX separately scoped) · [Security and contribution](CONTRIBUTING.md) · [Legacy theme gallery](docs/THEME_GALLERY.md)</sub>
+<sub>Apache-2.0 · v0.3.0 source CLI/MCP released · Power BI first (Word/DOCX separately scoped) · [Security and contribution](CONTRIBUTING.md) · [Legacy theme gallery](docs/THEME_GALLERY.md)</sub>

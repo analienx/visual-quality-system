@@ -1,5 +1,46 @@
 # Changelog
 
+## v0.3.0 - actionable triage, sealed receipts, and verified PR gate
+
+**Published 1 December 2026. Power BI static source scope only. No G2, G4 or G6
+acceptance is claimed.** Native Desktop before/after demos (WP-44 / #173,
+WP-48 / #179) remain blocked by Desktop dirty-on-open / witnessed-Save behavior,
+and human author pilot sessions (WP-49 / #178) remain to be run on the released
+wheel. Full detail and limits: [release notes](docs/RELEASE_NOTES_v0.3.0.md).
+
+- **Actionable `vqs triage` onboarding (WP-43 / #171):** prioritized findings,
+  clear page/visual locations, accurate owner-decision counts, `--format json`,
+  and malformed/non-ASCII path hardening.
+- **Duplicate-analysis false-positive reduction (WP-40 / #170):** distinguishes
+  visuals differing by saved filters/slicers, visual interactions, aggregation,
+  axis scale, or value display formatting.
+- **Independently opt-in style policies (WP-42 / #172):** peer typography
+  consistency and 15% KPI row-height rules are now off by default across review,
+  repair, remeasurement, CLI, and MCP unless opted in.
+- **Geometry-aware PR regression gate and baseline v2 (WP-41 / #176):**
+  `vqs gate` detects worsening overlap area and per-edge overflow even when
+  another edge improves; introduces `vqs.gate-baseline/2` with effective
+  policy digest and full geometry measurements.
+- **Grouped typography decisions and explicit deferral (WP-45 / #175):**
+  groups related typography questions, adds explicit `defer`, and enforces
+  strict stale-answer rejection when the source digest changes.
+- **Sealed complete run results and path-free compact interface (WP-46 / #177, #149):**
+  atomically seals `vqs.run-manifest/2` and `vqs.run-result/1` with exact
+  verified change records (surfaced by `vqs evidence-report`), introduces the
+  path-free `vqs.run-summary/2` compact CLI/MCP output with privacy redaction,
+  and retains compatibility with historical runs and legacy MCP clients.
+- **Pinned composite GitHub Action for PR gating (WP-47 / #174):** adds root
+  `action.yml` and `scripts/consumer_gate.py` with read-only permissions,
+  exact head/base SHA checkout, physical checkout/symlink attestation, and
+  diff-proven file/line GitHub annotations. Verified live on a hosted PR
+  (`ubuntu-24.04`: seeded overlap exit `1` + line-248 annotation in run
+  `46660942644`; clean edit exit `0` + zero error annotations in run
+  `46661210447`), plus `python-version: '3.12'` compatibility fix for
+  `ubuntu-latest` (Ubuntu 26.04, caught in run `46660620565`).
+- **Frozen author usability pilot protocol (WP-49 / #178):** adds reviewed
+  `docs/USABILITY_PILOT_PROTOCOL.md` for measuring usefulness, false alarms,
+  and seven-day retention on two fictional reports.
+
 ## v0.2.0 - evidence you can hand to someone else
 
 Scope frozen by the owner on 16 November 2026 ([#159](https://github.com/analienx/visual-quality-system/issues/159)).
