@@ -95,12 +95,17 @@ def owner_decisions_and_gate(vqs: Path, project: Path, pbip_file: str,
     kept backup, stale-answer rejection and fail-closed behaviour.
     """
     runs = private / "decision-runs"
+    typography_config = private / "owner-typography-opt-in.json"
+    typography_config.write_text(json.dumps({
+        "design_profile": {"policies": {"peer_typography_consistency": True}}
+    }), encoding="utf-8")
     before = fingerprint(project)
 
     # 1. An unseen report blocks with answerable questions.
     _, blocked = json_command(
         [str(vqs), "fix", str(project / pbip_file), "--run-root", str(runs),
-         "--run-id", "d1"], private, env, allowed=(2,), timeout=120)
+         "--run-id", "d1", "--config", str(typography_config)],
+        private, env, allowed=(2,), timeout=120)
     require(blocked["schema"] == "vqs.run-summary/2"
             and blocked["status"] == "verified"
             and blocked["verdict"] == "blocked"
@@ -143,33 +148,39 @@ def owner_decisions_and_gate(vqs: Path, project: Path, pbip_file: str,
     _, compact_answered = json_command(
         [str(vqs), "fix", str(project / pbip_file), "--run-root", str(runs),
          "--run-id", "d2", "--decisions", str(answers_path),
-         "--report-out", str(answered_path)],
+         "--report-out", str(answered_path), "--config", str(typography_config)],
         private, env, allowed=(0,), timeout=180)
     require(compact_answered["schema"] == "vqs.run-summary/2"
             and compact_answered["status"] == "verified"
-            and compact_answered["verdict"] == "pass"
-            and compact_answered["adopt"]["tool"] == "vqs_promote"
+            and compact_answered["verdict"] == "fail"
+            and compact_answered["outcome"] == "improved_not_accepted"
+            and compact_answered["adopt"] is None
             and compact_answered["result_ref"] is not None
+            and compact_answered["counts"]["changes"] > 0
+            and compact_answered["counts"]["evidence_blockers"] > 0
             and "candidate" not in compact_answered,
-            f"public answered result is not a verified compact candidate: {compact_answered}")
+            f"unproven report must stay unaccepted despite verified edits: {compact_answered}")
     answered = json.loads(answered_path.read_text(encoding="utf-8"))
-    require(answered["verdict"] == "pass", f"answered run not accepted: {answered}")
-    changes = answered.get("changes") or []
-    require(bool(changes), f"answered run reported no changes: {answered}")
-    for change in changes:
-        require({"page", "visual", "property", "op", "from", "to"} <= set(change),
-                f"change is not decision-ready: {change}")
-    adopt = answered.get("adopt") or {}
-    require("vqs promote" in str(adopt.get("command")),
-            f"verified candidate carries no adopt command: {answered}")
-    require(adopt.get("mcp", {}).get("tool") == "vqs_promote",
-            "adopt step omits the MCP promote arguments")
-    require(answered["promotion_performed"] is False,
-            "a fix run promoted without an explicit owner step")
-    # The compact result omits this key entirely when nothing is unprovable;
-    # a non-empty list would mean a waiver had cleared missing evidence.
-    require(not answered.get("unwaivable_findings"),
-            f"accepted run still carries unprovable checks: {answered}")
+    answered_summary = answered["summary"]
+    require(answered["verdict"] == "fail"
+            and answered["outcome"] == "improved_not_accepted"
+            and answered_summary["acceptance"] is False,
+            f"answered run claimed acceptance despite missing evidence: {answered_summary}")
+    changes = compact_answered["changes"]["files"]
+    require(changes and compact_answered["changes"]["verification"] == "verified",
+            f"answered run reported no verified candidate changes: {compact_answered}")
+    require(all({"change_id", "kind", "before_sha256",
+                 "after_sha256", "json_change_count"} <= set(item)
+                for item in changes),
+            "compact changes must contain opaque identities, never private paths")
+    require("typography.format_declaration_consistency"
+            in answered_summary["resolved_findings"]
+            and answered_summary["new_regressions"] == []
+            and answered_summary["candidate_status"]["status"] == "verified",
+            "owner edits did not produce a verified, non-regressing candidate")
+    require(answered_summary["unwaivable_findings"]
+            and answered_summary["promotion_status"]["status"] == "not-performed",
+            "missing analytical evidence was silently waived or promoted")
     require(fingerprint(project) == before,
             "answered repair mutated the original project!")
 
@@ -184,7 +195,7 @@ def owner_decisions_and_gate(vqs: Path, project: Path, pbip_file: str,
     _, stale_compact = json_command(
         [str(vqs), "fix", str(project / pbip_file), "--run-root", str(runs),
          "--run-id", "d3", "--decisions", str(answers_path),
-         "--report-out", str(stale_private_path)],
+         "--report-out", str(stale_private_path), "--config", str(typography_config)],
         private, env, allowed=(2,), timeout=120)
     require(stale_compact["verdict"] == "blocked"
             and stale_compact["adopt"] is None,
@@ -232,7 +243,7 @@ def owner_decisions_and_gate(vqs: Path, project: Path, pbip_file: str,
             f"forged owner-decision proof was accepted: {plan_blocked}")
 
     # 8. gate -> SARIF, and the stored-baseline round trip.
-    candidate = Path(answered["candidate"])
+    candidate = Path(answered_summary["candidate_status"]["candidate"])
     sarif_path = private / "gate.sarif"
     gate_code, _out = run(
         [str(vqs), "gate", str(candidate), "--baseline",
@@ -253,43 +264,45 @@ def owner_decisions_and_gate(vqs: Path, project: Path, pbip_file: str,
     run([str(vqs), "gate", str(project / report_subpath),
          "--baseline", str(stored)], private, env, allowed=(0,), timeout=150)
 
-    # 9. Explicit adoption, on a separate disposable copy only.
+    # 9. Explicit adoption only when every required static gate is proven.
+    # The owner-answered Contoso retains unsupported analytical checks, so
+    # promoting it would be a safety violation. Use a separate, source-provable
+    # mini report to test the authorized promotion/backups without weakening G6.
     adopt_copy = private / "adoption copy"
-    shutil.copytree(project, adopt_copy)
+    mini_source = (Path(__file__).resolve().parents[1] / "tests" / "powerbi"
+                   / "fixtures" / "mini_report")
+    mini_report = adopt_copy / "Mini.Report"
+    shutil.copytree(mini_source, mini_report)
+    mini_visual = (mini_report / "definition" / "pages" / "P1"
+                   / "visuals" / "slicerb" / "visual.json")
+    mini_data = json.loads(mini_visual.read_text(encoding="utf-8"))
+    mini_data["position"]["x"] = 900
+    mini_visual.write_text(json.dumps(mini_data, indent=2) + "\n", encoding="utf-8")
     arun = private / "adoption-runs"
-    json_command([str(vqs), "fix", str(adopt_copy / pbip_file), "--run-root",
-                  str(arun), "--run-id", "a1"], private, env, allowed=(2,),
-                 timeout=120)
-    a_answers = private / "adoption-answers.json"
-    run([str(vqs), "decisions", "template", "--run-id", "a1", "--run-root",
-         str(arun), "--out", str(a_answers)], private, env, allowed=(0,),
-        timeout=60)
-    payload = json.loads(a_answers.read_text(encoding="utf-8"))
-    payload["owner"] = "installed-wheel release gate (disposable copy)"
-    for item in payload["answers"]:
-        sizes = [c for c in (item.get("choices") or [])
-                 if str(c).startswith("size:")]
-        item["option"] = sizes[0] if sizes else "accept"
-    a_answers.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     _, a_done = json_command(
-        [str(vqs), "fix", str(adopt_copy / pbip_file), "--run-root", str(arun),
-         "--run-id", "a2", "--decisions", str(a_answers)],
+        [str(vqs), "fix", str(mini_report), "--run-root", str(arun),
+         "--run-id", "mini-adopt", "--authoring-backend", "direct"],
         private, env, allowed=(0,), timeout=180)
     require(a_done["schema"] == "vqs.run-summary/2"
             and a_done["status"] == "verified"
+            and a_done["verdict"] == "pass"
             and a_done["adopt"]["tool"] == "vqs_promote"
-            and a_done["adopt"]["owner_approval_required"] is True,
-            f"compact adoption must be an explicit owner action: {a_done}")
+            and a_done["adopt"]["owner_approval_required"] is True
+            and a_done["result_ref"] is not None
+            and a_done["counts"]["evidence_blockers"] == 0,
+            f"source-proven mini fixture must have an explicit adoption action: {a_done}")
     pre_adopt = fingerprint(adopt_copy)
     run([str(vqs), "promote", "--run-root", str(arun), "--run-id",
          str(a_done["adopt"]["run_id"]), "--owner-approval",
-         "installed-wheel release gate: disposable copy", "--scope", "static"],
+         "installed-wheel release gate: synthetic mini only", "--scope", "static"],
         private, env, allowed=(0,), timeout=150)
     backups = list(adopt_copy.glob("*.vqs-backup"))
     require(len(backups) == 1,
             f"promotion did not keep exactly one backup: {backups}")
-    require(fingerprint(adopt_copy) != pre_adopt,
-            "promotion changed nothing on the adopted copy")
+    require(fingerprint(adopt_copy) != pre_adopt
+            and json.loads(mini_visual.read_text(encoding="utf-8"))["position"]["x"] != 900,
+            "promotion did not change the authorized synthetic source")
+
     return {
         "questions": len(questions),
         "declared_changes": len(changes),
@@ -410,8 +423,10 @@ def main() -> int:
             and result["adopt"] is None
             and result["changes"]["files"] == [],
             f"source-ambiguous report must block without speculative candidate: {result}")
-    require(len(result["needs_review"]) >= 2,
-            f"compact output must preserve owner-evidence decisions: {result}")
+    require(len(result["needs_review"]) >= 1
+            and any(q.get("check") == "insight.no_cross_page_duplicate_grain"
+                    for q in result["needs_review"]),
+            f"compact output must preserve the real cross-page owner decision: {result}")
     require("candidate" not in result and "run_dir" not in result,
             "compact CLI output leaked private full-envelope paths")
     require(fingerprint(clean) == clean_digest, "negative control modified original project")
@@ -442,22 +457,27 @@ def main() -> int:
     require(exit_code == 1 and fixed["verdict"] == "fail"
             and fixed["outcome"] == "improved_not_accepted",
             f"expected proven improvement with still-open unrelated findings: {fixed}")
-    require("layout.no_visual_overlap" in fixed["fixed"], "overlap was not auto-repaired")
-    require(fixed["regressions"] == [], f"new regression detected: {fixed}")
-    require(fixed["candidate_status"] == "verified" and fixed["candidate"],
-            f"verified candidate missing: {fixed}")
-    require(fixed["promotion_performed"] is False and fixed["acceptance"] is False,
+    fixed_summary = fixed["summary"]
+    require("layout.no_visual_overlap" in fixed_summary["resolved_findings"],
+            "overlap was not auto-repaired")
+    require(fixed_summary["new_regressions"] == [],
+            f"new regression detected: {fixed_summary}")
+    require(fixed_summary["candidate_status"]["status"] == "verified"
+            and fixed_summary["candidate_status"]["candidate"],
+            f"verified candidate missing: {fixed_summary}")
+    require(fixed_summary["promotion_status"]["status"] == "not-performed"
+            and fixed_summary["acceptance"] is False,
             "candidate was improperly promoted or report certified")
     require(fingerprint(seeded) == seeded_before,
             "auto-repair mutated original project!")
-    candidate = Path(fixed["candidate"])
+    candidate = Path(fixed_summary["candidate_status"]["candidate"])
     require(candidate.is_dir() and candidate != seeded / report_subpath,
             "candidate missing or overlaps original")
     candidate_visual = json.loads(
         (candidate / visual_subpath.relative_to(report_subpath)).read_text(encoding="utf-8"))
     require(candidate_visual["position"]["x"] >= 320,
             "automatic correction did not eliminate seeded overlap")
-    full = json.loads(full_path.read_text(encoding="utf-8"))
+    full = fixed
     stages = {stage["stage"]: stage["status"] for stage in full["stages"]}
     require(all(stages.get(stage) == "pass" for stage in
                 ("inspect", "review", "propose", "repair", "verify", "remeasure")),
@@ -467,7 +487,11 @@ def main() -> int:
     # v0.1.2: the owner-decision, gate and explicit-adoption chain, on the
     # installed wheel and on its own disposable copy of the fictional report.
     decisions_project = private / "owner decisions project"
-    shutil.copytree(fixture, decisions_project)
+    # The current default verified reference intentionally has unresolved
+    # insight-evidence blockers. Use the separately tested fictional Contoso
+    # authoring fixture with explicit typography opt-in for the owner-answer
+    # repair/adoption contract, never turn blockers into owner waivers.
+    shutil.copytree(repo / "examples" / "contoso-retail", decisions_project)
     decisions_proof = owner_decisions_and_gate(
         vqs, decisions_project, pbip_file, report_subpath, private, env)
 
@@ -585,8 +609,8 @@ def main() -> int:
         "seeded_repair": {
             "verdict": fixed["verdict"],
             "outcome": fixed["outcome"],
-            "resolved": fixed["fixed"],
-            "regressions": fixed["regressions"],
+            "resolved": fixed_summary["resolved_findings"],
+            "regressions": fixed_summary["new_regressions"],
             "candidate_x": candidate_visual["position"]["x"],
             "stages": stages},
         "owner_decisions_gate_adoption": decisions_proof,
