@@ -212,11 +212,15 @@ JSON-pointer values, raw answers, shell commands or status prose. Display fields
 unrecognized relative paths, backslashes, Unicode controls, bidi format
 characters and line/paragraph separators (also after Unicode NFKC normalization).
 The only forward-slash exemptions are **specific VQS semantic grammars**:
-typography cohorts such as `pivotTable/grid.textSize` and
-`card/labels.fontSize`, and cross-page visual references where one identifier
-is a long hexadecimal ID, such as `Executive_overview/364c01f845a43686f504`
-or `d9bc3b8f90439bcc/what-drives-sales`. The colon-delimited generated
-geometry option `move:card1:x:320` is similarly allowed without admitting
+typography cohorts such as `pivotTable/grid.textSize`,
+`card/labels.fontSize` and visual-container title `card/vco.title.fontSize`;
+plus cross-page visual references with a 12–40-character lowercase hexadecimal
+page or visual ID: `Executive_overview/364c01f845a43686f504`,
+`d9bc3b8f90439bcc/what-drives-sales`, or Desktop-generated ID pairs such as
+`1234567890abcdef1234/0123456789abcdef0123`. These are **entire semantic
+tokens**, not path fragments: absolute, nested, trailing-path, traversal,
+encoded or confusable separators still fail closed. The colon-delimited
+generated geometry option `move:card1:x:320` is likewise allowed without admitting
 Windows drive-relative paths such as `C:private.json`. All other slash or
 drive-like strings remain unsafe, including embedded paths. A failing display
 field suppresses the complete set of detailed rows, never alters a choice.

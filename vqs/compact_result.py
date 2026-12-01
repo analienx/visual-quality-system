@@ -17,13 +17,14 @@ _OUTCOMES = {"accepted", "accepted_with_waivers", "proposal_ready", "regressed",
              "improved_not_accepted", "no_safe_fix", "not_accepted", "failed", "blocked"}
 _CONTROL = frozenset({"Cc", "Cf", "Cs", "Zl", "Zp"})
 # These are VQS-generated semantic identifiers, not filesystem paths:
-# a typography cohort (visual type/property) or a cross-page visual pair
-# (page slug/long ID, or long page ID/visual slug). Any other slash fails
-# closed, including absolute, home-relative, traversal, and file paths.
+# a typography cohort (visual type/property, including VCO titles) or a
+# cross-page visual pair (page slug/long ID, long ID/visual slug, or ID/ID).
+# All other slashes fail closed (absolute, home-relative, traversal, files).
 _SEMANTIC_REF = re.compile(
-    r"(?<![\w./])(?:(?:[A-Za-z][\w-]*/[A-Za-z][\w-]*\.(?:textSize|fontSize))"
+    r"(?<![\w./])(?:(?:[A-Za-z][\w-]*/(?:vco\.)?[A-Za-z][\w-]*\.(?:textSize|fontSize))"
     r"|(?:[0-9a-f]{12,40}/[A-Za-z][\w-]*)"
-    r"|(?:[A-Za-z][\w-]*/[0-9a-f]{12,40}))(?![\w./])"
+    r"|(?:[A-Za-z][\w-]*/[0-9a-f]{12,40})"
+    r"|(?:[0-9a-f]{12,40}/[0-9a-f]{12,40}))(?![\w./])"
 )
 _MOVE_OPTION = re.compile(
     r"(?<![\w:])move:[A-Za-z0-9_-]+:[xy]:-?\d+(?:\.\d+)?(?![\w:])"
@@ -39,6 +40,11 @@ def _hash(value: Any) -> str:
 
 def _displayable(value: object) -> bool:
     if not isinstance(value, str) or not value:
+        return False
+    # Reject compatibility slash glyphs *before* NFKC can turn them into
+    # an allowed semantic separator (e.g. FULLWIDTH SOLIDUS -> "/").
+    if any(char != "/" and unicodedata.normalize("NFKC", char) == "/"
+           for char in value):
         return False
     normalized = unicodedata.normalize("NFKC", value)
     if any(unicodedata.category(char) in _CONTROL for char in normalized):

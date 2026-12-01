@@ -41,6 +41,10 @@ def test_real_contoso_owner_questions_are_available(tmp_path, typography, expect
 
 @pytest.mark.parametrize("value", [
     "pivotTable/grid.textSize", "card/labels.fontSize",
+    "card/vco.title.fontSize", "clusteredBarChart/vco.title.fontSize",
+    "card/vco.title.textSize",
+    "1234567890abcdef1234/0123456789abcdef0123",
+    "00000000000000000000/11111111111111111111",
     "Executive_overview/364c01f845a43686f504",
     "d9bc3b8f90439bcc/what-drives-sales",
     ("Executive_overview/364c01f845a43686f504 and "
@@ -59,6 +63,16 @@ def test_semantic_display_values_allowed(value):
     "Open C:", "C:", "path%2fprivate", "path%5Cprivate",
     "a\u2044b", "a\u2215b", "a\u29f8b",
     "pivotTable/grid.textSize/../private", "//server/private/secret",
+    "/1234567890abcdef1234/0123456789abcdef0123",
+    "../1234567890abcdef1234/0123456789abcdef0123",
+    "folder/1234567890abcdef1234/0123456789abcdef0123",
+    "1234567890abcdef1234/0123456789abcdef0123/secret",
+    "1234567890abcdef1234/0123456789abcdef0123.json",
+    "1234567890abcdef1234/0123456789abcdef0123%2fprivate",
+    "1234567890abcdef1234/0123456789abcdef0123\\secret",
+    "folder/card/vco.title.fontSize", "card/vco.title.fontSize/secret",
+    "card/vco.title.fontSize%5csecret", "card/vco.title.fontSize.json",
+    "card／vco.title.fontSize",
     "Open https://example.com/private", "Text \u202e disguised", "Text \u2066hidden",
     "bad\x1b[2J", "／var／private", "Open pivotTable/grid.textSize/secret",
 ])
@@ -186,3 +200,62 @@ def test_sealed_desktop_blocked_run_keeps_real_verified_reference(tmp_path):
     assert compact["result_ref"] == run["result_ref"]
     assert compact["reason_code"] is None
     assert compact["counts"]["needs_review"] >= 1
+
+
+def _pbir_semantic_decisions() -> list[dict]:
+    """Real PBIR grammar, with the two identifier forms missed by WP-46 review."""
+    return [
+        {"status": "needs_owner_decision", "decision_id": "dec-vco-title",
+         "check": "typography.format_declaration_consistency",
+         "cohort": "card/vco.title.fontSize",
+         "question": "Which size should every visual in cohort card/vco.title.fontSize use?",
+         "options": [
+             {"id": "size:12D",
+              "label": "Use 12 for all 2 visuals in card/vco.title.fontSize",
+              "effect": "apply"}]},
+        {"status": "needs_owner_decision", "decision_id": "dec-hex-pair",
+         "check": "insight.no_cross_page_duplicate_grain",
+         "question": ("1234567890abcdef1234/0123456789abcdef0123 and "
+                      "00000000000000000000/11111111111111111111 duplicate the grain?"),
+         "options": [{"id": "defer", "label": "Keep these visuals for later review",
+                      "effect": "defer"}]},
+    ]
+
+
+def test_pbir_vco_and_hex_pairs_survive_complete_compact_projection(tmp_path):
+    """Both genuine PBIR formats must remain readable in a sealed-result projection."""
+    root = tmp_path / "runs"
+    run = run_workflow(facts={"rules": {}}, run_root=str(root), run_id="pbir")
+    payload = read_result(root / "pbir")
+    payload["envelope"]["summary"]["repair_triage"]["decisions"] = _pbir_semantic_decisions()
+    compact = _project(payload, run["result_ref"])
+    assert compact["status"] == "verified", compact["reason_code"]
+    assert compact["result_ref"] == run["result_ref"]
+    assert compact["counts"]["needs_review"] == 2
+    assert compact["counts"]["decision_groups"] == 0
+    assert compact["needs_review"][0]["question"].endswith("card/vco.title.fontSize use?")
+    assert "1234567890abcdef1234/0123456789abcdef0123" in compact[
+        "needs_review"][1]["question"]
+
+
+@pytest.mark.parametrize("private_path", [
+    "card/vco.title.fontSize/../private.json",
+    "1234567890abcdef1234/0123456789abcdef0123/private.json",
+    "C:/private/1234567890abcdef1234/0123456789abcdef0123",
+    "card／vco.title.fontSize",
+])
+def test_pbir_semantic_tokens_do_not_whitelist_embedded_paths(tmp_path, private_path):
+    root = tmp_path / "runs"
+    run = run_workflow(facts={"rules": {}}, run_root=str(root), run_id="pbir")
+    payload = read_result(root / "pbir")
+    payload["envelope"]["summary"]["repair_triage"]["decisions"] = _pbir_semantic_decisions()
+    payload["envelope"]["summary"]["repair_triage"]["decisions"][1]["question"] = private_path
+    compact = _project(payload, run["result_ref"])
+    assert compact["status"] == "private_details_required"
+    assert compact["reason_code"] == "unsafe_display_fields"
+    assert compact["result_ref"] == run["result_ref"]
+    assert compact["counts"]["needs_review"] == 2
+    assert compact["needs_review"] == []
+    assert compact["decision_groups"] == []
+    assert compact["adopt"] is None
+    assert private_path not in json.dumps(compact, ensure_ascii=False)
