@@ -1,6 +1,6 @@
 # VQS documentation
 
-Choose a path based on what you want to do. The **latest release (v0.2.0)** was published on **18 November 2026**: source-level Power BI review, candidate repair and evidence through CLI/MCP. [Release notes](RELEASE_NOTES_v0.2.0.md) · [Release history](RELEASES.md) · [Download](https://github.com/analienx/visual-quality-system/releases/tag/v0.2.0) · [SHA-256 checksums](https://github.com/analienx/visual-quality-system/releases/download/v0.2.0/SHA256SUMS)
+Choose a path based on what you want to do. The **latest release (v0.3.0)** was published on **1 December 2026**: source-level Power BI triage, candidate repair, sealed receipts and PR regression gating through CLI/MCP. [Release notes](RELEASE_NOTES_v0.3.0.md) · [Release history](RELEASES.md) · [Download](https://github.com/analienx/visual-quality-system/releases/tag/v0.3.0) · [SHA-256 checksums](https://github.com/analienx/visual-quality-system/releases/download/v0.3.0/SHA256SUMS)
 
 <a id="start-here"></a>
 <a id="the-everyday-loop"></a>

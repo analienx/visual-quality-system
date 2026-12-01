@@ -202,9 +202,11 @@ Gate failures become workflow annotations on repository-relative report files. A
 number is included only when the corresponding head/base PBIR source diff proves a
 changed line; otherwise the annotation remains file-level. Exit 0/1/2 retains the v2
 `pass`/`fail`/`blocked` meaning below. A green action is static evidence only, not native
-Desktop, G2/G4, or G6 acceptance. Actual annotation placement on a hosted disposable
-consumer pull request remains unverified until that separately authorized observation
-is performed.
+Desktop, G2/G4, or G6 acceptance. Exact file and line annotation placement on a
+hosted GitHub pull request was verified on disposable PR #183 against
+`analienx/visual-quality-system@7993e73b9b33be9034bdf3ca2258e4bf5ac35a6b`
+(seeded overlap exit `1` with line-248 annotation in run `46660942644`;
+reverted clean edit exit `0` with zero error annotations in run `46661210447`).
 
 ```console
 vqs gate head/Sales.pbip --baseline base/Sales.pbip --sarif vqs.sarif --github

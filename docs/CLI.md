@@ -8,7 +8,7 @@ supports explicit `release_scope=powerbi-core|word-docx|combined`;
 this field is **not** a documented CLI flag. See
 [architecture](ARCHITECTURE.md) and [acceptance](ACCEPTANCE_MATRIX.md).
 
-Install the [v0.2.0 release wheel](https://github.com/analienx/visual-quality-system/releases/tag/v0.2.0) with `pip install <wheel-file>` (use `pip install -e .` only for development) — this exposes the `vqs`
+Install the [v0.3.0 release wheel](https://github.com/analienx/visual-quality-system/releases/tag/v0.3.0) with `pip install <wheel-file>` (use `pip install -e .` only for development) — this exposes the `vqs`
 entry point. Every command below was executed against synthetic fixtures
 during development; see `tests/test_pipeline.py` and
 `tests/test_validate_commands.py` for runnable shapes.
@@ -115,7 +115,7 @@ original.
 
 <a id="live-answer-regression-v02-candidate"></a>
 
-## Live answer regression (blocked in v0.2.0)
+## Live answer regression (blocked in v0.3.0)
 
 `vqs run --live-answers` currently records the answer baseline as **blocked**
 without opening the modeling connection. Existing answer artifacts do not
@@ -241,10 +241,10 @@ The runner image and package index remain external inputs; a locked mirror or
 verified release wheel is needed if your environment requires stronger supply
 chain reproducibility.
 
-The gate ships in v0.2.0. VQS is not currently published
+The gate and composite GitHub Action ship in v0.3.0. VQS is not currently published
 as a PyPI distribution. Select and review the source commit yourself, or use a
-[published release artifact](https://github.com/analienx/visual-quality-system/releases/tag/v0.2.0)
-after verifying its [SHA-256 digest](https://github.com/analienx/visual-quality-system/releases/download/v0.2.0/SHA256SUMS)
+[published release artifact](https://github.com/analienx/visual-quality-system/releases/tag/v0.3.0)
+after verifying its [SHA-256 digest](https://github.com/analienx/visual-quality-system/releases/download/v0.3.0/SHA256SUMS)
 and supported capabilities.
 
 The job deliberately uses `pull_request`, read-only repository permissions,

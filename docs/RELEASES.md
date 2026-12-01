@@ -6,9 +6,15 @@
 
 ## Published versions
 
-### v0.2.0 — latest
+### v0.3.0 — latest
 
-**Published 18 November 2026.** Experimental rendered pixel observations (overall result always blocked), a readable stage-ledger evidence report, a copyable agent/CI quality gate, and capture-readiness and guided-adoption hardening. **Power BI static source scope**; no G2, G4 or G6 report acceptance is claimed.
+**Published 1 December 2026.** Actionable `vqs triage` onboarding, duplicate-analysis false-positive reduction, independently opt-in typography/KPI policies, geometry-aware `vqs gate` with baseline v2 and a pinned composite GitHub Action verified on a hosted PR, grouped/deferrable owner decisions, and atomically sealed complete run receipts with a path-free compact CLI/MCP interface. **Power BI static source scope**; native Desktop demos (WP-44, WP-48), human author pilot execution (WP-49), and G2/G4/G6 report acceptance remain separate.
+
+[Download v0.3.0](https://github.com/analienx/visual-quality-system/releases/tag/v0.3.0) · [SHA-256 checksums](https://github.com/analienx/visual-quality-system/releases/download/v0.3.0/SHA256SUMS) · [Detailed release notes and limits](RELEASE_NOTES_v0.3.0.md#published-source-and-verification)
+
+### v0.2.0 · 18 November 2026
+
+Experimental rendered pixel observations (overall result always blocked), a readable stage-ledger evidence report, a copyable agent/CI quality gate, and capture-readiness and guided-adoption hardening. **Power BI static source scope**; no G2, G4 or G6 report acceptance is claimed.
 
 Tag `v0.2.0` pins source [`af146efce3a9d9fd6c9894f7f3e6f2c1cbe53d37`](https://github.com/analienx/visual-quality-system/commit/af146efce3a9d9fd6c9894f7f3e6f2c1cbe53d37). The published assets are the wheel, source archive and `SHA256SUMS`; later documentation updates do not change those release files.
 

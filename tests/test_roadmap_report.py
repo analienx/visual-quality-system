@@ -73,7 +73,7 @@ def test_published_ledger_is_acyclic_and_has_valid_status_claims() -> None:
     assert scope["state"] == "planned"
     assert scope["verification"] == "not_run"
     assert result["deferred"] == 1
-    assert result["next_runnable"] == ["WP-00"]
+    assert result["next_runnable"] == ["WP-00", "WP-49"]
 
 
 def test_future_package_does_not_inflate_initial_or_deferred_counts() -> None:
@@ -94,10 +94,18 @@ def test_usability_packages_preserve_issue_mapping_and_dependencies() -> None:
         "WP-44": 173, "WP-45": 175, "WP-46": 177, "WP-47": 174,
         "WP-48": 179, "WP-49": 178, "WP-50": 180,
     }
+    verified_static = {"WP-40", "WP-41", "WP-42", "WP-43", "WP-45", "WP-46", "WP-47"}
     for identifier, issue in issues.items():
         assert packages[identifier]["issue"] == issue
         assert packages[identifier]["stage"] == "S11"
-        assert packages[identifier]["verification"] != "verified"
+        if identifier in verified_static:
+            assert packages[identifier]["state"] == "verified"
+            assert packages[identifier]["verification"] == "verified"
+            assert packages[identifier]["verified_commit"]
+            assert packages[identifier]["evidence_uri"]
+            assert packages[identifier]["pull_request"] == 182
+        else:
+            assert packages[identifier]["verification"] != "verified"
     assert packages["WP-43"]["depends_on"] == ["WP-40", "WP-42"]
     assert packages["WP-44"]["depends_on"] == ["WP-43"]
     assert packages["WP-45"]["depends_on"] == ["WP-42"]
