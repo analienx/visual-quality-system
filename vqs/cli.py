@@ -201,9 +201,14 @@ def _triage(args) -> int:
     """Show actionable source-backed findings with a single command."""
     from vqs.triage import analyze, markdown
 
+    config, issues = _tool_config(args.config)
+    if issues:
+        print(json.dumps({"status": "blocked", "reason": "invalid configuration",
+                          "blocked_reasons": issues}, ensure_ascii=False))
+        return 2
     result = analyze(
         str(args.report), str(args.model) if args.model else None,
-        run_root=str(args.run_root), run_id=args.run_id)
+        run_root=str(args.run_root), run_id=args.run_id, config=config)
     if args.plan_out is not None:
         plan = result.get("plan")
         if plan is None:
@@ -518,11 +523,14 @@ def _gate(args) -> int:
         if args.emit_baseline is not None and result["verdict"] != "blocked":
             items = result["new"] + result["unchanged"] + result["waived"]
             args.emit_baseline.write_text(json.dumps({
-                "schema": gate.BASELINE_SCHEMA, "report": result["report"],
+                "schema": gate.BASELINE_SCHEMA, "report": Path(result["report"]).name,
+                 "source_sha256": result["source_sha256"],
+                 "policy": result["policy"], "geometry": result["geometry"],
                 "items": sorted(({"subject": i["subject"], "check": i["check"],
                                   "status": i["status"]} for i in items),
                                 key=lambda i: i["subject"])},
-                indent=2) + "\n", encoding="utf-8")
+                sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n",
+                encoding="utf-8")
             emitted = True
         # A blocked gate still writes SARIF: missing evidence is the most
         # severe outcome and CI must be able to annotate it.
@@ -543,8 +551,9 @@ def _gate(args) -> int:
                ("tool", "verdict", "reason", "report", "baseline",
                 "head_verdict", "counts", "unmatched_waivers", "note")
                if key in result}
-    compact["new"] = [{"check": i["check"], "subject": i["subject"],
-                       "message": i["message"]} for i in result.get("new", [])][:50]
+    compact["new"] = [{key: item[key] for key in (
+        "check", "subject", "message", "classification", "before", "after")
+        if key in item} for item in result.get("new", [])][:50]
     compact["fixed"] = result.get("fixed", [])[:50]
     if emitted:
         compact["baseline_written"] = str(args.emit_baseline)
@@ -651,6 +660,10 @@ def _decisions_template(args) -> int:
         return 2
     skeleton = template(decisions, source)
     if not skeleton["answers"]:
+        if skeleton["evidence_blockers"]:
+            print(json.dumps({"status": "blocked", "reason": "required evidence is missing",
+                              "evidence_blockers": skeleton["evidence_blockers"], "answers": []}))
+            return 2
         print(json.dumps({"status": "pass", "reason": "no open owner decisions",
                           "answers": []}))
         return 0
@@ -684,27 +697,33 @@ def _run(args) -> int:
     from vqs.coordinator import run_workflow
     from vqs.pipeline import blocked_envelope
 
+    from .compact_result import summarize_verified
+
+    compact = args.command == "fix" or getattr(args, "summary", False)
+
+    def emit(envelope: dict) -> int:
+        return _verdict_exit(summarize_verified(envelope, args.run_root) if compact else envelope)
+
     config, issues = _tool_config(args.config)
     if issues:
-        return _verdict_exit(blocked_envelope("vqs.run", issues))
+        return emit(blocked_envelope("vqs.run", issues))
     facts = None
     if args.facts is not None:
         try:
             facts = json.loads(args.facts.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError) as exc:
-            return _verdict_exit(blocked_envelope(
+            return emit(blocked_envelope(
                 "vqs.run", [f"unreadable facts file: {exc}"]))
         if not isinstance(facts, dict):
-            return _verdict_exit(blocked_envelope(
+            return emit(blocked_envelope(
                 "vqs.run", ["facts file is not an object"]))
     decisions = None
     if getattr(args, "decisions", None) is not None:
         try:
             decisions = json.loads(args.decisions.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError) as exc:
-            return _verdict_exit(blocked_envelope(
+            return emit(blocked_envelope(
                 "vqs.run", [f"unreadable decision answers: {exc}"]))
-    from .agent_summary import summarize
     from .source_paths import resolve_project_input
 
     report_path = str(args.report) if args.report is not None else None
@@ -713,7 +732,7 @@ def _run(args) -> int:
         try:
             report_path, model_path = resolve_project_input(report_path, model_path)
         except ValueError as exc:
-            return _verdict_exit(blocked_envelope("vqs.run", [str(exc)]))
+            return emit(blocked_envelope("vqs.run", [str(exc)]))
     envelope = run_workflow(
         report_dir=report_path,
         model_dir=model_path,
@@ -735,12 +754,9 @@ def _run(args) -> int:
                 json.dumps(envelope, indent=2, ensure_ascii=False,
                            default=str) + chr(10), encoding="utf-8")
         except OSError as exc:
-            return _verdict_exit(blocked_envelope(
+            return emit(blocked_envelope(
                 "vqs.run", [f"{type(exc).__name__}: {exc}"]))
-    if args.command == "fix" or getattr(args, "summary", False):
-        print(json.dumps(summarize(envelope), indent=2, ensure_ascii=False))
-        return {"pass": 0, "fail": 1, "blocked": 2}[envelope["verdict"]]
-    return _verdict_exit(envelope)
+    return emit(envelope)
 
 
 def _compare_authoring(args) -> int:
@@ -1085,9 +1101,11 @@ def main(argv: list[str] | None = None) -> int:
     theme_audit.add_argument("--out", type=Path, default=None)
     triage = commands.add_parser(
         "triage", help="One-command prioritized report diagnosis and repair suggestions")
-    triage.add_argument("report", type=Path, help="Enhanced-format *.Report folder")
+    triage.add_argument("report", type=Path, help=".pbip, project root or enhanced *.Report folder")
     triage.add_argument("--model", type=Path, default=None,
                         help="Optional semantic model definition path")
+    triage.add_argument("--config", type=Path, default=None,
+                        help="Project configuration file (default: ./vqs.json if present)")
     triage.add_argument("--run-root", type=Path, default=Path(".vqs-runs"))
     triage.add_argument("--run-id", default=None)
     triage.add_argument("--format", choices=("markdown", "json"), default="markdown")
@@ -1426,7 +1444,7 @@ def main(argv: list[str] | None = None) -> int:
         "gate", help="PR gate: fail only on findings a change introduces (SARIF/GitHub)")
     gate_cmd.add_argument("report", type=Path, help="Head .pbip, project root or *.Report")
     gate_cmd.add_argument("--baseline", type=Path, default=None,
-                          help="Base revision (.pbip/*.Report) or vqs.gate-baseline/1 JSON; "
+                          help="Base revision (.pbip/*.Report) or vqs.gate-baseline/2 JSON; "
                                "without it every current finding is new")
     gate_cmd.add_argument("--model", type=Path, default=None)
     gate_cmd.add_argument("--config", type=Path, default=None)

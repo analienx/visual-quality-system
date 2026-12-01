@@ -232,7 +232,7 @@ def test_goal13_valid_grains_and_background_overlap() -> None:
         {"page": "P", "visual": "detail", "type": "table",
          "measures": ["S.Revenue"], "dimensions": ["D.Year"],
          "valued_filters": 0}])
-    assert grains["status"] == "pass"
+    assert grains["status"] == "unknown"
     filtered = insight_no_duplicate_grain([
         {"page": "P", "visual": "twin_a", "type": "card",
          "measures": ["S.Revenue"], "dimensions": [],
@@ -240,8 +240,7 @@ def test_goal13_valid_grains_and_background_overlap() -> None:
         {"page": "P", "visual": "twin_b", "type": "card",
          "measures": ["S.Revenue"], "dimensions": [],
          "valued_filters": 1}])
-    assert filtered["status"] == "pass"
-    assert filtered["evidence"]["skipped_filtered_pairs"] == 1
+    assert filtered["status"] == "unknown"
 
     overlap = layout_no_visual_overlap([
         {"page": "P", "visual": "bg", "x": 0.0, "y": 0.0,
@@ -306,11 +305,13 @@ def test_goal16_bookmark_interaction_and_answer_facts(
         "group": "Group"}]
     assert inventory["pages"][0]["interactions"] == [
         {"type": "NoFilter", "source": "av", "target": "bv"}]
-    assert inventory["visuals"] == [{
+    visual = inventory["visuals"][0]
+    assert {key: value for key, value in visual.items() if key != "analysis"} == {
         "page": "P1", "visual": "av", "type": "card",
         "measures": ["S.Revenue"], "dimensions": [],
         "valued_filters": 0,
-        "filter_scopes": {"visual": 0, "page": 0, "report": 1}}]
+        "filter_scopes": {"visual": 0, "page": 0, "report": 1}}
+    assert visual["analysis"]["filters"]["report"]["state"] == "unsupported"
     rules = [issue["rule"] for issue in inventory["coverage"]["issues"]]
     assert "bookmark_doc_unreadable" in rules
 

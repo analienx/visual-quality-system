@@ -32,7 +32,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from vqs.repair.decisions import public_view
+from vqs.repair.decisions import partition_decisions, public_view, typography_groups
 
 TOOL_ID = "vqs.run"
 
@@ -41,7 +41,7 @@ SCOPES = ("static", "desktop", "release")
 RUNTIME_SCOPES = ("desktop", "release")
 
 STAGE_ORDER = ("inspect", "review", "readiness", "baseline_capture",
-               "answers_baseline", "propose", "repair", "verify",
+               "answers_baseline", "propose", "owner_decisions", "repair", "verify",
                "candidate_reload", "answer_regression", "recapture",
                "handoff", "remeasure", "summary")
 
@@ -124,134 +124,56 @@ def _unsupported_scope_answers(questions: Any) -> tuple[list[dict], list[dict]]:
     return supported, held
 
 
-def _open_run(run_root: str, run_id: str | None,
-              manifest: dict[str, Any]) -> tuple[Any, Any]:
-    """Create the coordinator run dir; (run_dir, rid) or (None, blocked)."""
-    from vqs.pipeline import blocked_envelope
-    from vqs.run_store import create_run
-
-    rid = run_id or f"run-{uuid.uuid4().hex[:12]}"
-    try:
-        run_dir = create_run(Path(run_root), rid, manifest)
-    except FileExistsError:
-        return None, blocked_envelope(
-            TOOL_ID, [f"Run already exists: {rid}"])
-    except ValueError as exc:
-        return None, blocked_envelope(TOOL_ID, [f"Unusable run id: {exc}"])
-    return run_dir, rid
-
-
-def _provenance(report_dir: str | None, model_dir: str | None,
-                facts: dict | None, config: dict) -> tuple[dict, dict | None]:
-    """Source/model/config digests for resume comparison."""
-    from vqs.pipeline import _canonical_sha256, _source_provenance
-
-    provenance, _issues = _source_provenance(report_dir, model_dir)
-    digest = {"source_sha256": provenance.get("source_sha256"),
-              "model_sha256": provenance.get("model_sha256"),
-              "facts_sha256": (_canonical_sha256(facts)
-                               if isinstance(facts, dict) else None),
-              "config_sha256": _canonical_sha256(config)}
-    return provenance, digest
-
-
 def _optional_file_sha(path: str | None) -> str | None:
     """SHA-256 of an optional file; None when absent or unreadable."""
+    from vqs.result_store import _bytes
+
     if not isinstance(path, str) or not path:
         return None
     try:
-        return hashlib.sha256(Path(path).read_bytes()).hexdigest()
-    except OSError:
+        return hashlib.sha256(_bytes(Path(path))).hexdigest()
+    except (OSError, ValueError):
         return None
 
 
 def _load_resume(run_root: str, resume_from: str) -> tuple[dict | None, str | None]:
     """Load a prior coordinator manifest; (manifest, None) or (None, error)."""
-    from vqs.pipeline import _read_manifest
-    from vqs.run_store import verify_seal
+    from vqs.result_store import MANIFEST, _name, read_open_manifest, read_result
+    from vqs.run_store import _manifest, verify_seal
 
-    manifest, error = _read_manifest(run_root, resume_from)
-    if error is not None:
-        return None, error
-    assert manifest is not None
-    if manifest.get("pipeline") != "vqs.run/1":
-        return None, (f"run {resume_from!r} is not a coordinator run "
-                      f"(pipeline {manifest.get('pipeline')!r})")
-    if verify_seal(Path(run_root) / resume_from):
-        return None, f"prior run {resume_from!r} seal invalid"
     try:
-        stages = json.loads((Path(run_root) / resume_from / "stages.json"
-                             ).read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        return None, f"prior run {resume_from!r} stages unreadable: {exc}"
-    if not isinstance(stages, list):
-        return None, f"prior run {resume_from!r} stages are not a list"
-    manifest = dict(manifest)
-    manifest["_stages"] = stages
-    return manifest, None
+        run_dir = Path(run_root) / _name(resume_from)
+        manifest = _manifest(run_dir)
+        if not isinstance(manifest, dict) or manifest.get("pipeline") != "vqs.run/1":
+            return None, f"run {resume_from!r} is not a coordinator run"
+        stages = []
+        if manifest.get("schema") == MANIFEST:
+            if manifest.get("status") == "active":
+                manifest = read_open_manifest(run_dir)
+            else:
+                receipt = read_result(run_dir)
+                stages = [entry for entry in receipt["envelope"]["stages"]
+                          if entry["stage"] in ("review", "repair")]
+        elif "schema" in manifest or verify_seal(run_dir):
+            return None, f"prior run {resume_from!r} seal invalid"
+        return {**manifest, "_stages": stages}, None
+    except (OSError, ValueError, RecursionError) as exc:
+        return None, f"prior run {resume_from!r} could not be verified: {exc}"
 
 
 def _adoptable(stage: str, record: dict, ctx: dict) -> bool:
-    """Resume may reuse a passed stage only after revalidation."""
-    from vqs.pipeline import _read_manifest
-    from vqs.run_store import verify_seal
+    """Check sealed review input after measuring facts for this attempt."""
+    from vqs.run_store import _manifest, verify_seal
 
-    if not isinstance(record, dict) or record.get("status") != "pass":
+    if record.get("status") != "pass" or stage not in ("review", "repair"):
         return False
-    run_root = ctx["run_root"]
-    if stage == "inspect":
-        return True
-    if stage in ("review", "remeasure"):
-        if not isinstance(record.get("run_id"), str):
-            return False
-        run_dir = record.get("run_dir")
-        if not isinstance(run_dir, str):
-            return False
-        if verify_seal(Path(run_dir)):
-            return False
-        manifest, error = _read_manifest(run_root,
-                                         Path(run_dir).name)
-        if error is not None:
-            return False
-        assert manifest is not None
-        bindings = manifest.get("bindings")
-        bindings = bindings if isinstance(bindings, dict) else {}
-        if stage == "review":
-            return bindings.get("input_sha256") == ctx["merged_sha256"]
-        return True
+    path = Path(ctx["run_root"]) / record["run_id"]
+    if verify_seal(path):
+        return False
     if stage == "repair":
-        if not isinstance(record.get("run_id"), str):
-            return False
-        run_dir = record.get("run_dir")
-        if not isinstance(run_dir, str):
-            return False
-        if verify_seal(Path(run_dir)):
-            return False
-        evidence = record.get("evidence")
-        candidate = (evidence.get("candidate")
-                     if isinstance(evidence, dict) else None)
-        return isinstance(candidate, str) and Path(candidate).exists()
-    if stage in ("baseline_capture", "recapture"):
-        evidence = record.get("evidence")
-        renders = (evidence.get("renders")
-                   if isinstance(evidence, dict) else None)
-        if not isinstance(renders, str):
-            return False
-        try:
-            manifest_doc = json.loads(
-                (Path(renders) / "capture-manifest.json").read_text(
-                    encoding="utf-8-sig"))
-        except (OSError, ValueError):
-            return False
-        return (isinstance(manifest_doc, dict)
-                and manifest_doc.get("source_sha256")
-                == ctx["digest"]["source_sha256"])
-    if stage == "answers_baseline":
-        evidence = record.get("evidence")
-        path = evidence.get("answers_path") if isinstance(
-            evidence, dict) else None
-        return isinstance(path, str) and Path(path).is_file()
-    return False
+        return record["run_id"] == ctx.get("verified_repair_id")
+    manifest = _manifest(path)
+    return manifest["bindings"]["input_sha256"] == ctx["merged_sha256"]
 
 
 def run_workflow(*, report_dir: str | None = None,
@@ -278,9 +200,10 @@ def run_workflow(*, report_dir: str | None = None,
     Returns a ``vqs.run`` envelope whose ``stages`` ledger records every
     step with its evidence. See the module docstring for the sequence.
     """
-    from vqs.config import default_config
-    from vqs.pipeline import blocked_envelope, inspect_report, merge_review_facts, review_report
-    from vqs.run_store import append_event
+    from vqs.config import default_config, policy_sha256, style_policy_issues
+    from vqs.pipeline import _canonical_sha256, blocked_envelope
+    from vqs.result_store import MANIFEST, PIPELINE, ReceiptError, _name, measure_subject, read_result
+    from vqs.run_store import claim_artifact, create_run, release_artifact
 
     if mode not in MODES:
         return blocked_envelope(TOOL_ID, [
@@ -310,6 +233,9 @@ def run_workflow(*, report_dir: str | None = None,
                 "pass either an owner plan or decision answers, not both"])
     runtime = scope in RUNTIME_SCOPES
     config = config if isinstance(config, dict) else default_config()
+    config_issues = style_policy_issues(config)
+    if config_issues:
+        return blocked_envelope(TOOL_ID, config_issues)
 
     authoring_attestation_sha: str | None = None
     if mode == "repair":
@@ -329,65 +255,101 @@ def run_workflow(*, report_dir: str | None = None,
             json.dumps(authoring_receipt, sort_keys=True, ensure_ascii=False,
                        allow_nan=False).encode("utf-8")).hexdigest()
 
-    _provenance_map, digest = _provenance(report_dir, model_dir, facts,
-                                         config)
-    prior: dict | None = None
+    for label, value in (("model_dir", model_dir), ("candidate_root", candidate_root),
+                         ("plan_path", plan_path)):
+        if value is not None and (not isinstance(value, str) or not value):
+            return blocked_envelope(TOOL_ID, [f"{label} must be a nonempty path"])
+    try:
+        run_root = os.path.abspath(run_root)
+        report_dir, model_dir, candidate_root, plan_path = (
+            os.path.abspath(path) if path is not None else None
+            for path in (report_dir, model_dir, candidate_root, plan_path))
+        rid = _name(run_id if run_id is not None else f"run-{uuid.uuid4().hex[:12]}")
+    except (OSError, ValueError) as exc:
+        return blocked_envelope(TOOL_ID, [f"invalid run input: {exc}"])
+    if resume_from == rid:
+        return blocked_envelope(TOOL_ID, ["resume requires a fresh run ID"])
+    start = measure_subject(report_dir, model_dir, scope)
+    digest = {"source_sha256": start["source_sha256"],
+              "model_sha256": start["model_sha256"],
+              "facts_sha256": _canonical_sha256(facts) if isinstance(facts, dict) else None,
+              "config_sha256": _canonical_sha256(config),
+              "effective_policy_sha256": policy_sha256(config)}
+    plan_sha = _optional_file_sha(plan_path)
+    if plan_path is not None and plan_sha is None:
+        return blocked_envelope(TOOL_ID, ["could not read the supplied plan"])
+    params = {"mode": mode, "scope": scope, "report_dir": report_dir, "model_dir": model_dir,
+              **digest, "candidate_root": candidate_root, "plan_path": plan_path,
+              "plan_sha256": plan_sha, "decisions_sha256": answers["sha256"] if answers else None,
+              "authoring_backend": authoring_backend, "fixer_id": fixer_id,
+              "authoring_attestation_sha256": authoring_attestation_sha}
+    adopted = {}
     if resume_from is not None:
         prior, error = _load_resume(run_root, resume_from)
         if error is not None:
             return blocked_envelope(TOOL_ID, [error])
         assert prior is not None
-        sealed_params = prior.get("params")
-        sealed_params = (sealed_params if isinstance(sealed_params, dict)
-                         else {})
-        live = {"mode": mode, "scope": scope, "report_dir": report_dir,
-                "model_dir": model_dir,
-                "facts_sha256": digest["facts_sha256"],
-                "source_sha256": digest["source_sha256"],
-                "model_sha256": digest["model_sha256"],
-                "config_sha256": digest["config_sha256"],
-                "candidate_root": candidate_root,
-                "plan_path": plan_path,
-                "plan_sha256": _optional_file_sha(plan_path),
-                "decisions_sha256": answers["sha256"] if answers else None,
-                "authoring_backend": authoring_backend,
-                "authoring_attestation_sha256": authoring_attestation_sha,
-                "fixer_id": fixer_id}
-        changed = sorted(name for name, value in live.items()
-                         if sealed_params.get(name) != value)
+        sealed = prior.get("params")
+        if not isinstance(sealed, dict):
+            return blocked_envelope(TOOL_ID, ["prior run has no parameter binding"])
+        changed = sorted(name for name, value in params.items() if sealed.get(name) != value)
         if changed:
             return blocked_envelope(
                 TOOL_ID, [(f"provenance changed since {resume_from!r}: "
                            f"{', '.join(changed)}; refusing blind resume")])
-    adopted = {record["stage"]: record for record in
-               (prior.get("_stages", []) if prior else [])
-               if isinstance(record, dict) and isinstance(
-                   record.get("stage"), str)}
-    manifest = {"pipeline": "vqs.run/1",
-                "params": {"mode": mode, "scope": scope,
-                           "report_dir": report_dir,
-                           "model_dir": model_dir,
-                           "facts_sha256": digest["facts_sha256"],
-                           "source_sha256": digest["source_sha256"],
-                           "model_sha256": digest["model_sha256"],
-                           "config_sha256": digest["config_sha256"],
-                           "candidate_root": candidate_root,
-                           "plan_path": plan_path,
-                           "plan_sha256": _optional_file_sha(plan_path),
-                           "decisions_sha256": (answers["sha256"]
-                                                if answers else None),
-                           "authoring_backend": authoring_backend,
-                           "authoring_attestation_sha256": authoring_attestation_sha,
-                           "fixer_id": fixer_id},
+        adopted = {entry["stage"]: entry for entry in prior["_stages"]}
+    prior_plan = None
+    verified_repair_id = None
+    if "repair" in adopted:
+        try:
+            receipt = read_result(Path(run_root) / resume_from, current=True)
+        except ReceiptError as exc:
+            return blocked_envelope(TOOL_ID, [f"prior candidate could not be verified: {exc}"])
+        if receipt["changes"]["verification"] == "verified":
+            prior_plan = receipt["envelope"]["plan"]
+            verified_repair_id = adopted["repair"].get("run_id")
+    manifest = {"schema": MANIFEST, "pipeline": PIPELINE, "params": params,
                 "resumed_from": resume_from}
-    run_dir, rid = _open_run(run_root, run_id, manifest)
-    if run_dir is None:
-        return rid
-    ctx: dict[str, Any] = {"run_root": run_root, "digest": digest,
-                           "merged_sha256": None}
+    lease = Path(run_root) / ".coordinator-leases"
+    owner = uuid.uuid4().hex
+    run_dir = None
+    try:
+        if not claim_artifact(lease, rid, owner):
+            return blocked_envelope(TOOL_ID, [f"Run already claimed: {rid}"])
+        try:
+            run_dir = create_run(Path(run_root), rid, manifest)
+            return _execute_run(
+                run_dir, rid, params, digest, start, adopted, answers, facts, config,
+                {"runtime": runtime, "run_root": run_root, "renders_dir": renders_dir, "pid": pid,
+                 "live_answers": live_answers, "dax_questions": dax_questions,
+                 "modeling": modeling, "reviewer": reviewer},
+                verified_repair_id=verified_repair_id, prior_plan=prior_plan)
+        finally:
+            release_artifact(lease, rid, owner)
+    except FileExistsError as exc:
+        if run_dir is None:
+            return blocked_envelope(TOOL_ID, [f"Run already exists: {rid}"])
+        return blocked_envelope(TOOL_ID, [f"run receipt could not be finalized: {exc}"],
+                                run_id=rid, run_dir=str(run_dir), scope=scope)
+    except (OSError, ValueError, TypeError, RecursionError) as exc:
+        return blocked_envelope(TOOL_ID, [f"run receipt could not be finalized: {exc}"],
+                                run_id=rid, run_dir=str(run_dir) if run_dir else None, scope=scope)
+
+
+def _execute_run(run_dir: Path, rid: str, params: dict, digest: dict, start: dict, adopted: dict,
+                 answers: dict | None, facts: dict | None, config: dict, runtime_args: dict, *,
+                 verified_repair_id: str | None, prior_plan: dict | None) -> dict:
+    from vqs.pipeline import inspect_report, merge_review_facts, review_report
+    from vqs.run_store import append_event
+
+    mode, scope = params["mode"], params["scope"]
+    report_dir, model_dir = params["report_dir"], params["model_dir"]
+    run_root, runtime = runtime_args["run_root"], runtime_args["runtime"]
+    ctx: dict[str, Any] = {"run_root": run_root, "digest": digest, "merged_sha256": None,
+                          "verified_repair_id": verified_repair_id}
     stages: list[dict] = []
     state: dict[str, Any] = {"adopted": adopted, "answers": answers,
-                             "config": config,
+                             "config": config, "start": start, "prior_plan": prior_plan,
                              "source_sha256": digest["source_sha256"]}
 
     def record(entry: dict) -> dict:
@@ -402,37 +364,21 @@ def run_workflow(*, report_dir: str | None = None,
         return None
 
     append_event(run_dir, {"kind": "started", "mode": mode, "scope": scope})
-    # -- inspect -------------------------------------------------------
-    # Measuring is pure source reading: always re-run for report runs so
-    # the facts object exists for the merge below; adopt only caller
-    # facts runs (identical digests already prove the inputs).
-    entry = adopted_record("inspect") if report_dir is None else None
-    if entry is None:
-        if report_dir is not None:
-            inspected = inspect_report(report_dir, model_dir, config)
-            if inspected["verdict"] == "blocked":
-                record(_stage("inspect", "blocked",
-                              "; ".join(inspected["blocked_reasons"])
-                              or "inspect blocked",
-                              evidence={"coverage": inspected["coverage"]}))
-                return _finish(run_dir, rid, stages, state, mode, scope,
-                               run_root)
-            state["facts"] = inspected["facts"]
-            state["coverage"] = inspected["coverage"]
-            entry = record(_stage("inspect", "pass", evidence={
-                "coverage": inspected["coverage"]}))
-        else:
-            assert isinstance(facts, dict)
-            state["facts"] = facts
-            state["coverage"] = facts.get("coverage", {})
-            entry = record(_stage("inspect", "pass",
-                                  reason="caller facts",
-                                  evidence={"coverage": state["coverage"]
-                                            if isinstance(
-                                                state["coverage"], dict)
-                                            else {}}))
+    if report_dir is not None:
+        inspected = inspect_report(report_dir, model_dir, config)
+        if inspected["verdict"] == "blocked":
+            record(_stage("inspect", "blocked", "; ".join(inspected["blocked_reasons"]) or "inspect blocked",
+                          evidence={"coverage": inspected["coverage"]}))
+            return _finish(run_dir, rid, stages, state, mode, scope, run_root)
+        state["facts"] = inspected["facts"]
+        state["coverage"] = inspected["coverage"]
+        record(_stage("inspect", "pass", evidence={"coverage": inspected["coverage"]}))
     else:
-        state["facts"] = facts if isinstance(facts, dict) else None
+        assert isinstance(facts, dict)
+        state["facts"] = facts
+        state["coverage"] = facts.get("coverage", {})
+        coverage = state["coverage"] if isinstance(state["coverage"], dict) else {}
+        record(_stage("inspect", "pass", reason="caller facts", evidence={"coverage": coverage}))
     merged = merge_review_facts(state["facts"], config)
     ctx["merged_sha256"] = hashlib.sha256(json.dumps(
         merged, sort_keys=True, ensure_ascii=False, default=str).encode(
@@ -441,9 +387,16 @@ def run_workflow(*, report_dir: str | None = None,
     # -- review (static verdict; runtime legs are separate stages) -----
     entry = adopted_record("review")
     if entry is None:
-        reviewed = review_report(facts=merged, config=config,
-                                 run_root=run_root,
-                                 run_id=_child_id(rid, "review"))
+        reviewed = review_report(report_dir=report_dir, model_dir=model_dir,
+                                 facts=state["facts"] if report_dir is None else None,
+                                 config=config, run_root=run_root,
+                                 run_id=_child_id(rid, "review"),
+                                 _result_bind_subject=True)
+        if reviewed.get("run_id") is not None:
+            provenance = reviewed["provenance"]
+            if (provenance.get("facts_sha256") != ctx["merged_sha256"]
+                    or any(provenance.get(key) != start[key] for key in ("source_sha256", "model_sha256"))):
+                raise ValueError("review child measured different source, model, or facts")
         state["review_id"] = reviewed.get("run_id")
         state["review_dir"] = reviewed.get("run_dir")
         state["review_verdict"] = reviewed["verdict"]
@@ -503,17 +456,8 @@ def run_workflow(*, report_dir: str | None = None,
                 state["ready"] = True
                 record(_stage("readiness", "pass", evidence={
                     "readiness": readiness}))
-    return _runtime_sequence(
-        run_dir, rid, stages, state, ctx, record,
-        {"report_dir": report_dir, "model_dir": model_dir,
-         "mode": mode, "scope": scope, "runtime": runtime,
-         "config": config, "run_root": run_root,
-         "candidate_root": candidate_root, "renders_dir": renders_dir,
-         "plan_path": plan_path,
-         "fixer_id": fixer_id, "pid": pid,
-         "authoring_backend": authoring_backend,
-         "live_answers": live_answers, "dax_questions": dax_questions,
-         "modeling": modeling, "reviewer": reviewer})
+    return _runtime_sequence(run_dir, rid, stages, state, ctx, record,
+                             {**params, **runtime_args, "config": config})
 
 
 def _capture_stage(name: str, report: str, renders: str, pid: int | None,
@@ -643,6 +587,7 @@ def _runtime_sequence(run_dir: Any, rid: str, stages: list,
                       params: dict) -> dict:
     """Capture, propose, repair, verify, reload, recapture, handoff, remeasure."""
     from vqs.pipeline import _repair_candidate, propose_candidates, repair_candidate
+    from vqs.result_store import _bytes, _decode
 
     mode, runtime = params["mode"], params["runtime"]
     run_root = params["run_root"]
@@ -716,6 +661,11 @@ def _runtime_sequence(run_dir: Any, rid: str, stages: list,
                       reason=f"{mode} mode stops before repair"))
     elif (prior_repair is not None
             and _adoptable("repair", prior_repair, ctx)):
+        if params["plan_path"] is None and state["plan"] != state["prior_plan"]:
+            raise ValueError("revalidated repair plan differs from the prior result")
+        if params["plan_path"] is not None:
+            state["owner_plan_supplied"] = True
+        state["plan"] = state["prior_plan"]
         evidence = prior_repair.get("evidence")
         evidence = evidence if isinstance(evidence, dict) else {}
         state["repair_id"] = prior_repair.get("run_id")
@@ -730,8 +680,10 @@ def _runtime_sequence(run_dir: Any, rid: str, stages: list,
         plan_file = run_dir / "plan.json"
         if params["plan_path"] is not None:
             try:
-                plan = json.loads(Path(params["plan_path"]).read_text(
-                    encoding="utf-8-sig"))
+                raw_plan = _bytes(Path(params["plan_path"]))
+                if hashlib.sha256(raw_plan).hexdigest() != params["plan_sha256"]:
+                    raise ValueError("supplied plan changed after opening the run")
+                plan = _decode(raw_plan, pbir=True)
                 state["owner_plan_supplied"] = True
             except (OSError, ValueError) as exc:
                 plan = None
@@ -809,7 +761,7 @@ def _runtime_sequence(run_dir: Any, rid: str, stages: list,
             run_id=_child_id(rid, "repair"),
             authoring_backend=params["authoring_backend"],
             authoring_assurance=("production" if runtime else "portable"),
-            **owner_kwargs)
+            _result_subject=(params["model_dir"], params["scope"]), **owner_kwargs)
         state["repair_id"] = repaired.get("run_id")
         state["repair_dir"] = repaired.get("run_dir")
         if repaired["verdict"] == "blocked":
@@ -901,12 +853,14 @@ def _owner_decisions(state: dict, record: Any, params: dict) -> bool:
         source = (_sealed_review_source(params["run_root"],
                                         state.get("review_id"))
                   or state.get("source_sha256"))
+        from vqs.config import policy_sha256
         from vqs.repair.decisions import normalize_findings
 
         # Envelope findings must yield the same ids the template offered.
         decisions = synthesize_plan(
             normalize_findings(state.get("review_findings")),
-            state.get("merged"), source_sha256=source)["decisions"]
+            state.get("merged"), source_sha256=source,
+            policy_sha256=policy_sha256(state.get("config")))["decisions"]
     state["decision_source_sha256"] = source
     resolved = resolve(answers, decisions, source)
     issues = list(resolved["issues"])
@@ -969,6 +923,8 @@ def _owner_decisions(state: dict, record: Any, params: dict) -> bool:
         return False
     state["waived_subjects"] = resolved["waived"]
     state["answered"] = resolved["answered"]
+    state["deferred_ids"] = [item["decision_id"] for item in resolved["answered"]
+                             if item["effect"] == "defer"]
     note = ("" if params["mode"] != "review" or not operations
             else "; edits apply only in propose/repair mode")
     record(_stage("owner_decisions", "pass",
@@ -1163,7 +1119,8 @@ def _verify_sequence(run_dir: Any, rid: str, stages: list,
         if entry is None:
             again = review_report(
                 report_dir=state["candidate"],
-                run_root=run_root, run_id=_child_id(rid, "remeasure"))
+                config=state.get("config"), run_root=run_root,
+                run_id=_child_id(rid, "remeasure"), _result_bind_subject=True)
             state["quality_after"] = again["verdict"]
             state["remeasure_findings"] = again.get("findings", [])
             if again["verdict"] == "blocked":
@@ -1558,19 +1515,16 @@ def _next_actions(verdict: str, rid: str, scope: str,
             actions.append("hand the sealed bundle to the independent "
                            "reviewer (fixer/reviewer separation holds)")
         return actions
+    triage = summary.get("repair_triage", {})
     if verdict == "blocked":
-        triage = summary.get("repair_triage", {})
         if triage.get("status") == "no_safe_candidate":
-            return [
-                ("no safe automatic edit was source-proven; each entry in "
-                 "summary.repair_triage.decisions is an answerable question "
-                 "with concrete options"),
-                (f"run `vqs decisions template --run-id {rid}` (same "
-                 "--run-root), let the owner pick one option per question, "
-                 "then re-run with --decisions <answers.json>; never retry "
-                 "propose with unchanged facts"),
-                "no original report or model was modified or promoted",
-            ]
+            actions = ["no safe automatic edit was source-proven"]
+            if triage.get("decisions"):
+                actions.append(f"run `vqs decisions template --run-id {rid}` with the same "
+                               "--run-root, collect owner choices and re-run with --decisions")
+            if triage.get("evidence_blockers"):
+                actions.append("collect the measurements listed in repair_triage.evidence_blockers")
+            return actions
         return [(f"resolve blocked stage(s): "
                  f"{', '.join(summary['blocked_stages'])}"),
                 f"resume with vqs run --resume-from {rid}"]
@@ -1595,8 +1549,9 @@ def _next_actions(verdict: str, rid: str, scope: str,
 def _finish(run_dir: Any, rid: str, stages: list, state: dict,
             mode: str, scope: str, run_root: str) -> dict:
     """Seal the ledger and return the vqs.run envelope; never raises."""
-    from vqs.pipeline import _envelope, blocked_envelope
-    from vqs.run_store import append_event, seal_run
+    from vqs.pipeline import _envelope
+    from vqs.result_store import prepare, publish
+    from vqs.run_store import append_event
 
     after_findings = state.get("remeasure_findings")
     if after_findings is None:
@@ -1633,6 +1588,9 @@ def _finish(run_dir: Any, rid: str, stages: list, state: dict,
                           and entry.get("stage") == "propose"), {})
     propose_evidence = (propose_entry.get("evidence")
                         if isinstance(propose_entry, dict) else None)
+    questions, evidence_blockers = partition_decisions(
+        propose_evidence.get("decisions", []) if isinstance(propose_evidence, dict) else [])
+    deferred_ids = state.get("deferred_ids", [])
     proposed = (propose_evidence.get("candidates")
                 if isinstance(propose_evidence, dict) else [])
     candidate_count = len(proposed) if isinstance(proposed, list) else 0
@@ -1691,6 +1649,7 @@ def _finish(run_dir: Any, rid: str, stages: list, state: dict,
         visual=visual_acceptance["status"],
         runtime=scope in RUNTIME_SCOPES, scope=scope,
         authority=str(reviewer_authority.get("status")))
+    acceptance = acceptance and not evidence_blockers and not deferred_ids
     summary = {
         "mode": mode, "scope": scope,
         "review_verdict": state.get("review_verdict"),
@@ -1712,11 +1671,10 @@ def _finish(run_dir: Any, rid: str, stages: list, state: dict,
                        if state.get("owner_decisions_applied")
                        else "candidates_available" if candidate_count
                        else "not_requested"),
-            "decisions": [
-                public_view(item)
-                for item in (propose_evidence.get("decisions", [])
-                             if isinstance(propose_evidence, dict) else [])
-                if isinstance(item, dict)],
+            "decisions": [public_view(item) for item in questions],
+            "decision_groups": typography_groups(questions),
+            "evidence_blockers": evidence_blockers,
+            "deferred_ids": deferred_ids,
             # Ids in "decisions" bind to this reviewed revision. Answer
             # them with `vqs decisions template` + `--decisions FILE`.
             "decision_source_sha256": (
@@ -1787,6 +1745,19 @@ def _finish(run_dir: Any, rid: str, stages: list, state: dict,
                            "evidence is missing and is never waivable: "
                            + ", ".join(sorted(unwaivable)))
         summary["blocked_reason"] = evidence_reason
+    try:
+        parts, receipt_problems = prepare(
+            run_dir, stages, candidate=state.get("candidate"), plan=state.get("plan"),
+            verified=state.get("verified", False), start=state["start"])
+    except (OSError, ValueError) as exc:
+        parts = None
+        receipt_problems = [f"run evidence could not be verified: {exc}"]
+    if receipt_problems:
+        verdict, outcome, acceptance = "blocked", "blocked", False
+        evidence_reason = "; ".join(receipt_problems)
+        summary.update(outcome=outcome, acceptance=False, blocked_reason=evidence_reason)
+        if state.get("candidate"):
+            summary["candidate_status"] = {"status": "blocked", "reason": evidence_reason}
     record = _stage("summary", verdict,
                     reason=(f"outcome={outcome}; "
                             + (evidence_reason
@@ -1796,29 +1767,7 @@ def _finish(run_dir: Any, rid: str, stages: list, state: dict,
                     evidence={"summary": summary["blocked_stages"],
                               "outcome": outcome})
     stages.append(record)
-    try:
-        append_event(run_dir, {"kind": "stage", **record})
-        stages_path = run_dir / "stages.json"
-        stages_bytes = json.dumps(stages, indent=2, ensure_ascii=False,
-                                  default=str).encode("utf-8")
-        stages_path.write_bytes(stages_bytes)
-        stages_sha = hashlib.sha256(stages_bytes).hexdigest()
-    except OSError as exc:
-        return blocked_envelope(
-            TOOL_ID, [f"cannot persist stage ledger: {exc}"],
-            run_id=rid, run_dir=str(run_dir))
-    terminal_event = {"pass": "completed", "fail": "failed",
-                      "blocked": "blocked"}[verdict]
-    try:
-        append_event(run_dir, {"kind": terminal_event, "verdict": verdict})
-        seal_run(
-            run_dir, terminal_event,
-            artifacts={"stages": {"sha256": stages_sha,
-                                  "path": "stages.json"}},
-            bindings={"tool": "vqs.run/1"})
-    except ValueError as exc:
-        return blocked_envelope(TOOL_ID, [f"cannot seal ledger: {exc}"],
-                                run_id=rid, run_dir=str(run_dir))
+    append_event(run_dir, {"kind": "stage", **record})
     findings = [{"check": f"stage:{entry['stage']}",
                  "status": entry["status"],
                  "detail": {key: value for key, value in entry.items()
@@ -1828,7 +1777,7 @@ def _finish(run_dir: Any, rid: str, stages: list, state: dict,
                      "detail": {"outcome": outcome,
                                 "acceptance": acceptance}})
     coverage = state.get("review_coverage", {})
-    return _envelope(
+    envelope = _envelope(
         TOOL_ID, verdict, run_id=rid, run_dir=str(run_dir), scope=scope,
         coverage=coverage if isinstance(coverage, dict) else {},
         findings=findings,
@@ -1844,3 +1793,4 @@ def _finish(run_dir: Any, rid: str, stages: list, state: dict,
                "review_verdict": state.get("review_verdict"),
                "quality_after": state.get("quality_after"),
                "outcome": outcome})
+    return envelope if parts is None else publish(run_dir, envelope, parts)

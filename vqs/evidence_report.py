@@ -8,6 +8,7 @@ from typing import Any
 
 from .pbir import source_inventory
 from .pipeline import _model_digest
+from .result_store import MANIFEST, measure_subject
 from .run_store import _has_link, _resolve_artifact, _validate_name, digest_bytes, read_events, verify_seal
 
 # json.dumps escapes C0 controls but leaves these raw: DEL and C1 controls
@@ -77,7 +78,7 @@ def _decisions(stage: dict[str, Any] | None) -> list[dict[str, Any]]:
     return out
 
 
-def _check_source(params: dict[str, Any]) -> None:
+def _check_source(params: dict[str, Any], *, versioned: bool) -> None:
     report, expected = params.get("report_dir"), params.get("source_sha256")
     if (not isinstance(report, str) or not report or not isinstance(expected, str)
             or not Path(report).is_dir()):
@@ -86,6 +87,12 @@ def _check_source(params: dict[str, Any]) -> None:
     if not inventory["report_files"] or inventory["issues"] or inventory["digest"] != expected:
         raise ValueError("source report is stale or its referenced model is unavailable")
     model = params.get("model_dir")
+    if versioned:
+        observed = measure_subject(report, model, params["scope"])
+        if (observed["status"] != "verified" or observed["source_sha256"] != expected
+                or observed["model_sha256"] != params["model_sha256"]):
+            raise ValueError("source report or model is stale or unavailable")
+        return
     if model is None and params.get("model_sha256") is not None:
         raise ValueError("recorded source model path is unavailable")
     if (model is not None and
@@ -128,7 +135,8 @@ def render(root: Path, run_id: str) -> tuple[str, list[Path]]:
     problems = verify_seal(run)
     if problems:
         raise ValueError("run seal failed: " + ", ".join(str(p.get("rule")) for p in problems))
-    _check_source(params)
+    versioned = manifest.get("schema") == MANIFEST
+    _check_source(params, versioned=versioned)
     try:
         stage_bytes = stage_path.read_bytes()
         if digest_bytes(stage_bytes) != entry["sha256"]:
@@ -141,7 +149,7 @@ def render(root: Path, run_id: str) -> tuple[str, list[Path]]:
             raise ValueError("stage ledger disagrees with the event log")
         if manifest_path.read_bytes() != manifest_bytes or verify_seal(run):
             raise ValueError("run changed during evidence reading")
-        _check_source(params)
+        _check_source(params, versioned=versioned)
     except (OSError, UnicodeError, ValueError) as exc:
         raise ValueError(f"stage ledger unreadable or inconsistent: {exc}") from exc
     if not isinstance(stages, list) or not stages:

@@ -28,6 +28,23 @@ from pathlib import Path
 from typing import Any
 
 TERMINAL_EVENTS = frozenset({"completed", "failed", "blocked"})
+MANIFEST_LIMIT = 32 * 1024 * 1024
+
+
+def _manifest(run_dir: Path) -> Any:
+    with (Path(run_dir) / "manifest.json").open("rb") as stream:
+        raw = stream.read(MANIFEST_LIMIT + 1)
+    if len(raw) > MANIFEST_LIMIT:
+        raise ValueError("manifest size limit exceeded")
+    return json.loads(raw.decode("utf-8"))
+
+
+def _uses_result(run_dir: Path, manifest: Any) -> bool:
+    return isinstance(manifest, dict) and (
+        "schema" in manifest and manifest.get("pipeline") == "vqs.run/1"
+        or "schema" in manifest and str(manifest["schema"]).startswith("vqs.run-manifest/")
+        or os.path.lexists(Path(run_dir) / "result.json")
+    )
 
 
 def _atomic_write(path: Path, text: str) -> None:
@@ -118,12 +135,25 @@ def append_event(run_dir: Path, event: dict) -> None:
     if not isinstance(event, dict):
         raise TypeError(f"Event must be an object: {type(event).__name__}")
     try:
-        manifest = json.loads((Path(run_dir) / "manifest.json").read_text(
-            encoding="utf-8"))
-    except (OSError, ValueError) as exc:
+        manifest = _manifest(run_dir)
+    except (OSError, ValueError, RecursionError) as exc:
         raise ValueError(f"Run manifest unreadable: {run_dir}") from exc
     if isinstance(manifest, dict) and manifest.get("sealed") is True:
         raise ValueError(f"Run is sealed; start a new attempt: {run_dir}")
+    if _uses_result(run_dir, manifest):
+        from .result_store import _bytes, _log, canonical, read_open_manifest
+
+        read_open_manifest(Path(run_dir))
+        events = _log(Path(run_dir))[1] if log.stat().st_size else []
+        if not events:
+            _bytes(log)
+        if events and events[-1].get("kind") in tuple(TERMINAL_EVENTS):
+            raise ValueError("Run already has a terminal event; start a new attempt")
+        with log.open("ab") as stream:
+            stream.write(canonical(event))
+            stream.flush()
+            os.fsync(stream.fileno())
+        return
     events = read_events(run_dir)
     if events and events[-1].get("kind") in TERMINAL_EVENTS:
         raise ValueError("Run already has a terminal event; "
@@ -179,6 +209,8 @@ def seal_run(run_dir: Path, status: str, artifacts: dict | None = None,
     manifest_ok = isinstance(manifest, dict)
     if not manifest_ok:
         raise ValueError(f"Run manifest is not an object: {run_dir}")
+    if _uses_result(run_dir, manifest):
+        raise ValueError("Coordinator manifests require a verified result receipt")
     if manifest.get("sealed") is True:
         raise ValueError(f"Run is already sealed: {run_dir}")
     events = read_events(run_dir)
@@ -211,10 +243,17 @@ def seal_run(run_dir: Path, status: str, artifacts: dict | None = None,
 def verify_seal(run_dir: Path) -> list[dict[str, Any]]:
     """Recompute seal bindings; an empty list means the seal is valid."""
     try:
-        manifest = json.loads((Path(run_dir) / "manifest.json").read_text(
-            encoding="utf-8"))
-    except (OSError, ValueError):
+        manifest = _manifest(run_dir)
+    except (OSError, ValueError, RecursionError):
         return [{"rule": "seal_manifest_unreadable"}]
+    if _uses_result(run_dir, manifest):
+        from .result_store import ReceiptError, read_result
+
+        try:
+            read_result(run_dir)
+        except ReceiptError as exc:
+            return [{"rule": "seal_result_unverifiable", "detail": str(exc)}]
+        return []
     if not isinstance(manifest, dict) or manifest.get("sealed") is not True:
         return [{"rule": "seal_missing"}]
     issues: list[dict[str, Any]] = []
@@ -226,7 +265,7 @@ def verify_seal(run_dir: Path) -> list[dict[str, Any]]:
         raw = (Path(run_dir) / "events.jsonl").read_bytes()
     except (OSError, ValueError):
         return [{"rule": "seal_log_unreadable"}]
-    if manifest.get("status") not in TERMINAL_EVENTS:
+    if manifest.get("status") not in tuple(TERMINAL_EVENTS):
         issues.append({"rule": "seal_status_invalid"})
     if manifest.get("event_count") != len(events):
         issues.append({"rule": "seal_count_mismatch"})
@@ -263,8 +302,16 @@ def verify_seal(run_dir: Path) -> list[dict[str, Any]]:
 
 def run_status(run_dir: Path) -> str:
     """Final event kind when terminal, else ``blocked`` (never a stale green)."""
+    try:
+        manifest = _manifest(run_dir)
+    except (OSError, ValueError, RecursionError):
+        return "blocked"
+    if _uses_result(run_dir, manifest):
+        if verify_seal(run_dir):
+            return "blocked"
+        return manifest["status"]
     events = read_events(run_dir)
-    if events and events[-1].get("kind") in TERMINAL_EVENTS:
+    if events and events[-1].get("kind") in tuple(TERMINAL_EVENTS):
         return str(events[-1]["kind"])
     return "blocked"
 

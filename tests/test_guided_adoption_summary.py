@@ -88,7 +88,8 @@ def test_posix_adopt_command_round_trips_through_shell(tmp_path):
 
 
 def _questions(count: int) -> list[dict]:
-    return [{"status": "needs_owner_decision", "decision_id": f"q-{i}",
+    return [{"status": "needs_owner_decision", "decision_id": f"dec-{i}",
+             "check": "layout.no_visual_overlap",
              "question": f"Question {i}?", "options": [
                  {"id": "accept", "label": "Keep", "effect": "waive"},
                  {"id": "change", "label": "Change", "effect": "apply"}]}
@@ -108,7 +109,7 @@ def test_owner_questions_are_never_silently_truncated():
     fits = summarize(envelope)
     assert "compact_overflow" not in fits
     assert [item["decision_id"] for item in fits["needs_review"]] == [
-        f"q-{i}" for i in range(6)]
+        f"dec-{i}" for i in range(6)]
     assert all([option["id"] for option in item["options"]] == ["accept", "change"]
                for item in fits["needs_review"])
 
@@ -119,6 +120,25 @@ def test_owner_questions_are_never_silently_truncated():
     assert over["compact_overflow"]["owner_decisions_pending"] == 17
     assert "Do not answer from this output" in (
         over["compact_overflow"]["next_action"])
+
+
+def test_legacy_unanswerable_records_are_visible_under_byte_pressure():
+    envelope = _envelope("/tmp/runs/run-1")
+    envelope["verdict"] = "blocked"
+    blocker = {"status": "unsupported", "check": "insight.no_duplicate_grain",
+               "reason": "Some matrix bindings are unverified"}
+    envelope["summary"]["repair_triage"] = {"decisions": [*_questions(1), blocker, {}]}
+    result = summarize(envelope)
+    assert len(result["needs_review"]) == 1
+    assert len(result["evidence_blockers"]) == 2
+    assert result["adopt"] is None
+    blocker["reason"] = "日" * 6000
+    over = summarize(envelope)
+    assert _printed_bytes(over) <= 6000
+    assert over["compact_overflow"]["evidence_blocker_count"] == 2
+    assert len(over["compact_overflow"]["evidence_blockers_sha256"]) == 64
+    assert over["needs_review"] == []
+    assert over["verdict"] == "blocked" and not over["acceptance"]
 
 
 def test_declared_changes_are_shown_in_order_and_omissions_counted():

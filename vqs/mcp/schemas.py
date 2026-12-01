@@ -3,6 +3,92 @@ from __future__ import annotations
 
 from typing import Any
 
+# Published only for the compact vqs_run tool on modern MCP protocols.
+# Other tools and the legacy full-envelope route keep their own contracts.
+_SHA256 = {"type": ["string", "null"], "pattern": "^[0-9a-f]{64}$"}
+_OPTION = {"type": "object", "additionalProperties": False,
+           "required": ["id", "label", "effect"],
+           "properties": {"id": {"type": "string"}, "label": {"type": "string"},
+                          "effect": {"type": "string", "enum": ["apply", "defer", "waive"]}}}
+_QUESTION = {"type": "object", "additionalProperties": False,
+             "required": ["decision_id", "check", "question", "options"],
+             "properties": {"decision_id": {"type": "string"}, "check": {"type": "string"},
+                            "question": {"type": "string"},
+                            "options": {"type": "array", "items": _OPTION}}}
+_GROUP = {"type": "object", "additionalProperties": False,
+          "required": ["decision_id", "label", "members", "options"],
+          "properties": {"decision_id": {"type": "string"}, "label": {"type": "string"},
+                         "members": {"type": "array", "items": {"type": "string"}},
+                         "options": {"type": "array", "items": _OPTION}}}
+_COLLECTION_NAMES = ("needs_review", "decision_groups", "evidence_blockers", "changes")
+RUN_SUMMARY_OUTPUT_SCHEMA: dict[str, Any] = {
+    "type": "object", "additionalProperties": False,
+    "required": ["schema", "tool", "status", "reason_code", "verdict", "outcome",
+                 "run_id", "result_ref", "source_sha256", "model_sha256",
+                 "decision_source_sha256", "needs_review", "decision_groups",
+                 "evidence_blockers", "changes", "counts", "digests", "adopt"],
+    "properties": {
+        "schema": {"const": "vqs.run-summary/2"},
+        "tool": {"const": "vqs.run"},
+        "status": {"type": "string", "enum": ["verified", "blocked",
+                                              "private_details_required", "compact_overflow"]},
+        "reason_code": {"type": ["string", "null"],
+                        "enum": [None, "preflight_blocked", "receipt_missing",
+                                 "receipt_unverifiable", "unsupported_result_shape",
+                                 "unsafe_display_fields", "response_over_budget"]},
+        "verdict": {"type": "string", "enum": ["pass", "fail", "blocked"]},
+        "outcome": {"type": "string",
+                    "enum": ["accepted", "accepted_with_waivers", "proposal_ready",
+                             "regressed", "improved_not_accepted", "no_safe_fix",
+                             "not_accepted", "failed", "blocked"]},
+        "run_id": {"type": ["string", "null"]},
+        "result_ref": {"type": ["object", "null"], "additionalProperties": False,
+                       "required": ["schema", "run_id", "path", "sha256"],
+                       "properties": {"schema": {"const": "vqs.run-result/1"},
+                                      "run_id": {"type": "string"},
+                                      "path": {"const": "result.json"},
+                                      "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}},
+        "source_sha256": _SHA256,
+        "model_sha256": _SHA256,
+        "decision_source_sha256": _SHA256,
+        "needs_review": {"type": "array", "items": _QUESTION},
+        "decision_groups": {"type": "array", "items": _GROUP},
+        "evidence_blockers": {"type": "array", "items": {
+            "type": "object", "additionalProperties": False,
+            "required": ["check", "blocker_id", "classification"],
+            "properties": {"check": {"type": "string"},
+                           "blocker_id": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+                           "classification": {"const": "unsupported"}}}},
+        "changes": {"type": "object", "additionalProperties": False,
+                    "required": ["verification", "files"],
+                    "properties": {
+                        "verification": {"type": "string",
+                                         "enum": ["verified", "not_run", "blocked", "unavailable"]},
+                        "files": {"type": "array", "items": {
+                            "type": "object", "additionalProperties": False,
+                            "required": ["change_id", "kind", "before_sha256",
+                                         "after_sha256", "json_change_count"],
+                            "properties": {
+                                "change_id": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+                                "kind": {"type": "string", "enum": ["add", "delete", "modify"]},
+                                "before_sha256": _SHA256, "after_sha256": _SHA256,
+                                "json_change_count": {"type": "integer", "minimum": 0}}}}}},
+        "counts": {"type": "object", "additionalProperties": False,
+                   "required": list(_COLLECTION_NAMES),
+                   "properties": {name: {"type": "integer", "minimum": 0}
+                                  for name in _COLLECTION_NAMES}},
+        "digests": {"type": "object", "additionalProperties": False,
+                    "required": list(_COLLECTION_NAMES),
+                    "properties": {name: {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+                                   for name in _COLLECTION_NAMES}},
+        "adopt": {"type": ["object", "null"], "additionalProperties": False,
+                  "required": ["tool", "run_id", "scope", "owner_approval_required"],
+                  "properties": {
+                      "tool": {"const": "vqs_promote"}, "run_id": {"type": "string"},
+                      "scope": {"const": "static"}, "owner_approval_required": {"const": True}}},
+    },
+}
+
 TOOL_SPECS: tuple[dict[str, Any], ...] = (
     {"name": "vqs_inspect", "tool": "vqs.inspect",
      "description": "Measure check-ready facts for a PBIR report.",
@@ -118,11 +204,17 @@ TOOL_SPECS: tuple[dict[str, Any], ...] = (
          "required": ["run_root", "run_id", "owner_approval"],
          "additionalProperties": False}},
     {"name": "vqs_run", "tool": "vqs.run",
+     "outputSchema": RUN_SUMMARY_OUTPUT_SCHEMA,
      "description": (
-         "Agent-led Power BI auto-fix coordinator. Use mode=repair to inspect, "
+         "Agent-led Power BI coordinator. Modern MCP returns the sealed, path-free "
+         "vqs.run-summary/2 contract: schema, status, reason_code, result_ref, "
+         "needs_review, decision_groups, evidence_blockers, counts, digests and "
+         "conditional adopt. A verified receipt is not report-level acceptance. "
+         "Use mode=repair to inspect, "
          "synthesize supported edits, apply only to a disposable candidate, "
-         "verify the diff, and remeasure quality. Blocked findings come back "
-         "as answerable questions (needs_review: decision_id + options); show "
+         "verify the diff, and remeasure quality. Owner choices appear in "
+         "needs_review (decision_id + options), with common typography choices "
+         "in decision_groups. Missing evidence appears in evidence_blockers. Show "
          "them to the owner and re-run with decisions={schema: "
          "'vqs.decision-answers/1', owner, source_sha256, answers: "
          "[{decision_id, option}]}. Never choose options on the owner's behalf. "
@@ -172,8 +264,9 @@ TOOL_SPECS: tuple[dict[str, Any], ...] = (
          "additionalProperties": False}},
 )
 
-# Stable JSON object outputs. Tool-specific fields remain optional because
-# blocked preflight envelopes precede normal execution.
+# Legacy and non-coordinator JSON object outputs. The modern vqs_run tool
+# advertises RUN_SUMMARY_OUTPUT_SCHEMA above (including preflight refusals).
+# Other tool response shapes remain unchanged.
 OUTPUT_SCHEMA = {"type": "object", "additionalProperties": True,
                  "properties": {
                      "verdict": {"type": "string"},

@@ -1,10 +1,8 @@
 """Answerable owner decisions: questions -> owner answers -> verified candidate.
 
-Uses the committed fictional Contoso Retail PBIR, whose real static repair
-run is blocked by two owner-dependent checks (typography cohorts and a
-cross-page duplicate grain). Answers must turn that dead end into a
-verified candidate or recorded waivers without guessing, without touching
-the original, and fail closed on stale, unknown or conflicting answers.
+Uses a disposable fictional PBIP with fully measured duplicate evidence for
+positive owner-decision controls. Unmodified Contoso provides a separate
+negative control for unsupported comparisons.
 """
 from __future__ import annotations
 
@@ -14,17 +12,79 @@ from pathlib import Path
 
 import pytest
 
-from vqs.coordinator import run_workflow
+from vqs.coordinator import run_workflow as _run_workflow
 from vqs.pbir import source_digest
-from vqs.repair.decisions import ANSWERS_SCHEMA, load, resolve, subject_of, waived_checks
+from vqs.repair.decisions import (
+    ANSWERS_SCHEMA,
+    load,
+    resolve,
+    subject_of,
+    typography_groups,
+    waived_checks,
+)
 from vqs.repair.recipes import RecipeError, bind_operation
 from vqs.repair.regress import _diff_paths
 from vqs.repair.synthesize import synthesize_plan
 
-REPORT = (Path(__file__).resolve().parents[1] / "examples" /
-          "contoso-retail" / "Contoso Retail.Report")
+CONTOSO = (Path(__file__).resolve().parents[1] / "examples" /
+           "contoso-retail" / "Contoso Retail.Report")
+REPORT = CONTOSO
 TYPO = "typography.format_declaration_consistency"
 GRAIN = "insight.no_cross_page_duplicate_grain"
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _fully_measured_owner_fixture(tmp_path_factory):
+    project = tmp_path_factory.mktemp("fully-measured-owner") / "project"
+    shutil.copytree(CONTOSO.parent, project)
+    report = project / CONTOSO.name
+    for path in report.rglob("visual.json"):
+        document = json.loads(path.read_text(encoding="utf-8-sig"))
+        visual = document.get("visual")
+        if not isinstance(visual, dict):
+            continue
+        if visual.get("visualType") == "donutChart":
+            visual["visualType"] = "clusteredColumnChart"
+        elif visual.get("visualType") == "pivotTable":
+            # Use a single displayed level in this synthetic source. Preserve
+            # value bindings and typography declarations used by the tests.
+            state = visual["query"]["queryState"]
+            for role in state.values():
+                role["projections"] = [p for p in role["projections"]
+                                       if p.get("active", True)]
+        else:
+            continue
+        path.write_text(json.dumps(document), encoding="utf-8")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setitem(globals(), "REPORT", report)
+        yield
+
+
+def test_contoso_comparison_gaps_are_visible_and_unwaivable(tmp_path):
+    common = {"report_dir": str(CONTOSO), "mode": "repair", "scope": "static",
+              "run_root": str(tmp_path / "runs"), "authoring_backend": "direct"}
+    first = run_workflow(**common, run_id="blocked-evidence")
+    triage = first["summary"]["repair_triage"]
+    checks = {item["check"] for item in triage["evidence_blockers"]}
+    assert {"insight.no_duplicate_grain", GRAIN} <= checks
+    assert all("decision_id" not in item and "options" not in item
+               for item in triage["evidence_blockers"])
+    answered = run_workflow(**common, run_id="answered-evidence",
+                            decisions=_answers(first, lambda _: "accept"))
+    assert answered["verdict"] == "blocked"
+    assert not answered["summary"]["acceptance"]
+    assert GRAIN not in answered["summary"]["waived_findings"]
+
+
+def run_workflow(**kwargs):
+    """These legacy owner-decision scenarios explicitly opt into typography."""
+    config = dict(kwargs.pop("config", {}) or {})
+    profile = dict(config.get("design_profile", {}) or {})
+    policies = dict(profile.get("policies", {}) or {})
+    policies["peer_typography_consistency"] = True
+    profile["policies"] = policies
+    config["design_profile"] = profile
+    return _run_workflow(config=config, **kwargs)
 
 
 def _blocked(tmp_path: Path, run_id: str = "first") -> dict:
@@ -64,9 +124,9 @@ def test_blocked_run_exposes_answerable_questions(tmp_path: Path) -> None:
             "label": item["options"][-1]["label"]}
     by_cohort = {item.get("cohort"): item for item in decisions}
     grid = by_cohort["pivotTable/grid.textSize"]
-    assert [o["id"] for o in grid["options"]] == ["size:10D", "size:11D", "accept"]
+    assert [o["id"] for o in grid["options"]] == ["size:10D", "size:11D", "defer", "accept"]
     grain = next(item for item in decisions if item["check"] == GRAIN)
-    assert [o["id"] for o in grain["options"]] == ["accept"]
+    assert [o["id"] for o in grain["options"]] == ["defer", "accept"]
     assert len(grain["pair"]) == 2
     # Same revision -> identical ids (answers survive a re-run).
     again = _blocked(tmp_path, "second")["summary"]["repair_triage"]
@@ -78,7 +138,13 @@ def test_blocked_run_exposes_answerable_questions(tmp_path: Path) -> None:
 def test_answers_fix_typography_and_waive_grain(tmp_path: Path) -> None:
     before = source_digest(REPORT)
     blocked = _blocked(tmp_path)
+    triage = blocked["summary"]["repair_triage"]
+    (group,) = triage["decision_groups"]
+    assert "size:10D" in {option["id"] for option in group["options"]}
     answers = _answers(blocked, _ten_or_accept)
+    answers["answers"] = [entry for entry in answers["answers"]
+                          if entry["decision_id"] not in group["members"]]
+    answers["answers"].append({"decision_id": group["decision_id"], "option": "size:10D"})
     result = run_workflow(report_dir=str(REPORT), mode="repair",
                           scope="static", run_root=str(tmp_path / "runs"),
                           run_id="answered", authoring_backend="direct",
@@ -112,6 +178,117 @@ def test_answers_fix_typography_and_waive_grain(tmp_path: Path) -> None:
         changed += [(rel.parts[-2], diff) for diff in _diff_paths(old, new)]
     assert len(changed) == 7
     assert all(diff[-1] in ("fontSize", "Value") for _visual, diff in changed)
+
+
+def test_deferring_typography_group_keeps_questions_open(tmp_path):
+    original = source_digest(REPORT)
+    first = _blocked(tmp_path)
+    triage = first["summary"]["repair_triage"]
+    (group,) = triage["decision_groups"]
+    assert len(group["members"]) == 4
+    assert "accept" not in {option["id"] for option in group["options"]}
+    answers = _answers(first, lambda _: "")
+    answers["answers"] = [{"decision_id": group["decision_id"], "option": "defer"}]
+    result = run_workflow(report_dir=str(REPORT), mode="repair", scope="static",
+                          run_root=str(tmp_path / "runs"), run_id="deferred",
+                          authoring_backend="direct", decisions=answers)
+    assert result["verdict"] == "blocked"
+    assert result["summary"]["candidate"] is None
+    assert result["summary"]["waived_findings"] == []
+    assert set(result["summary"]["repair_triage"]["deferred_ids"]) == set(group["members"])
+    from vqs.agent_summary import summarize
+
+    concise = summarize(result)
+    assert set(group["members"]) <= {item["decision_id"] for item in concise["needs_review"]}
+    assert concise["adopt"] is None
+    assert source_digest(REPORT) == original
+
+
+def test_group_and_member_answer_conflict_is_atomic(tmp_path):
+    first = _blocked(tmp_path)
+    (group,) = first["summary"]["repair_triage"]["decision_groups"]
+    answers = _answers(first, lambda _: "")
+    answers["answers"] = [{"decision_id": group["decision_id"], "option": "defer"},
+                          {"decision_id": group["members"][0], "option": "accept"}]
+    result = run_workflow(report_dir=str(REPORT), mode="repair", scope="static",
+                          run_root=str(tmp_path / "runs"), run_id="double",
+                          authoring_backend="direct", decisions=answers)
+    assert result["verdict"] == "blocked"
+    step = next(stage for stage in result["stages"] if stage["stage"] == "owner_decisions")
+    assert "answered twice" in step["reason"]
+    assert step["evidence"]["answered"] == []
+    assert result["summary"]["candidate"] is None
+
+
+def test_group_requires_the_same_verified_font_value_for_every_member():
+    source = "a" * 64
+    decisions = []
+    for index in (1, 2):
+        decisions.append({"status": "needs_owner_decision", "check": TYPO,
+                          "decision_id": f"dec-typography-{index}",
+                          "subject": f"{TYPO}|cohort={index}", "question": "Which size?",
+                          "cohort": str(index), "options": [
+                              {"id": "size:10D", "effect": "apply", "label": "Use 10",
+                               "operations": [{"type": "format.set_explicit",
+                                               "value": "10D", "writes": [f"{index}/visual.json"],
+                                               "path": ["fontSize"]}]}]})
+    (group,) = typography_groups(decisions)
+    answers = {"source_sha256": source, "answers": [
+        {"decision_id": group["decision_id"], "option": "size:10D"}]}
+    assert len(resolve(answers, decisions, source)["operations"]) == 2
+    decisions[1]["options"][0]["operations"][0]["value"] = "11D"
+    assert typography_groups(decisions) == []
+    rejected = resolve(answers, decisions, source)
+    assert rejected["issues"]
+    assert rejected["operations"] == rejected["waived"] == rejected["answered"] == []
+
+
+def test_owner_answer_is_stale_after_policy_change_on_same_source(tmp_path):
+    first = _blocked(tmp_path)
+    answers = _answers(first, lambda _: "accept")
+    result = run_workflow(report_dir=str(REPORT), mode="repair", scope="static",
+                          run_root=str(tmp_path / "runs"), run_id="changed-policy",
+                          authoring_backend="direct", decisions=answers,
+                          config={"design_profile": {"policies": {
+                              "kpi_row_height_15_percent": True}}})
+    assert result["verdict"] == "blocked"
+    step = next(stage for stage in result["stages"] if stage["stage"] == "owner_decisions")
+    assert "stale" in step["reason"]
+    assert step["evidence"]["source_sha256"] == answers["source_sha256"]
+    assert step["evidence"]["answered"] == []
+    assert result["summary"]["candidate"] is None
+
+
+def test_deferred_typography_allows_independent_geometry_repair(tmp_path):
+    from vqs.agent_summary import summarize
+
+    project = tmp_path / "copy"
+    shutil.copytree(REPORT.parent, project)
+    report = project / REPORT.name
+    title = next(report.rglob("e7ef03f1bb28be594591/visual.json"))
+    visual = json.loads(title.read_text(encoding="utf-8-sig"))
+    visual["position"]["x"] = -1
+    title.write_text(json.dumps(visual), encoding="utf-8")
+    original = source_digest(report)
+    common = {"report_dir": str(report), "mode": "repair", "scope": "static",
+              "run_root": str(tmp_path / "runs"), "authoring_backend": "direct"}
+    first = run_workflow(**common, run_id="seeded")
+    (group,) = first["summary"]["repair_triage"]["decision_groups"]
+    answers = _answers(first, lambda _: "")
+    answers["answers"] = [{"decision_id": group["decision_id"], "option": "defer"}]
+    result = run_workflow(**common, run_id="seeded-deferred", decisions=answers)
+    summary = result["summary"]
+    assert "layout.visuals_within_page" in summary["resolved_findings"]
+    assert TYPO in summary["remaining_findings"]
+    assert summary["candidate_status"]["status"] == "verified"
+    assert not summary["acceptance"] and not summary["waived_findings"]
+    concise = summarize(result)
+    assert concise.get("adopt") is None
+    if overflow := concise.get("compact_overflow"):
+        assert overflow["owner_decisions_pending"] >= len(group["members"])
+    else:
+        assert set(group["members"]) <= {item["decision_id"] for item in concise["needs_review"]}
+    assert source_digest(report) == original
 
 
 def test_waivers_only_accept_original_without_candidate(tmp_path: Path) -> None:
@@ -362,10 +539,14 @@ def test_cli_template_and_answer_round_trip(tmp_path: Path, capsys) -> None:
     shutil.copytree(REPORT.parent, project)
     pbip = str(project / "Contoso Retail.pbip")
     runs = str(tmp_path / "runs")
+    config = tmp_path / "vqs.json"
+    config.write_text(json.dumps({"design_profile": {"policies": {
+        "peer_typography_consistency": True}}}), encoding="utf-8")
     assert main(["fix", pbip, "--run-root", runs, "--run-id", "f1",
-                 "--authoring-backend", "direct"]) == 2
+                 "--authoring-backend", "direct", "--config", str(config)]) == 2
     first = json.loads(capsys.readouterr().out)
-    assert first["needs_review"][0]["options"]
+    assert first["counts"]["needs_review"] > 0
+    assert first["result_ref"]["run_id"] == "f1"
     out = tmp_path / "answers.json"
     assert main(["decisions", "template", "--run-root", runs, "--run-id", "f1",
                  "--out", str(out)]) == 0
@@ -379,11 +560,15 @@ def test_cli_template_and_answer_round_trip(tmp_path: Path, capsys) -> None:
         row["option"] = "size:10D" if "size:10D" in row["choices"] else "accept"
     out.write_text(json.dumps(skeleton), encoding="utf-8")
     assert main(["fix", pbip, "--run-root", runs, "--run-id", "f2",
-                 "--authoring-backend", "direct", "--decisions", str(out)]) == 0
+                 "--authoring-backend", "direct", "--decisions", str(out),
+                 "--config", str(config)]) == 0
     done = json.loads(capsys.readouterr().out)
     assert done["outcome"] == "accepted_with_waivers"
-    assert done["waived"] == [GRAIN]
-    assert done["candidate_status"] == "verified"
+    from vqs.result_store import read_result
+
+    summary = read_result(Path(runs) / "f2", current=True)["envelope"]["summary"]
+    assert summary["waived_findings"] == [GRAIN]
+    assert summary["candidate_status"]["status"] == "verified"
 
 
 def test_mcp_run_accepts_inline_decisions(monkeypatch) -> None:
@@ -423,20 +608,21 @@ def test_check_is_waived_only_when_every_subject_is_waived() -> None:
 
 def test_fix_result_lists_changes_and_a_working_adopt_step(tmp_path: Path,
                                                            capsys) -> None:
-    """A verified candidate must be legible (what changed) and adoptable
-    (one owner command), without the caller guessing internal run ids."""
-    import shlex
-
+    """The compact result supplies observed changes and the repair run ID."""
     from vqs.cli import main
+    from vqs.result_store import read_result
 
     project = tmp_path / "proj"
     shutil.copytree(REPORT.parent, project)
     pbip = str(project / "Contoso Retail.pbip")
     runs = str(tmp_path / "runs")
+    config = tmp_path / "vqs.json"
+    config.write_text(json.dumps({"design_profile": {"policies": {
+        "peer_typography_consistency": True}}}), encoding="utf-8")
     assert main(["fix", pbip, "--run-root", runs, "--run-id", "a1",
-                 "--authoring-backend", "direct"]) == 2
+                 "--authoring-backend", "direct", "--config", str(config)]) == 2
     first = json.loads(capsys.readouterr().out)
-    assert first["changes"] == [] and first["adopt"] is None
+    assert first["changes"]["files"] == [] and first["adopt"] is None
     out = tmp_path / "answers.json"
     main(["decisions", "template", "--run-root", runs, "--run-id", "a1",
           "--out", str(out)])
@@ -447,15 +633,19 @@ def test_fix_result_lists_changes_and_a_working_adopt_step(tmp_path: Path,
         row["option"] = "size:10D" if "size:10D" in row["choices"] else "accept"
     out.write_text(json.dumps(skeleton), encoding="utf-8")
     assert main(["fix", pbip, "--run-root", runs, "--run-id", "a2",
-                 "--authoring-backend", "direct", "--decisions", str(out)]) == 0
+                 "--authoring-backend", "direct", "--decisions", str(out),
+                 "--config", str(config)]) == 0
     done = json.loads(capsys.readouterr().out)
-    assert len(done["changes"]) == 7
-    assert {"page", "visual", "property", "from", "to"} <= set(done["changes"][0])
-    assert {c["to"] for c in done["changes"]} == {"10D"}
-    argv = shlex.split(done["adopt"]["command"].replace("<who: why>", "owner: ok"))
-    assert argv[:2] == ["vqs", "promote"]
+    receipt = read_result(Path(runs) / "a2", current=True)
+    assert done["changes"]["verification"] == "verified"
+    assert len(done["changes"]["files"]) == len(receipt["changes"]["files"]) > 0
+    assert {c["value"] for c in receipt["envelope"]["plan"]["operations"]} == {"10D"}
+    adopt = done["adopt"]
+    assert set(adopt) == {"tool", "run_id", "scope", "owner_approval_required"}
+    argv = ["promote", "--run-root", runs, "--run-id", adopt["run_id"],
+            "--owner-approval", "owner: ok", "--scope", adopt["scope"]]
     before = (project / "Contoso Retail.Report").stat().st_mtime_ns
-    assert main(argv[1:]) == 0
+    assert main(argv) == 0
     capsys.readouterr()
     assert (project / "Contoso Retail.Report.vqs-backup").is_dir()
     assert (project / "Contoso Retail.Report").stat().st_mtime_ns != before

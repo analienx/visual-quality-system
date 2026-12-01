@@ -35,7 +35,9 @@ def p10(tmp_path: Path) -> Path:
 
 def _measured(project: Path) -> tuple[dict, dict]:
     facts = measure_report(str(project / "Contoso Retail.Report"))
-    rule = layout_composition(facts["rules"]["layout.composition"]["pages"])
+    rule = layout_composition(
+        facts["rules"]["layout.composition"]["pages"],
+        kpi_row_height_15_percent=True)
     return facts, rule
 
 

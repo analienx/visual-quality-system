@@ -50,13 +50,20 @@ flags. `vqs run` without `--summary` preserves the expert JSON contract.
 Exit codes remain `0` pass, `1` fail and `2` blocked. A no-safe-candidate
 decision is correctly blocked, **not** proof of automatic repair success.
 
-The compact view has a 6,000-byte UTF-8 budget. An `omitted` map counts
-trimmed optional entries; unanswered owner questions are preserved, or the
-result explicitly reports `compact_overflow` instead of partial questions.
-Use `--report-out <file>` on the invocation to save the complete returned
-JSON before answering or auditing. The files in `run_dir` seal the stage
-ledger, not that full envelope; complete-envelope binding remains
-[#149](https://github.com/analienx/visual-quality-system/issues/149).
+The path-free `vqs.run-summary/2` view verifies the private run receipt before
+showing observed changes or owner questions. Its 6,000-byte UTF-8 budget
+preserves complete questions. Genuine VQS typography cohorts, cross-page
+visual identifiers and move option IDs remain readable; path-like private
+values and Unicode controls still fail closed. `compact_overflow` and
+`private_details_required` return the verified `result_ref` plus exact counts
+and digests, with exit `2`. A `preflight_blocked` reason means the supplied
+config/source was refused before creating a run; `receipt_missing` means an
+expected stored result reference is absent. Neither invents a `result_ref`.
+`status: verified` means the **receipt** was verified, not that the report
+passed quality or was approved. Use `vqs decisions template` with the original
+run root and `run_id` to retrieve choices privately. Use
+`--report-out <file>` to save the complete private envelope for local auditing.
+[Receipt contract](RFC_149_RUN_RESULTS.md)
 
 The clean wheel embeds the previously approved, SHA-attested Microsoft authoring
 skill. `vqs doctor` checks that skill and the pinned CLI together before an
@@ -535,3 +542,24 @@ carries a top-level `authoring` block.
 vqs repair plan.json --original path/to/Example.Report --candidate-root path/to/candidate.Report --run-root runs --run-id repair-1
 vqs repair plan.json --original path/to/Example.Report --candidate-root path/to/candidate.Report --run-root runs --run-id repair-2 --authoring-backend direct
 ```
+# Style policy opt-ins
+
+`vqs.json` keeps existing `design_profile` keys opaque, but validates the
+optional `design_profile.policies` namespace. Both current preferences are
+disabled by default and must be enabled independently:
+
+```json
+{
+  "schema_version": "vqs.config/1",
+  "design_profile": {
+    "policies": {
+      "peer_typography_consistency": true,
+      "kpi_row_height_15_percent": true
+    }
+  }
+}
+```
+
+Unknown policy names, non-object `policies`, and non-boolean values block the
+run. The effective policy and its digest are sealed with review evidence; a
+legacy review without that identity must be re-run before proposal generation.

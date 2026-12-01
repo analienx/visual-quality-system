@@ -5,6 +5,27 @@
 **Machine source:** [work_packages.json](work_packages.json).
 **Baseline:** [BASELINE.md](../docs/BASELINE.md) at `5fda4e5`.
 **State meaning:** [protocol](../docs/LEDGER_AND_AGENT_PROTOCOL.md).
+
+## Usability work packages — 27 November 2026
+
+| Package | Issue | Dependencies | Snapshot |
+| --- | --- | --- | --- |
+| WP-40 | [#170](https://github.com/analienx/visual-quality-system/issues/170) | — | Static review requested fixes for saved slicer filters, interactions and axis scale |
+| WP-41 | [#176](https://github.com/analienx/visual-quality-system/issues/176) | WP-42 | Core comparison passed static review. Minor follow-up and WP-42 merge pending |
+| WP-42 | [#172](https://github.com/analienx/visual-quality-system/issues/172) | — | Passed static review. Owner authorization to publish and merge pending |
+| WP-43 | [#171](https://github.com/analienx/visual-quality-system/issues/171) | WP-40, WP-42 | Static review requested two CLI presentation fixes |
+| WP-44 | [#173](https://github.com/analienx/visual-quality-system/issues/173) | WP-43 | Source simulation complete. Desktop authorization and native evidence pending |
+| WP-45 | [#175](https://github.com/analienx/visual-quality-system/issues/175) | WP-42 | Static logic passed review. Walkthrough correction and WP-42 merge pending |
+| WP-46 | [#177](https://github.com/analienx/visual-quality-system/issues/177) | — | Private receipts passed independent review. Compact interface review pending in [#149](https://github.com/analienx/visual-quality-system/issues/149) |
+| WP-47 | [#174](https://github.com/analienx/visual-quality-system/issues/174) | WP-41, WP-42 | Local implementation passed static review. Reviewed release pin and hosted PR evidence pending |
+| WP-48 | [#179](https://github.com/analienx/visual-quality-system/issues/179) | — | Static inputs verified. Desktop authorization and independent render review pending |
+| WP-49 | [#178](https://github.com/analienx/visual-quality-system/issues/178) | WP-40, WP-42, WP-43, WP-45, WP-46 | Protocol passed review. Candidate verification, human sessions and seven-day follow-up pending |
+| WP-50 | [#180](https://github.com/analienx/visual-quality-system/issues/180) | — | Dependency corrected. Final reconciliation requires reviewed merged revisions and evidence |
+
+The committed Contoso example is fictional. The unrelated banking source is pinned and attributed in [#152](https://github.com/analienx/visual-quality-system/issues/152), and its source and data remain outside public VQS commits. Native evidence and author follow-up remain separate milestones.
+
+## Archived initial program
+
 **2026-10-20 architecture correction:** Power BI is now the primary
 independently gated component; Word/DOCX is optional. The historical
 WP-08/Word dependency on the combined-release graph **does not block

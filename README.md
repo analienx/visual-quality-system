@@ -35,6 +35,14 @@ Download the wheel from the release above, verify its checksum, then run:
 
 ```bash
 python -m pip install ./visual_quality_system-0.2.0-py3-none-any.whl
+vqs triage "path/to/Sales.pbip"
+```
+
+Triage reads report source and lists the highest-priority findings. Use
+`--format json --out quality.json` for the complete result. To prepare a
+repair candidate, install the pinned Microsoft authoring CLI and run:
+
+```bash
 npm install --global @microsoft/powerbi-report-authoring-cli@0.5.0
 vqs doctor
 vqs fix "path/to/Sales.pbip" --run-id sales-1

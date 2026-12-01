@@ -176,11 +176,11 @@ def _dispatch(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
                                       arguments["run_id"])
 
 
-def _compact_result(envelope: dict[str, Any]) -> dict[str, Any]:
-    from vqs.agent_summary import summarize
-
+def _compact_result(envelope: dict[str, Any], arguments: dict[str, Any]) -> dict[str, Any]:
     if envelope.get("tool") == "vqs.run":
-        return summarize(envelope)
+        from vqs.compact_result import summarize_verified
+
+        return summarize_verified(envelope, arguments["run_root"])
     if envelope.get("tool") == "vqs.review":
         compact = {key: envelope[key] for key in
                    ("tool", "verdict", "run_id", "run_dir", "blocked_reasons",
@@ -321,7 +321,8 @@ def handle_message(message: Any,
         listed = [{"name": spec["name"],
                    "description": spec["description"],
                    "inputSchema": spec["inputSchema"],
-                   **({"outputSchema": OUTPUT_SCHEMA} if include_output else {})}
+                   **({"outputSchema": spec.get("outputSchema", OUTPUT_SCHEMA)}
+                      if include_output else {})}
                   for spec in TOOL_SPECS]
         result: dict[str, Any] = {"tools": listed}
         if modern:
@@ -340,18 +341,20 @@ def handle_message(message: Any,
             return {"jsonrpc": "2.0", "id": request_id,
                     "error": {"code": -32602, "message": error}}
         assert spec is not None
-        try:
-            envelope = _dispatch(spec["name"], params.get("arguments", {}))
-        except (OSError, ValueError, TypeError, KeyError) as exc:
-            return {"jsonrpc": "2.0", "id": request_id,
-                    "error": {"code": -32603,
-                              "message": f"Internal error: {exc}"}}
         negotiated = (MODERN_VERSION if modern else
                       session.get("protocolVersion", "2024-11-05")
                       if session is not None else "2024-11-05")
         compact = negotiated in ("2025-06-18", "2025-11-25",
                                  MODERN_VERSION)
-        output = _compact_result(envelope) if compact else envelope
+        arguments = params.get("arguments", {})
+        try:
+            envelope = _dispatch(spec["name"], arguments)
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            if not compact or spec["name"] != "vqs_run":
+                return {"jsonrpc": "2.0", "id": request_id,
+                        "error": {"code": -32603, "message": f"Internal error: {exc}"}}
+            envelope = {"tool": "vqs.run"}
+        output = _compact_result(envelope, arguments) if compact else envelope
         result: dict[str, Any] = {"content": [
             {"type": "text", "text": json.dumps(output, ensure_ascii=False)}]}
         if compact:

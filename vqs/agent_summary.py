@@ -108,7 +108,8 @@ def _answered_ids(result: dict[str, Any]) -> set[str]:
     """Decision ids the owner has actually answered in this run."""
     out: set[str] = set()
     for item in result.get("owner_decisions") or []:
-        if isinstance(item, dict) and isinstance(item.get("decision_id"), str):
+        if (isinstance(item, dict) and isinstance(item.get("decision_id"), str)
+                and item.get("effect") != "defer"):
             out.add(item["decision_id"])
     return out
 
@@ -160,6 +161,12 @@ def _overflow(result: dict[str, Any], budget: int,
     digest rather than silently blowing the limit it advertises.
     """
     pending = _unanswered_count(result)
+    blockers = result.get("evidence_blockers") or []
+    blocker_notice = {}
+    if blockers:
+        raw = json.dumps(blockers, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        blocker_notice = {"evidence_blocker_count": len(blockers),
+                          "evidence_blockers_sha256": hashlib.sha256(raw).hexdigest()}
     required = _compact_bytes(result)
     if reason is None:
         reason = (f"{pending} unanswered owner decision(s) exceed the "
@@ -178,6 +185,7 @@ def _overflow(result: dict[str, Any], budget: int,
     out["compact_overflow"] = {
         "reason": reason,
         "owner_decisions_pending": pending,
+        **blocker_notice,
         "budget_bytes": budget,
         "required_bytes": required,
         "next_action": ("read the full result before answering: re-run with "
@@ -213,6 +221,7 @@ def _overflow(result: dict[str, Any], budget: int,
                     "reason": "this run cannot be represented within the "
                               f"{budget}-byte compact budget at all",
                     "owner_decisions_pending": pending,
+                    **blocker_notice,
                     "budget_bytes": budget,
                     "required_bytes": required,
                     "next_action": ("read the full result with "
@@ -241,8 +250,8 @@ def _trim_order(result: dict[str, Any]) -> tuple[str, ...]:
                  for q in (result.get("needs_review") or []))
     middle = _DIAGNOSTICS + ("regressions",)
     if echoes:
-        return ("needs_review",) + middle + _DECISION_RECORD
-    return middle + _DECISION_RECORD
+        return ("decision_groups", "needs_review") + middle + _DECISION_RECORD
+    return ("decision_groups",) + middle + _DECISION_RECORD
 
 
 def _without(values: list[Any], dropped: set[int]) -> list[Any]:
@@ -303,9 +312,15 @@ def _fit_budget(result: dict[str, Any],
 
 
 def summarize(envelope: dict[str, Any]) -> dict[str, Any]:
-    summary = envelope.get("summary") or {}
-    triage = summary.get("repair_triage") or {}
-    decisions = triage.get("decisions") or []
+    from vqs.repair.decisions import partition_decisions, typography_groups
+
+    summary = envelope.get("summary")
+    summary = summary if isinstance(summary, dict) else {}
+    triage = summary.get("repair_triage", {})
+    if not isinstance(triage, dict):
+        triage = {"decisions": None}
+    decisions, blockers = partition_decisions(
+        triage.get("decisions", []), triage.get("evidence_blockers"))
     # Each owner decision is an answerable question: an agent shows the
     # options to the owner once, then re-runs with --decisions.
     needs_review = [
@@ -316,12 +331,15 @@ def summarize(envelope: dict[str, Any]) -> dict[str, Any]:
                          "effect": o.get("effect")}
                         for o in x.get("options", []) if isinstance(o, dict)]}
            if isinstance(x.get("options"), list) else {})
-        for x in decisions if x.get("status") == "needs_owner_decision"
+        for x in decisions
     ]
     remaining = summary.get("remaining_findings") or []
+    verdict = envelope.get("verdict", "blocked")
+    if blockers and verdict == "pass":
+        verdict = "blocked"
     return _fit_budget({
         "tool": envelope.get("tool"),
-        "verdict": envelope.get("verdict", "blocked"),
+        "verdict": verdict,
         "outcome": summary.get("outcome"),
         "run_id": envelope.get("run_id"),
         "run_dir": envelope.get("run_dir"),
@@ -329,17 +347,20 @@ def summarize(envelope: dict[str, Any]) -> dict[str, Any]:
         "fixed": summary.get("resolved_findings") or [],
         "remaining": remaining,
         "needs_review": needs_review,
+        **({"decision_groups": groups} if (groups := typography_groups(decisions)) else {}),
+        **({"evidence_blockers": blockers} if blockers else {}),
         "decision_source_sha256": triage.get("decision_source_sha256"),
         "waived": summary.get("waived_findings") or [],
         "owner_decisions": (summary.get("owner_decisions") or {}).get("answered", []),
         "regressions": summary.get("new_regressions") or [],
         "candidate": (summary.get("candidate_status") or {}).get("candidate"),
         "changes": _changes(envelope),
-        "adopt": _adopt(envelope, summary),
+        "adopt": None if blockers or triage.get("deferred_ids") else _adopt(envelope, summary),
         "candidate_status": (summary.get("candidate_status") or {}).get("status"),
         "promotion_performed": False if not summary else
             bool((summary.get("repair_triage") or {}).get("promotion_performed")),
-        "acceptance": bool(summary.get("acceptance")),
+        "acceptance": bool(summary.get("acceptance")) and not blockers
+                      and not triage.get("deferred_ids"),
         "blocked_reasons": (envelope.get("blocked_reasons") or [])[:12],
         "next_actions": (envelope.get("next_actions") or [])[:8],
         "evidence": ("Sealed stage ledger available in run_dir; the returned envelope is not "

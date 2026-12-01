@@ -65,7 +65,7 @@ body:
     id: tests
     attributes:
       label: "Positive and negative test matrix"
-      description: "Name synthetic fixtures and show pass, fail and blocked outcomes, including malformed or contradictory data-readiness inputs and missing/wrong source or model scope, evidence seals, shell/PID boundaries and exact CI revisions when relevant."
+      description: "Name exact fictional fixture IDs and pinned source revisions, plus license and attribution for external sources. Show pass, fail and blocked outcomes, including malformed inputs and missing or wrong source, model scope, evidence, shell or PID where relevant. Keep private data and evidence outside public Git."
       placeholder: "Real/synthetic fixture, expected pass, expected fail, expected blocked, exact verification command"
     validations:
       required: true

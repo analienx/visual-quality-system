@@ -93,9 +93,10 @@ def _measure_projection(entity: str, prop: str,
 def _visual_doc(name: str, visual_type: str,
                 projections: list[dict[str, Any]],
                 tick_value: str | None = None) -> dict[str, Any]:
+    role = "Y" if visual_type in ("barChart", "lineChart") else "Values"
     visual: dict[str, Any] = {
         "visualType": visual_type,
-        "query": {"queryState": {"Values": {"projections": projections}}}}
+        "query": {"queryState": {role: {"projections": projections}}}}
     if tick_value is not None:
         visual["objects"] = {"categoryAxis": [{"properties": {
             "labelPrecision": {"expr": {"Literal": {

@@ -1,6 +1,6 @@
 {
   "schema_version": "1.0.0",
-  "snapshot_utc": "2026-11-07T09:28:59Z",
+  "snapshot_utc": "2026-11-26T15:10:15Z",
   "program_issue": "https://github.com/analienx/visual-quality-system/issues/4",
   "product_scope": [
     "powerbi-desktop",
@@ -9,7 +9,7 @@
   "deferred_scope": [
     "fabric-apps-rayfin"
   ],
-  "assertion": "WP-00 through WP-19 retain the archived 3 October snapshot; WP-30 through WP-39 record proposed v0.2.0 candidates separately. Historical entries are not a current release dashboard. No package is newly independently verified by this ledger edit.",
+  "assertion": "WP-00 through WP-19 retain the archived 3 October snapshot; WP-30 through WP-39 record proposed v0.2.0 candidates separately. WP-40 through WP-50 track the usability program. Historical entries are not a current release dashboard. No package is newly independently verified by this ledger edit.",
   "status_vocabulary": [
     "planned",
     "ready",
@@ -721,6 +721,93 @@
       "pull_request": null,
       "verified_commit": null,
       "evidence_uri": null
+    },
+    {
+      "id": "WP-40", "stage": "S11", "title": "Distinguish duplicate analyses", "issue": 170,
+      "depends_on": [], "lane": "design-rules",
+      "owned_paths": ["vqs/design_rules.py", "vqs/powerbi/insights.py", "tests/test_insight_rules.py", "tests/powerbi/test_insights.py"],
+      "state": "blocked", "verification": "partial", "blocker": "Independent static review requested fixes for saved slicer filters, interactions and axis scale.",
+      "required_gate": "G0", "evidence_required": ["synthetic-grain-and-filter-negative-controls", "two-fictional-source-triage", "independent-review"],
+      "pull_request": null, "verified_commit": null, "evidence_uri": null
+    },
+    {
+      "id": "WP-41", "stage": "S11", "title": "Detect worsening geometry in the PR gate", "issue": 176,
+      "depends_on": ["WP-42"], "lane": "quality-gate",
+      "owned_paths": ["vqs/gate.py", "vqs/cli.py", "tests/test_gate.py"],
+      "state": "blocked", "verification": "partial", "blocker": "Core geometry comparison passed static review. Follow-up checks and the reviewed WP-42 merge are pending.",
+      "required_gate": "G0", "evidence_required": ["baseline-migration-negative-controls", "geometry-regression-tests", "independent-review"],
+      "pull_request": null, "verified_commit": null, "evidence_uri": null
+    },
+    {
+      "id": "WP-42", "stage": "S11", "title": "Make typography and KPI style policies opt-in", "issue": 172,
+      "depends_on": [], "lane": "design-policy",
+      "owned_paths": ["vqs/config.py", "vqs/pipeline.py", "vqs/repair/composition_reflow.py"],
+      "state": "blocked", "verification": "partial", "blocker": "Local candidate passed independent static review. Owner authorization to publish and merge remains pending.",
+      "required_gate": "G0-G3", "evidence_required": ["policy-default-and-opt-in-controls", "cli-mcp-consistency", "independent-review"],
+      "pull_request": null, "verified_commit": null, "evidence_uri": null
+    },
+    {
+      "id": "WP-43", "stage": "S11", "title": "Make triage the first author workflow", "issue": 171,
+      "depends_on": ["WP-40", "WP-42"], "lane": "author-experience",
+      "owned_paths": ["vqs/triage.py", "vqs/cli.py", "tests/test_actionable_triage.py", "README.md"],
+      "state": "planned", "verification": "not_run", "required_gate": "G0",
+      "evidence_required": ["installed-wheel-triage", "malformed-and-non-ascii-negative-controls", "independent-review"],
+      "pull_request": null, "verified_commit": null, "evidence_uri": null
+    },
+    {
+      "id": "WP-44", "stage": "S11", "title": "Distribute a reproducible overlap-repair demo", "issue": 173,
+      "depends_on": ["WP-43"], "lane": "distribution",
+      "owned_paths": ["examples", "scripts/ci_v011_runner_e2e.py"],
+      "state": "planned", "verification": "not_run", "required_gate": "G0-G3",
+      "evidence_required": ["fictional-overlap-fixture", "installed-wheel-windows-linux", "source-and-model-digest-controls", "independent-review"],
+      "pull_request": null, "verified_commit": null, "evidence_uri": null
+    },
+    {
+      "id": "WP-45", "stage": "S11", "title": "Group typography decisions and permit deferral", "issue": 175,
+      "depends_on": ["WP-42"], "lane": "owner-decisions",
+      "owned_paths": ["vqs/repair/decisions.py", "vqs/coordinator.py", "vqs/agent_summary.py"],
+      "state": "planned", "verification": "not_run", "required_gate": "G0-G3",
+      "evidence_required": ["deferred-decision-and-stale-answer-controls", "cli-mcp-compatibility", "independent-review"],
+      "pull_request": null, "verified_commit": null, "evidence_uri": null
+    },
+    {
+      "id": "WP-46", "stage": "S11", "title": "Seal complete run results and verified changes", "issue": 177,
+      "depends_on": [], "lane": "evidence",
+      "owned_paths": ["vqs/coordinator.py", "vqs/run_store.py", "vqs/evidence_report.py", "vqs/repair/regress.py"],
+      "state": "blocked", "verification": "partial", "blocker": "Private receipts passed independent review. The compact CLI and modern MCP interface needs separate review under issue 149.",
+      "required_gate": "G0-G3", "evidence_required": ["atomic-seal-and-tamper-controls", "historical-run-compatibility", "independent-review"],
+      "pull_request": null, "verified_commit": null, "evidence_uri": null
+    },
+    {
+      "id": "WP-47", "stage": "S11", "title": "Simplify consumer PR gate configuration", "issue": 174,
+      "depends_on": ["WP-41", "WP-42"], "lane": "consumer-ci",
+      "owned_paths": ["examples/ci/powerbi-quality.yml", "tests/test_agent_ci_kit.py"],
+      "state": "planned", "verification": "not_run", "required_gate": "G0",
+      "evidence_required": ["consumer-pr-annotation", "path-and-baseline-negative-controls", "independent-review"],
+      "pull_request": null, "verified_commit": null, "evidence_uri": null
+    },
+    {
+      "id": "WP-48", "stage": "S11", "title": "Demonstrate a reader-visible Contoso matrix repair", "issue": 179,
+      "depends_on": [], "lane": "powerbi-desktop",
+      "owned_paths": ["docs/POWER_BI_CORE_REPAIR_ACCEPTANCE_2026-10-22.md"],
+      "state": "blocked", "verification": "not_run", "blocker": "Task-specific Desktop control and synthetic-data authorization, source pin and independent reviewer required.",
+      "required_gate": "G0-G4", "evidence_required": ["fictional-matrix-before-after", "scoped-dax-parity", "independent-render-review"],
+      "pull_request": null, "verified_commit": null, "evidence_uri": null
+    },
+    {
+      "id": "WP-49", "stage": "S11", "title": "Measure author adoption on two fictional reports", "issue": 178,
+      "depends_on": ["WP-40", "WP-42", "WP-43", "WP-45", "WP-46"], "lane": "product-evaluation",
+      "owned_paths": ["docs"], "state": "planned", "verification": "not_run", "required_gate": "G0",
+      "evidence_required": ["frozen-pilot-protocol", "two-author-session-records", "seven-day-retention", "independent-review"],
+      "pull_request": null, "verified_commit": null, "evidence_uri": null
+    },
+    {
+      "id": "WP-50", "stage": "S11", "title": "Record usability work-package dependency graph", "issue": 180,
+      "depends_on": [], "lane": "integrator",
+      "owned_paths": ["roadmap/work_packages.json", "roadmap/STATUS.md", ".github/ISSUE_TEMPLATE/work_package.yml", "tests/test_roadmap_report.py", "tests/e2e/test_program_ledger_e2e.py"],
+      "state": "review", "verification": "partial", "required_gate": "G0",
+      "evidence_required": ["ledger-dag-and-issue-mapping-tests", "independent-review"],
+      "pull_request": null, "verified_commit": null, "evidence_uri": null
     }
   ],
   "first_ready_package": "WP-00",

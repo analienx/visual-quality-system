@@ -7,6 +7,7 @@ an optional typed plan must still pass candidate/CLI/Desktop gates to apply.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -35,7 +36,13 @@ MEDIUM = frozenset({
 
 def _report_input(source: str, model: str | None) -> tuple[str, str | None]:
     """Resolve one local PBIP report and matching byPath model, read-only."""
-    path = Path(source)
+    path = Path(source).expanduser()
+    if (path.is_dir() and not path.name.lower().endswith(".report")
+            and not (path / "definition" / "pages").is_dir()):
+        from .source_paths import resolve_project_input
+
+        report, model = resolve_project_input(str(path), model)
+        path = Path(report)
     if path.suffix.lower() == ".pbip":
         project = json.loads(path.read_text(encoding="utf-8-sig"))
         artifacts = project.get("artifacts", []) if isinstance(project, dict) else []
@@ -78,10 +85,15 @@ def _report_input(source: str, model: str | None) -> tuple[str, str | None]:
 
 def _visual_names(report: str, expected_sha: str) -> dict[str, str]:
     """Human-readable page/chart labels with exact PBIR visual IDs preserved."""
-    from .pbir import report_context
+    from .evidence_report import _literal
+    from .pbir import read_report_files, report_context, source_digest
+    from .powerbi.insights import _title
 
     context = report_context(report)
     if context.get("source_sha256") != expected_sha:
+        raise ValueError("report changed while deriving display names")
+    source = read_report_files(Path(report))
+    if source_digest(Path(report)) != expected_sha:
         raise ValueError("report changed while deriving display names")
     output: dict[str, str] = {}
     for page in context.get("pages", []):
@@ -91,13 +103,20 @@ def _visual_names(report: str, expected_sha: str) -> dict[str, str]:
         if not isinstance(pid, str):
             continue
         display = page.get("display_name") or pid
-        for visual in page.get("visuals", []):
-            if not isinstance(visual, dict):
+        for (page_id, visual_id), visual in source["visuals"].items():
+            if page_id != pid:
                 continue
-            vid = visual.get("visual_id")
-            kind = visual.get("visual_type") or "visual"
-            if isinstance(vid, str):
-                output[f"{pid}/{vid}"] = f"{display} / {kind} ({vid})"
+            node = visual.get("visual", {})
+            if not isinstance(node, dict):
+                continue
+            kind = node.get("visualType") or "visual"
+            title = _title(node)
+            if title:
+                title = title.replace("''", "'")
+            safe_display = _literal(str(display))[1:-1]
+            safe_name = _literal(str(title or kind))[1:-1]
+            safe_id = _literal(visual_id)[1:-1]
+            output[f"{pid}/{visual_id}"] = f"{safe_display} / {safe_name} ({safe_id})"
     return output
 
 
@@ -111,7 +130,7 @@ def _priority(check: str, status: str) -> str:
     return "review"
 
 
-def _locations(detail: Any) -> list[str]:
+def _locations(detail: Any, *, include_pending: bool = True) -> list[str]:
     """Expose honest evidence locations; never invent per-visual provenance."""
     if not isinstance(detail, dict):
         return []
@@ -120,7 +139,8 @@ def _locations(detail: Any) -> list[str]:
         return []
     found: set[str] = set()
     rows = []
-    for key in ("conflicts", "failures", "pending", "findings"):
+    keys = ("conflicts", "failures", "findings")
+    for key in (*keys, "pending") if include_pending else keys:
         group = evidence.get(key)
         if isinstance(group, list):
             rows.extend(group)
@@ -149,7 +169,10 @@ def _summary_recommendation(check: str, status: str, detail: dict) -> str:
     if not isinstance(e, dict):
         return "Review the recorded evidence and identify the affected source visual."
     if status == "blocked":
-        reason = str(e.get("reason", "Required measurements are missing"))
+        reason = e.get("reason")
+        if not reason and e.get("unverified_pairs"):
+            reason = "Some visual pairs have unsupported comparison evidence"
+        reason = str(reason or "Required measurements are missing")
         return (f"Needs evidence: {reason}"[:250])
     choices = {
         "layout.visuals_within_page": "Move the proven out-of-canvas visual inside the page.",
@@ -157,9 +180,8 @@ def _summary_recommendation(check: str, status: str, detail: dict) -> str:
             "Potential visual overlap: inspect actual rendering first; "
             "reposition only if the overlap is unintended."),
         "layout.composition": (
-            "Remove redundant slicer caption; size KPI cohorts within 15% "
-            "of the canvas and align their paired grid anchors with the "
-            "matching detail panels. Edit a disposable candidate, validate "
+            "Review the reported caption and layout findings. Edit a "
+            "disposable candidate, validate "
             "with the Microsoft CLI and inspect a fresh full-canvas render."),
         "typography.text_contrast": "Improve foreground/background contrast; confirm rendered colors.",
         "typography.format_declaration_consistency":
@@ -235,6 +257,9 @@ def analyze(report: str, model: str | None = None, *,
     candidates = triaged.get("candidates", [])
     decisions = triaged.get("decisions", [])
     findings: list[dict[str, Any]] = []
+    evidence_checks = 0
+    questions = [item for item in decisions if item.get("status") == "needs_owner_decision"
+                 and item.get("decision_id") and item.get("options")]
     for finding in reviewed.get("findings", []):
         if not isinstance(finding, dict) or finding.get("status") == "pass":
             continue
@@ -254,16 +279,20 @@ def analyze(report: str, model: str | None = None, *,
         } for item in matched]
         held = [item for item in decisions if item.get("check") == check]
         locations = _locations(basis)
+        proven = _locations(basis, include_pending=False) if status == "fail" else []
+        evidence = basis.get("evidence", {})
+        if status == "blocked" or (isinstance(evidence, dict) and evidence.get("unverified_pairs")):
+            evidence_checks += 1
         findings.append({
             "check": check, "status": status,
             "priority": _priority(check, status),
             "locations": locations,
             "visual_labels": [friendly_names.get(location, location)
-                              for location in locations],
+                              for location in (proven or locations)],
             "recommendation": _summary_recommendation(check, status, basis),
             "candidate_count": len(matched),
             "proposals": proposals,
-            "decision_count": len(held),
+            "decision_count": sum(item.get("check") == check for item in questions),
             "next_step": ("review a typed candidate" if matched
                           else "capture missing render/semantic evidence"
                           if status == "blocked"
@@ -288,9 +317,9 @@ def analyze(report: str, model: str | None = None, *,
             "pages": coverage.get("parsed_pages"),
             "visuals": coverage.get("parsed_visuals"),
             "proven_issues": sum(f["status"] == "fail" for f in findings),
-            "needs_evidence": sum(f["status"] == "blocked" for f in findings),
+            "needs_evidence": evidence_checks,
             "typed_candidates": len(candidates),
-            "unresolved_decisions": len(decisions),
+            "unresolved_decisions": len(questions),
         },
         "findings": findings, "candidates": candidates,
         "decisions": decisions, "plan": plan,
@@ -313,22 +342,48 @@ def _location_summary(labels: list[str]) -> str:
 
 def markdown(report: dict[str, Any]) -> str:
     """Human-readable backlog, not a full raw internal JSON dump."""
+    import unicodedata
+
+    from .evidence_report import _UNSAFE
+
+    def clean(value: Any) -> str:
+        return "".join(
+            "\\n" if char == "\n" else
+            (f"\\u{ord(char):04x}" if ord(char) <= 0xFFFF else f"\\U{ord(char):08x}")
+            if unicodedata.category(char) in _UNSAFE else char
+            for char in str(value))
+
+    def code(text: str) -> str:
+        fence = "`" * (1 + max((len(run) for run in re.findall(r"`+", text)), default=0))
+        return f"{fence} {text} {fence}"
+
+    def safe(value: Any) -> str:
+        text = clean(value)
+        # A GFM renderer can link bare addresses even when no link markup was
+        # supplied. Code spans show those values as text.
+        if re.search(r"(?i)https?://|\bwww\.|\S@\S", text):
+            return code(text)
+        # These values are rendered as Markdown text, not markup. Escaping
+        # also prevents report-derived image links from triggering fetches.
+        return "".join("\\" + char if char in r"\`*_[]!<>" else char
+                       for char in text)
+
     if report.get("status") != "diagnosed":
         reasons = report.get("blocked_reasons", [])
         return ("# Power BI triage — blocked\n\n" +
-                "\n".join(f"- {reason}" for reason in reasons or
+                "\n".join(f"- {safe(reason)}" for reason in reasons or
                           [report.get("reason", "Unknown problem")]) + "\n")
     s = report["summary"]
     lines = [
         "# Power BI — actionable quality triage",
         "",
-        f"**Report:** `{report['report']}`",
+        f"**Report:** {code(clean(report['report']))}",
         (f"**Measured:** {s['pages']} pages / {s['visuals']} visuals"
         f" · {s['proven_issues']} rule failure(s)"
         f" · {s['needs_evidence']} check(s) needing evidence"),
         (f"**Suggestions:** {s['typed_candidates']} typed candidate edits"
         f" · {s['unresolved_decisions']} remaining decisions"),
-        (f"**Review status:** {report['review_verdict']}"
+        (f"**Review status:** {safe(report['review_verdict'])}"
         " (static only; NOT visual approval)"),
         "",
         "## Prioritized work",
@@ -336,30 +391,43 @@ def markdown(report: dict[str, Any]) -> str:
     if not report["findings"]:
         lines.append("No measurable rule failure found. Render and data "
                      "quality remain unverified.")
-    for i, f in enumerate(report["findings"], 1):
+    for i, f in enumerate(report["findings"][:3], 1):
         lines += [
-            (f"{i}. **[{f['priority'].upper()}] {f['check']}**"
-            f" — {f['status']}"),
-            f"   - {f['recommendation']}",
-            f"   - Location: {_location_summary(f['visual_labels'])}",
-            (f"   - Next: {f['next_step']};"
+            (f"{i}. **[{safe(f['priority']).upper()}]** {code(clean(f['check']))}"
+            f" — {safe(f['status'])}"),
+            f"   - {safe(f['recommendation'])}",
+            f"   - Location: {safe(_location_summary(f['visual_labels']))}",
+            (f"   - Next: {safe(f['next_step'])};"
             f" {f['candidate_count']} safe-plan proposal(s)"),
         ]
         for proposed in f["proposals"][:3]:
             lines.append(
-                f"   - Suggested edit: {proposed['visual']} "
-                f"{proposed['path']}: {proposed['old']} → {proposed['new']} "
+                f"   - Suggested edit: {safe(proposed['visual'])} "
+                f"{safe(proposed['path'])}: {safe(proposed['old'])} → {safe(proposed['new'])} "
                 "(candidate only; not applied)")
         if len(f["proposals"]) > 3:
             lines.append(f"   - +{len(f['proposals']) - 3} more candidate edits in JSON")
-        if f["decision_reasons"]:
-            lines.append(f"   - Blocker: {f['decision_reasons'][0]}")
+        held = [item for item in report["decisions"] if item.get("check") == f["check"]]
+        if f["decision_count"]:
+            reason = next((item.get("reason") for item in held
+                           if item.get("status") == "needs_owner_decision" and item.get("reason")), None)
+            count = f["decision_count"]
+            label = "decision" if count == 1 else "decisions"
+            detail = f" — {safe(reason)}" if reason else ""
+            lines.append(f"   - {count} owner {label}{detail}")
+        blocker = next((item.get("reason") for item in held
+                        if item.get("status") != "needs_owner_decision" and item.get("reason")), None)
+        if blocker:
+            lines.append(f"   - Evidence needed — {safe(blocker)}")
+    remaining = len(report["findings"]) - 3
+    if remaining > 0:
+        lines.append(f"\n{remaining} more finding(s); use --format json for the full list.")
     lines += ["", "## What this cannot prove"]
-    lines.extend(f"- {limitation}" for limitation in report["limits"])
+    lines.extend(f"- {safe(limitation)}" for limitation in report["limits"])
     lines += [
         "",
-        f"**Sealed review:** `{report['run_id']}`",
-        f"**Source SHA-256:** `{report['source_sha256']}`",
+        f"**Sealed review:** {safe(report['run_id'])}",
+        f"**Source SHA-256:** {safe(report['source_sha256'])}",
         "",
         ("An optional exported plan can be passed to `vqs repair` against "
         "a disposable candidate. It has NOT been applied or approved."),

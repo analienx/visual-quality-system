@@ -31,7 +31,10 @@ def _facts(members, canvas=(1280, 720)):
 
 def _review(tmp_path: Path, facts: dict, run_id: str) -> str:
     runs = str(tmp_path / "runs")
-    reviewed = review_report(facts=facts, run_root=runs, run_id=run_id)
+    reviewed = review_report(
+        facts=facts, run_root=runs, run_id=run_id,
+        config={"design_profile": {"policies": {
+            "peer_typography_consistency": True}}})
     assert reviewed["run_dir"] is not None
     return runs
 

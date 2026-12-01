@@ -98,7 +98,8 @@ def _consistency(params: dict[str, Any]) -> dict:
 
 
 def _dup_grain(params: dict[str, Any]) -> dict:
-    return design_rules.insight_no_duplicate_grain(params.get("visuals"))
+    return design_rules.insight_no_duplicate_grain(
+        params.get("visuals"), comparison_contract=params.get("comparison_contract"))
 
 
 def _tree_dims(params: dict[str, Any]) -> dict:
@@ -111,7 +112,7 @@ def _map_binding(params: dict[str, Any]) -> dict:
 
 def _xdup_grain(params: dict[str, Any]) -> dict:
     return design_rules.insight_no_cross_page_duplicate_grain(
-        params.get("visuals"))
+        params.get("visuals"), comparison_contract=params.get("comparison_contract"))
 
 
 def _overlap(params: dict[str, Any]) -> dict:
@@ -122,8 +123,9 @@ def _within_page(params: dict[str, Any]) -> dict:
     return design_rules.layout_visuals_within_page(params.get("pages"))
 
 
-def _composition(params: dict[str, Any]) -> dict:
-    return design_rules.layout_composition(params.get("pages"))
+def _composition(params: dict[str, Any], *, kpi_height: bool = False) -> dict:
+    return design_rules.layout_composition(
+        params.get("pages"), kpi_row_height_15_percent=kpi_height)
 
 
 def _map_labels(params: dict[str, Any]) -> dict:
@@ -352,6 +354,13 @@ def run_check(facts: Any, run_root: Path, run_id: str | None = None,
     the actual verdict, never from caller labels. The result carries
     ``envelope_sha256`` (None without ``evidence``).
     """
+    from .config import effective_policy, policy_sha256, style_policy_issues
+
+    config_issues = style_policy_issues(config) if isinstance(config, dict) else []
+    if config_issues:
+        return {"verdict": "blocked", "run_dir": None, "run_id": run_id,
+                "findings": [{"check": "config", "status": "blocked",
+                              "reason": "; ".join(config_issues)}]}
     if not isinstance(facts, dict):
         return {"verdict": "blocked", "run_dir": None,
                 "findings": [{"check": "facts", "status": "blocked",
@@ -388,8 +397,16 @@ def run_check(facts: Any, run_root: Path, run_id: str | None = None,
         findings.append({"check": "rules", "status": "blocked",
                          "reason": "facts.rules is not an object"})
         rules = {}
+    policy = effective_policy(config)
     for rule_id, params in rules.items():
-        detail = _run_rule(RULES.get(rule_id), rule_id, params)
+        if (rule_id == "typography.format_declaration_consistency"
+                and not policy["peer_typography_consistency"]):
+            continue
+        runner = RULES.get(rule_id)
+        if rule_id == "layout.composition":
+            runner = lambda value: _composition(
+                value, kpi_height=policy["kpi_row_height_15_percent"])
+        detail = _run_rule(runner, rule_id, params)
         status = _normalize(detail.get("status", "unknown"))
         findings.append({"check": rule_id, "status": status, "detail": detail})
         append_event(run_dir, {"kind": "checked", "check": rule_id, "status": status})
@@ -518,7 +535,10 @@ def run_check(facts: Any, run_root: Path, run_id: str | None = None,
                     "findings": findings, "manifest": None}
         sealed_artifacts["envelope_sha256"] = envelope_sha
     bindings = {"input_sha256": _canonical_sha256(facts), "policy_version": POLICY_VERSION, "tool": "vqs.check/1",
-                "config_sha256": _canonical_sha256(config) if isinstance(config, dict) else None}
+                "config_sha256": _canonical_sha256(config) if isinstance(config, dict) else None,
+                "effective_policy_sha256": policy_sha256(config)}
+    sealed_artifacts["effective_policy"] = policy
+    sealed_artifacts["effective_policy_sha256"] = policy_sha256(config)
     manifest = seal_run(run_dir, terminal, artifacts=sealed_artifacts,
                         environment=environment, bindings=bindings)
     return {"verdict": verdict, "run_dir": str(run_dir), "run_id": run_id,
@@ -675,10 +695,13 @@ def inspect_report(report_dir: str, model_dir: str | None = None,
     ``config`` supplies provenance context only (no rule thresholds in
     this lane). Never raises on bad input.
     """
-    from .config import default_config
+    from .config import default_config, effective_policy, policy_sha256, style_policy_issues
     from .powerbi.measure import measure_report
 
     config = config if isinstance(config, dict) else default_config()
+    config_issues = style_policy_issues(config)
+    if config_issues:
+        return blocked_envelope("vqs.inspect", config_issues)
     if not isinstance(report_dir, str) or not report_dir:
         return blocked_envelope("vqs.inspect", ["report_dir must be a nonempty path"])
     if model_dir is not None and not isinstance(model_dir, str):
@@ -694,6 +717,8 @@ def inspect_report(report_dir: str, model_dir: str | None = None,
                         provenance=provenance,
                         next_actions=["fix the unreadable sources and retry"])
     provenance["config_schema"] = (config or {}).get("schema_version")
+    provenance["effective_policy"] = effective_policy(config)
+    provenance["effective_policy_sha256"] = policy_sha256(config)
     coverage = facts.get("coverage", {})
     raw_issues = (coverage.get("issues", [])
                   if isinstance(coverage, dict) else [])
@@ -793,7 +818,8 @@ def review_report(*, report_dir: str | None = None,
                   config: dict[str, Any] | None = None,
                   run_root: str = ".vqs-runs",
                   run_id: str | None = None,
-                  resume_from: str | None = None) -> dict[str, Any]:
+                  resume_from: str | None = None,
+                  _result_bind_subject: bool = False) -> dict[str, Any]:
     """Review measured sources to a sealed verdict; static scope is live.
 
     ``desktop``/``release`` scopes honestly block (runtime adapters are
@@ -801,9 +827,12 @@ def review_report(*, report_dir: str | None = None,
     run and reports changed dependencies instead of resuming blind.
     Never raises on bad input.
     """
-    from .config import default_config
+    from .config import default_config, effective_policy, policy_sha256, style_policy_issues
 
     config = config if isinstance(config, dict) else default_config()
+    config_issues = style_policy_issues(config)
+    if config_issues:
+        return blocked_envelope("vqs.review", config_issues)
     problem = _require_report_or_facts(report_dir, facts)
     if problem is not None:
         return blocked_envelope("vqs.review", [problem])
@@ -840,11 +869,22 @@ def review_report(*, report_dir: str | None = None,
                             resume_from=resume_from)
     provenance: dict[str, Any] = {"source_sha256": None,
                                   "model_sha256": None,
-                                  "config_schema": config.get("schema_version")}
+                                  "config_schema": config.get("schema_version"),
+                                  "effective_policy": effective_policy(config),
+                                  "effective_policy_sha256": policy_sha256(config)}
     if facts is None:
         assert report_dir is not None
-        provenance, issues = _source_provenance(report_dir, model_dir)
+        if _result_bind_subject:
+            from .result_store import measure_subject
+
+            measured = measure_subject(report_dir, model_dir, scope)
+            issues = [] if measured["status"] == "verified" else ["unbound review source or model"]
+            provenance = {key: measured[key] for key in ("source_sha256", "model_sha256")}
+        else:
+            provenance, issues = _source_provenance(report_dir, model_dir)
         provenance["config_schema"] = config.get("schema_version")
+        provenance["effective_policy"] = effective_policy(config)
+        provenance["effective_policy_sha256"] = policy_sha256(config)
         if issues:
             return blocked_envelope("vqs.review", issues, provenance=provenance,
                             next_actions=["fix the unreadable sources and retry"])
@@ -852,6 +892,9 @@ def review_report(*, report_dir: str | None = None,
         if inspected["verdict"] == "blocked":
             inspected["tool"] = "vqs.review"
             return inspected
+        if _result_bind_subject and measure_subject(report_dir, model_dir, scope) != measured:
+            return blocked_envelope("vqs.review", ["source or model changed during review"],
+                                    provenance=provenance)
         facts = inspected["facts"]
     merged = merge_review_facts(facts, config)
     provenance["facts_sha256"] = hashlib.sha256(json.dumps(
@@ -906,7 +949,8 @@ def review_report(*, report_dir: str | None = None,
     result = run_check(merged, Path(run_root), run_id,
                        artifacts={"source_sha256": provenance["source_sha256"],
                                   "model_sha256": provenance["model_sha256"],
-                                  "facts_sha256": provenance["facts_sha256"]},
+                                  "facts_sha256": provenance["facts_sha256"],
+                                  "effective_policy_sha256": provenance["effective_policy_sha256"]},
                        manifest_extra=manifest_extra, config=config)
     if result["verdict"] == "blocked" and result.get("run_dir") is None:
         return blocked_envelope("vqs.review",
@@ -1019,6 +1063,13 @@ def propose_candidates(run_root: str, run_id: str,
     artifacts = artifacts if isinstance(artifacts, dict) else {}
     bindings = manifest.get("bindings")
     bindings = bindings if isinstance(bindings, dict) else {}
+    effective_policy_sha = bindings.get("effective_policy_sha256")
+    if not _is_hex64(effective_policy_sha):
+        return blocked_envelope(
+            "vqs.propose",
+            [(f"run {run_id!r} predates effective policy identity; "
+              "re-run review before proposing")],
+            run_id=run_id, run_dir=str(Path(run_root) / run_id))
     expected = bindings.get("input_sha256") or artifacts.get("facts_sha256")
     if facts is not None:
         if not isinstance(facts, dict):
@@ -1048,7 +1099,8 @@ def propose_candidates(run_root: str, run_id: str,
     result = synthesize_plan(
         findings, facts, source_run_id=run_id,
         source_sha256=source_sha if isinstance(source_sha, str) else None,
-        facts_sha256=expected if isinstance(expected, str) else None)
+        facts_sha256=expected if isinstance(expected, str) else None,
+        policy_sha256=effective_policy_sha)
     items = [{"check": item.get("check", "?"),
               "status": item.get("status", "unknown"),
               "needs_plan": item.get("status") in ("fail", "blocked")}
@@ -1127,7 +1179,8 @@ def repair_candidate(plan_path: str, original: str,
                      authoring_backend: str = "auto",
                      authoring_assurance: str = "portable",
                      authoring_timeout: int = 300,
-                     authoring_allow_warnings: bool = False) -> dict[str, Any]:
+                     authoring_allow_warnings: bool = False,
+                     _result_subject: tuple[str | None, str] | None = None) -> dict[str, Any]:
     """Repair an ordinary plan; caller-supplied owner authority is unsupported.
 
     Owner-only operations require the coordinator's validated answers flow.
@@ -1136,7 +1189,8 @@ def repair_candidate(plan_path: str, original: str,
     return _repair_candidate(
         plan_path, original, candidate_root, run_root=run_root, run_id=run_id,
         authoring_backend=authoring_backend, authoring_assurance=authoring_assurance,
-        authoring_timeout=authoring_timeout, authoring_allow_warnings=authoring_allow_warnings)
+        authoring_timeout=authoring_timeout, authoring_allow_warnings=authoring_allow_warnings,
+        _result_subject=_result_subject)
 
 
 def _repair_candidate(plan_path: str, original: str,
@@ -1147,7 +1201,8 @@ def _repair_candidate(plan_path: str, original: str,
                      authoring_assurance: str = "portable",
                      authoring_timeout: int = 300,
                      authoring_allow_warnings: bool = False,
-                     sealed_owner_operations: frozenset[str] | None = None
+                     sealed_owner_operations: frozenset[str] | None = None,
+                     _result_subject: tuple[str | None, str] | None = None
                      ) -> dict[str, Any]:
     """Validate a repair plan, execute it, and seal the repair run.
 
@@ -1234,7 +1289,8 @@ def _repair_candidate(plan_path: str, original: str,
                            authoring_backend=authoring_backend,
                            authoring_assurance=authoring_assurance,
                            authoring_timeout=authoring_timeout,
-                           authoring_allow_warnings=authoring_allow_warnings)
+                           authoring_allow_warnings=authoring_allow_warnings,
+                           _result_subject=_result_subject)
 
 
 def _execute_repair(plan: dict[str, Any], original: str,
@@ -1245,10 +1301,12 @@ def _execute_repair(plan: dict[str, Any], original: str,
                     authoring_backend: str = "auto",
                     authoring_assurance: str = "portable",
                     authoring_timeout: int = 300,
-                    authoring_allow_warnings: bool = False) -> dict[str, Any]:
+                    authoring_allow_warnings: bool = False,
+                    _result_subject: tuple[str | None, str] | None = None) -> dict[str, Any]:
     """Run an already-validated plan and seal the outcome; never raises."""
     from .powerbi.author import adapter as author_adapter
     from .repair.execute import apply_plan
+    from .result_store import measure_subject
 
     if not isinstance(run_root, str) or not run_root:
         return blocked_envelope("vqs.repair",
@@ -1266,6 +1324,11 @@ def _execute_repair(plan: dict[str, Any], original: str,
                                         ["source changed since Microsoft metadata gate"])
         except RepairError as exc:
             return blocked_envelope("vqs.repair", [f"source unavailable: {exc}"])
+    original_subject = None
+    if _result_subject is not None:
+        original_subject = measure_subject(original, *_result_subject)
+        if original_subject["status"] != "verified":
+            return blocked_envelope("vqs.repair", ["unbound original source or model"])
     rid = run_id or f"repair-{uuid.uuid4().hex[:12]}"
     plan_sha = _canonical_sha256(plan)
     try:
@@ -1448,6 +1511,13 @@ def _execute_repair(plan: dict[str, Any], original: str,
                                 "path": "repairs.json"},
                       "authoring": {"sha256": authoring_sha,
                                     "path": "authoring.json"}}
+    if original_subject is not None:
+        if measure_subject(original, *_result_subject) != original_subject:
+            authoring["verdict"] = "blocked"
+            authoring["reason"] = "original report or model changed during repair"
+        else:
+            seal_artifacts.update(original_source_sha256=original_subject["source_sha256"],
+                                  original_model_sha256=original_subject["model_sha256"])
     repair_evidence = [{"kind": "sealed_repair", "run_id": rid,
                         "candidate": result.get("candidate"),
                         "before": result.get("before"),
