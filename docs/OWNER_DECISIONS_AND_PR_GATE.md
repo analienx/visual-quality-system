@@ -123,6 +123,18 @@ Adopting is the owner's call. It re-checks both digests, replaces the original
 report and keeps it as `<report>.vqs-backup`. Static scope is still not native
 Desktop, G2/G4 or G6 acceptance.
 
+**Windows shell:** The legacy private `agent_summary` adoption guidance can
+include a shell command quoted for **PowerShell**, not **Command Prompt**
+(`cmd.exe`). This does **not** apply to `vqs.run-summary/2`: its public
+`adopt` object contains structured `tool`, `run_id`, `scope` and
+`owner_approval_required` fields, **never a generated shell command**.
+For the compact interface, review the verified local receipt, obtain explicit
+owner approval, then construct `vqs promote` arguments yourself using the
+original private run root and `adopt.run_id` (or call `vqs_promote`).
+If using a legacy generated command, preserve PowerShell quoting; for other
+shells, quote every argument anew. Do not expose private paths via the compact
+result or assume a successful static repair constitutes release acceptance.
+
 ### Outcomes
 
 | Outcome | Meaning |

@@ -321,7 +321,8 @@ def handle_message(message: Any,
         listed = [{"name": spec["name"],
                    "description": spec["description"],
                    "inputSchema": spec["inputSchema"],
-                   **({"outputSchema": OUTPUT_SCHEMA} if include_output else {})}
+                   **({"outputSchema": spec.get("outputSchema", OUTPUT_SCHEMA)}
+                      if include_output else {})}
                   for spec in TOOL_SPECS]
         result: dict[str, Any] = {"tools": listed}
         if modern:

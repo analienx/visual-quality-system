@@ -16,6 +16,22 @@ _COLLECTIONS = ("needs_review", "decision_groups", "evidence_blockers", "changes
 _OUTCOMES = {"accepted", "accepted_with_waivers", "proposal_ready", "regressed",
              "improved_not_accepted", "no_safe_fix", "not_accepted", "failed", "blocked"}
 _CONTROL = frozenset({"Cc", "Cf", "Cs", "Zl", "Zp"})
+# These are VQS-generated semantic identifiers, not filesystem paths:
+# a typography cohort (visual type/property, including VCO titles) or a
+# cross-page visual pair (page slug/long ID, long ID/visual slug, or ID/ID).
+# All other slashes fail closed (absolute, home-relative, traversal, files).
+_SEMANTIC_REF = re.compile(
+    r"(?<![\w./])(?:(?:[A-Za-z][\w-]*/(?:vco\.)?[A-Za-z][\w-]*\.(?:textSize|fontSize))"
+    r"|(?:[0-9a-f]{12,40}/[A-Za-z][\w-]*)"
+    r"|(?:[A-Za-z][\w-]*/[0-9a-f]{12,40})"
+    r"|(?:[0-9a-f]{12,40}/[0-9a-f]{12,40}))(?![\w./])"
+)
+_MOVE_OPTION = re.compile(
+    r"(?<![\w:])move:[A-Za-z0-9_-]+:[xy]:-?\d+(?:\.\d+)?(?![\w:])"
+)
+_DRIVE_PATH = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z]:")
+_ENCODED_SEPARATOR = re.compile(r"%(?:2f|5c)", re.IGNORECASE)
+_CONFUSABLE_SEPARATORS = frozenset("\u2044\u2215\u29f8")
 
 
 def _hash(value: Any) -> str:
@@ -25,17 +41,28 @@ def _hash(value: Any) -> str:
 def _displayable(value: object) -> bool:
     if not isinstance(value, str) or not value:
         return False
+    # Reject compatibility slash glyphs *before* NFKC can turn them into
+    # an allowed semantic separator (e.g. FULLWIDTH SOLIDUS -> "/").
+    if any(char != "/" and unicodedata.normalize("NFKC", char) == "/"
+           for char in value):
+        return False
     normalized = unicodedata.normalize("NFKC", value)
-    return (not re.search(r"[/\\]|(?<![A-Za-z0-9])[A-Za-z]:", normalized)
-            and not any(unicodedata.category(char) in _CONTROL for char in value))
+    if any(unicodedata.category(char) in _CONTROL for char in normalized):
+        return False
+    # Mask only fixed VQS semantic grammars. A filename such as
+    # /var/private/plan.json or C:private.json is never an exemption.
+    remaining = _MOVE_OPTION.sub("option", _SEMANTIC_REF.sub("identifier", normalized))
+    return not ("\\" in remaining or "/" in remaining or _DRIVE_PATH.search(remaining)
+                or _ENCODED_SEPARATOR.search(remaining)
+                or any(char in _CONFUSABLE_SEPARATORS for char in remaining))
 
 
-def _portable_run_id(value: object) -> str | None:
+def _portable_run_id(value: object, *, max_bytes: int = 96) -> str | None:
     if not _displayable(value):
         return None
     assert isinstance(value, str)
     try:
-        return _name(value) if len(value.encode("utf-8")) <= 96 else None
+        return _name(value) if len(value.encode("utf-8")) <= max_bytes else None
     except ValueError:
         return None
 
@@ -81,7 +108,9 @@ def _adoption(payload: dict, questions: list[dict], blockers: list[dict], triage
         return None
     repair = next((run for run in payload["child_runs"]
                    if run["stage"] == "repair" and run["status"] == "completed"), None)
-    if repair and (rid := _portable_run_id(repair["run_id"])):
+    # The coordinator appends "-repair" to the <=96-byte parent ID. Its
+    # legitimate child can therefore exceed the parent's compact limit.
+    if repair and (rid := _portable_run_id(repair["run_id"], max_bytes=96 + len("-repair"))):
         return {"tool": "vqs_promote", "run_id": rid, "scope": "static",
                 "owner_approval_required": True}
     return None
@@ -110,7 +139,12 @@ def _project(payload: dict, reference: dict) -> dict:
     source_sha256, model_sha256 = ((source["source_sha256"], source["model_sha256"])
                                   if source["status"] == "verified" else (None, None))
     decision_source = triage.get("decision_source_sha256")
-    if outcome not in _OUTCOMES or (decision_source is not None and decision_source != source_sha256):
+    # A sealed blocked run may have a source digest in its decision triage
+    # even when run_start was blocked (e.g. no runtime model). Do not treat
+    # an unverified run-start identity as an attested digest to compare.
+    if outcome not in _OUTCOMES or (source["status"] == "verified"
+                                  and decision_source is not None
+                                  and decision_source != source_sha256):
         raise ValueError("unsupported result projection shape")
     collections = dict(zip(_COLLECTIONS, (needs_review, groups, evidence, files), strict=True))
     result = {"schema": SCHEMA, "tool": "vqs.run", "status": "verified", "reason_code": None,
@@ -137,7 +171,13 @@ def summarize_verified(envelope: dict, run_root: str | Path) -> dict:
     rid = _portable_run_id(envelope.get("run_id"))
     ref = envelope.get("result_ref")
     if ref is None:
-        return _blocked(rid, "receipt_missing")
+        # Invalid config/source arguments can block before a run directory
+        # exists. That is a preflight refusal, not a missing sealed receipt.
+        preflight = (envelope.get("tool") == "vqs.run"
+                     and envelope.get("verdict") == "blocked"
+                     and not envelope.get("run_dir")
+                     and not envelope.get("stages"))
+        return _blocked(rid, "preflight_blocked" if preflight else "receipt_missing")
     if rid is None:
         return _blocked(None, "unsupported_result_shape")
     try:

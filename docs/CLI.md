@@ -52,11 +52,18 @@ decision is correctly blocked, **not** proof of automatic repair success.
 
 The path-free `vqs.run-summary/2` view verifies the private run receipt before
 showing observed changes or owner questions. Its 6,000-byte UTF-8 budget
-preserves complete questions. `compact_overflow` and `private_details_required`
-return the verified `result_ref` and full collection counts and digests. Both
-use exit `2`. Use `vqs decisions template` with the original run root and
-`run_id` to retrieve the choices privately. Use `--report-out <file>` to save
-the complete private envelope for local auditing. [Receipt contract](RFC_149_RUN_RESULTS.md)
+preserves complete questions. Genuine VQS typography cohorts, cross-page
+visual identifiers and move option IDs remain readable; path-like private
+values and Unicode controls still fail closed. `compact_overflow` and
+`private_details_required` return the verified `result_ref` plus exact counts
+and digests, with exit `2`. A `preflight_blocked` reason means the supplied
+config/source was refused before creating a run; `receipt_missing` means an
+expected stored result reference is absent. Neither invents a `result_ref`.
+`status: verified` means the **receipt** was verified, not that the report
+passed quality or was approved. Use `vqs decisions template` with the original
+run root and `run_id` to retrieve choices privately. Use
+`--report-out <file>` to save the complete private envelope for local auditing.
+[Receipt contract](RFC_149_RUN_RESULTS.md)
 
 The clean wheel embeds the previously approved, SHA-attested Microsoft authoring
 skill. `vqs doctor` checks that skill and the pinned CLI together before an
