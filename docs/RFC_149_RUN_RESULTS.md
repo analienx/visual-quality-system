@@ -190,7 +190,7 @@ The following proposal leaves the private receipt producer and reader intact.
 | `decision_source_sha256` | Digest required by `vqs.decision-answers/1`, or null |
 | `adopt` | Null or `{tool: vqs_promote, run_id, scope: static, owner_approval_required: true}` for a verified repair child of a stored `static` run only. The caller reuses the invocation's private run root |
 | `counts`, `digests` | Both objects have exactly `needs_review`, `decision_groups`, `evidence_blockers`, and `changes`. Counts are nonnegative integers. Digests are lowercase SHA-256 |
-| `reason_code` | Null, `receipt_missing`, `receipt_unverifiable`, `unsupported_result_shape`, `unsafe_display_fields`, or `response_over_budget` |
+| `reason_code` | Null, `preflight_blocked`, `receipt_missing`, `receipt_unverifiable`, `unsupported_result_shape`, `unsafe_display_fields`, or `response_over_budget` |
 
 All listed keys appear in every response. Except for explicitly nullable
 fields, all leaf strings and collections are required. Enforce the existing
@@ -208,24 +208,39 @@ file rows from both the projection and its aggregate.
 Both surfaces use the same allowlist and emit no filesystem paths in display
 fields. The fixed `result_ref.path` is the literal receipt name `result.json`.
 Do not copy exception messages, source or candidate paths, raw notes, plans,
-JSON-pointer values, raw answers, shell commands or status prose. A question
-or option is displayable only with no slash or backslash, drive prefix,
-Unicode controls, bidi format characters or line/paragraph separators. Treat
-embedded path position and malformed text as unsafe. A failing display field
-suppresses the full set of detailed rows, rather than altering the choice.
+JSON-pointer values, raw answers, shell commands or status prose. Display fields reject absolute, drive-qualified, home-relative, traversal and
+unrecognized relative paths, backslashes, Unicode controls, bidi format
+characters and line/paragraph separators (also after Unicode NFKC normalization).
+The only forward-slash exemptions are **specific VQS semantic grammars**:
+typography cohorts such as `pivotTable/grid.textSize` and
+`card/labels.fontSize`, and cross-page visual references where one identifier
+is a long hexadecimal ID, such as `Executive_overview/364c01f845a43686f504`
+or `d9bc3b8f90439bcc/what-drives-sales`. The colon-delimited generated
+geometry option `move:card1:x:320` is similarly allowed without admitting
+Windows drive-relative paths such as `C:private.json`. All other slash or
+drive-like strings remain unsafe, including embedded paths. A failing display
+field suppresses the complete set of detailed rows, never alters a choice.
 
 ### Response states
 
 | Status | Reason | Identity and aggregates | Details and adoption | Verdict and CLI exit |
 | --- | --- | --- | --- | --- |
 | `verified` | null | Verified reference, available digests, original aggregates | All projected lists. `adopt` is conditional | Stored verdict and outcome. `pass` 0, `fail` 1, `blocked` 2 |
-| `blocked` | `receipt_missing` for absent reference, `receipt_unverifiable` for verification failure, `unsupported_result_shape` for invalid enum, output shape, or compact-safe run ID | Safe invocation ID if available, otherwise null. Null reference and source/model/decision digests. Zero counts and empty-array digests | Empty lists, unavailable changes, null `adopt` | `blocked`, `blocked`, 2 |
+| `blocked` | `preflight_blocked` for validation blocked *before* any run directory exists; `receipt_missing` for absent result reference on an existing run; `receipt_unverifiable` for verification failure; `unsupported_result_shape` for invalid enum, output shape, or compact-safe parent run ID | Safe invocation ID if available, otherwise null. Null reference and source/model/decision digests. Zero counts and empty-array digests | Empty lists, unavailable changes, null `adopt` | `blocked`, `blocked`, 2 |
 | `private_details_required` | `unsafe_display_fields` | Verified reference, available digests, original aggregates | Empty lists, unavailable changes, null `adopt` | `blocked`, `blocked`, 2 |
 | `compact_overflow` | `response_over_budget` | Verified reference, available digests, original aggregates | Empty lists, unavailable changes, null `adopt` | `blocked`, `blocked`, 2 |
 
 The budget is 6,000 bytes for indented UTF-8 JSON and its ending LF. If the
 complete safe response exceeds it, apply the overflow state above. Define a
-bounded compact run ID of at most 96 UTF-8 bytes so every fallback can fit.
+bounded compact **parent** run ID of at most 96 UTF-8 bytes so every fallback
+can fit. The coordinator's sealed repair child adds `-repair`, so adoption
+may safely carry a child ID up to 103 UTF-8 bytes; validate it as a physical
+single path segment, not against the parent's 96-byte projection ceiling.
+A verified stored receipt with a blocked/unavailable run-start source identity
+keeps its independently verified `result_ref` and aggregate evidence, while
+`source_sha256`/`model_sha256` are null. A triage decision digest from such
+a receipt is not independent source attestation. `status: verified` describes
+the **receipt**, never implies report acceptance.
 Apply display safety before size overflow. Adoption guidance requires current
 source, model where applicable, and candidate identities, verified changes,
 a sealed repair child, stored acceptance, no unresolved or deferred owner
