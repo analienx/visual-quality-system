@@ -123,6 +123,14 @@ Adopting is the owner's call. It re-checks both digests, replaces the original
 report and keeps it as `<report>.vqs-backup`. Static scope is still not native
 Desktop, G2/G4 or G6 acceptance.
 
+**Windows shell:** The generated adoption command is quoted for **PowerShell**,
+not **Command Prompt** (`cmd.exe`). Paste it into PowerShell, preserving the
+generated quoting; do not silently reinterpret its owner-approval text in a
+different shell. If using another shell, compose a new command with that
+shell's own quoting and verify the run root, child run ID and owner approval
+before executing. Do not copy private source paths from the compact result:
+they are available only in the sealed local evidence.
+
 ### Outcomes
 
 | Outcome | Meaning |
