@@ -101,7 +101,12 @@ def owner_decisions_and_gate(vqs: Path, project: Path, pbip_file: str,
     _, blocked = json_command(
         [str(vqs), "fix", str(project / pbip_file), "--run-root", str(runs),
          "--run-id", "d1"], private, env, allowed=(2,), timeout=120)
-    require(blocked["verdict"] == "blocked" and blocked["candidate"] is None,
+    require(blocked["schema"] == "vqs.run-summary/2"
+            and blocked["status"] == "verified"
+            and blocked["verdict"] == "blocked"
+            and blocked["adopt"] is None
+            and blocked["result_ref"] is not None
+            and blocked["changes"]["files"] == [],
             f"unseen report must block without a candidate: {blocked}")
     questions = blocked.get("needs_review") or []
     require(bool(questions), "blocked run exposed no answerable question")
@@ -134,10 +139,20 @@ def owner_decisions_and_gate(vqs: Path, project: Path, pbip_file: str,
             "fixture offered no typed size option; revisit this proof")
 
     # 4. The answered run produces a verified candidate, changes and adopt.
-    _, answered = json_command(
+    answered_path = private / "answered-full-envelope.json"
+    _, compact_answered = json_command(
         [str(vqs), "fix", str(project / pbip_file), "--run-root", str(runs),
-         "--run-id", "d2", "--decisions", str(answers_path)],
+         "--run-id", "d2", "--decisions", str(answers_path),
+         "--report-out", str(answered_path)],
         private, env, allowed=(0,), timeout=180)
+    require(compact_answered["schema"] == "vqs.run-summary/2"
+            and compact_answered["status"] == "verified"
+            and compact_answered["verdict"] == "pass"
+            and compact_answered["adopt"]["tool"] == "vqs_promote"
+            and compact_answered["result_ref"] is not None
+            and "candidate" not in compact_answered,
+            f"public answered result is not a verified compact candidate: {compact_answered}")
+    answered = json.loads(answered_path.read_text(encoding="utf-8"))
     require(answered["verdict"] == "pass", f"answered run not accepted: {answered}")
     changes = answered.get("changes") or []
     require(bool(changes), f"answered run reported no changes: {answered}")
@@ -165,11 +180,16 @@ def owner_decisions_and_gate(vqs: Path, project: Path, pbip_file: str,
     doc = json.loads(original_bytes.decode("utf-8-sig"))
     doc["_vqsStaleProbe"] = True
     victim.write_text(json.dumps(doc), encoding="utf-8")
-    _, stale = json_command(
+    stale_private_path = private / "stale-full-envelope.json"
+    _, stale_compact = json_command(
         [str(vqs), "fix", str(project / pbip_file), "--run-root", str(runs),
-         "--run-id", "d3", "--decisions", str(answers_path)],
+         "--run-id", "d3", "--decisions", str(answers_path),
+         "--report-out", str(stale_private_path)],
         private, env, allowed=(2,), timeout=120)
-    require(stale["verdict"] == "blocked", f"stale answers were accepted: {stale}")
+    require(stale_compact["verdict"] == "blocked"
+            and stale_compact["adopt"] is None,
+            f"stale answers were accepted: {stale_compact}")
+    stale = json.loads(stale_private_path.read_text(encoding="utf-8"))
     require(any("different source revision" in str(reason)
                 for reason in stale.get("blocked_reasons") or []),
             f"stale refusal does not name the revision mismatch: {stale}")
@@ -255,9 +275,14 @@ def owner_decisions_and_gate(vqs: Path, project: Path, pbip_file: str,
         [str(vqs), "fix", str(adopt_copy / pbip_file), "--run-root", str(arun),
          "--run-id", "a2", "--decisions", str(a_answers)],
         private, env, allowed=(0,), timeout=180)
+    require(a_done["schema"] == "vqs.run-summary/2"
+            and a_done["status"] == "verified"
+            and a_done["adopt"]["tool"] == "vqs_promote"
+            and a_done["adopt"]["owner_approval_required"] is True,
+            f"compact adoption must be an explicit owner action: {a_done}")
     pre_adopt = fingerprint(adopt_copy)
     run([str(vqs), "promote", "--run-root", str(arun), "--run-id",
-         str(a_done["adopt"]["mcp"]["run_id"]), "--owner-approval",
+         str(a_done["adopt"]["run_id"]), "--owner-approval",
          "installed-wheel release gate: disposable copy", "--scope", "static"],
         private, env, allowed=(0,), timeout=150)
     backups = list(adopt_copy.glob("*.vqs-backup"))
@@ -378,10 +403,17 @@ def main() -> int:
         [str(vqs), "fix", str(clean / pbip_file),
          "--run-root", str(private / "runs"), "--run-id", "clean-no-candidate"],
         private, env, allowed=(2,), timeout=110)
-    require(result["verdict"] == "blocked" and result["candidate"] is None,
+    require(result["schema"] == "vqs.run-summary/2"
+            and result["status"] == "verified"
+            and result["verdict"] == "blocked"
+            and result["result_ref"] is not None
+            and result["adopt"] is None
+            and result["changes"]["files"] == [],
             f"source-ambiguous report must block without speculative candidate: {result}")
     require(len(result["needs_review"]) >= 2,
-            f"expected owner-evidence design decisions, got {result}")
+            f"compact output must preserve owner-evidence decisions: {result}")
+    require("candidate" not in result and "run_dir" not in result,
+            "compact CLI output leaked private full-envelope paths")
     require(fingerprint(clean) == clean_digest, "negative control modified original project")
 
     seeded = private / "seeded overlap project"
@@ -394,11 +426,19 @@ def main() -> int:
                       encoding="utf-8")
     seeded_before = fingerprint(seeded)
     full_path = evidence / "seeded-full-envelope.json"
-    exit_code, fixed = json_command(
+    exit_code, compact_fixed = json_command(
         [str(vqs), "fix", str(seeded / pbip_file),
          "--run-root", str(private / "runs"), "--run-id", "seeded-positive",
          "--report-out", str(full_path)],
         private, env, allowed=(1,), timeout=160)
+    require(compact_fixed["schema"] == "vqs.run-summary/2"
+            and compact_fixed["status"] == "verified"
+            and compact_fixed["verdict"] == "fail"
+            and compact_fixed["result_ref"] is not None
+            and "candidate" not in compact_fixed
+            and "run_dir" not in compact_fixed,
+            f"public fix output is not the path-free compact contract: {compact_fixed}")
+    fixed = json.loads(full_path.read_text(encoding="utf-8"))
     require(exit_code == 1 and fixed["verdict"] == "fail"
             and fixed["outcome"] == "improved_not_accepted",
             f"expected proven improvement with still-open unrelated findings: {fixed}")
@@ -422,7 +462,7 @@ def main() -> int:
     require(all(stages.get(stage) == "pass" for stage in
                 ("inspect", "review", "propose", "repair", "verify", "remeasure")),
             f"not every required static repair gate passed: {stages}")
-    require(len(json.dumps(fixed).encode("utf-8")) < 6000,
+    require(len(json.dumps(compact_fixed, indent=2, ensure_ascii=False).encode("utf-8")) + 1 <= 6000,
             "compact CLI output grew beyond the agent context budget")
     # v0.1.2: the owner-decision, gate and explicit-adoption chain, on the
     # installed wheel and on its own disposable copy of the fictional report.
@@ -447,9 +487,12 @@ def main() -> int:
     _, negative = json_command(
         [str(vqs), "fix", str(malformed), "--run-root", str(private / "runs")],
         private, env, allowed=(2,), timeout=30)
-    require(negative["verdict"] == "blocked"
-            and "2 report folders" in " ".join(negative["blocked_reasons"]),
-            "ambiguous project must be refused")
+    require(negative["schema"] == "vqs.run-summary/2"
+            and negative["verdict"] == "blocked"
+            and negative["reason_code"] == "preflight_blocked"
+            and negative["result_ref"] is None
+            and negative["adopt"] is None,
+            f"ambiguous project must fail preflight without a receipt: {negative}")
 
     modern_meta = {
         "io.modelcontextprotocol/protocolVersion": "2026-07-28",
