@@ -653,7 +653,7 @@ def test_definition_pbir_is_read_once_binding_model_and_manifest(
     ("saved_observed_epoch", float("inf")),
     ("saved_observed_epoch", json.loads("1e309")),
     ("saved_observed_epoch", 1e100),
-    ("saved_observed_epoch", time.time() + 60),
+    ("saved_observed_epoch", "future_60s"),
     ("saved_observed_epoch", float("nan")),
     ("saved_observed_epoch", 10**400),
     ("save_start_epoch", float("-inf")),
@@ -666,7 +666,7 @@ def test_nonfinite_or_overflowing_timestamps_block_without_crashing(
 ):
     project, pid, created, witness, *_ = native_witness
     tampered = copy.deepcopy(witness)
-    tampered[field] = bad_value
+    tampered[field] = time.time() + 60 if bad_value == "future_60s" else bad_value
     ok, reason, detail = verify(project, pid, created, tampered)
     assert ok is False
     assert detail == {}
