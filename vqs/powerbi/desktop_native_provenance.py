@@ -94,13 +94,21 @@ def metadata_source(project: Path) -> dict[str, str]:
 
 
 def _equivalent_json(before: str, after: str) -> bool:
-    original = json.loads(before)
-    saved = json.loads(after)
+    try:
+        original = _strict_json_load(before)
+        saved = _strict_json_load(after)
+    except (ValueError, TypeError):
+        return False
     if not isinstance(original, dict) or not isinstance(saved, dict):
         return False
     original.pop("$schema", None)
     saved.pop("$schema", None)
-    return original == saved
+    return (
+        json.dumps(original, sort_keys=True, separators=(",", ":"),
+                   ensure_ascii=False, allow_nan=False)
+        == json.dumps(saved, sort_keys=True, separators=(",", ":"),
+                      ensure_ascii=False, allow_nan=False)
+    )
 
 
 def _is_native_visual_json(rel: str) -> bool:
@@ -181,19 +189,31 @@ def _presave_visual_display_renames(
             raise ValueError("pre-Save visual text does not match prior content hash")
         doc = _strict_json_load(raw)
         if not isinstance(doc, dict):
+            raise TypeError("pre-Save visual definition is not a JSON object")
+        visual = doc.get("visual")
+        if not isinstance(visual, dict):
+            raise TypeError("pre-Save visual object is missing or malformed")
+        if "query" not in visual:
             continue
-        query_state = doc.get("visual", {}).get("query", {}).get("queryState", {})
+        query = visual.get("query")
+        if not isinstance(query, dict):
+            raise TypeError("pre-Save visual query is malformed")
+        if "queryState" not in query:
+            continue
+        query_state = query.get("queryState")
         if not isinstance(query_state, dict):
-            continue
+            raise TypeError("pre-Save visual queryState is malformed")
         for role_spec in query_state.values():
             if not isinstance(role_spec, dict):
+                raise TypeError("pre-Save visual role definition is malformed")
+            if "projections" not in role_spec:
                 continue
             projections = role_spec.get("projections")
             if not isinstance(projections, list):
-                continue
+                raise TypeError("pre-Save visual projections is malformed")
             for proj in projections:
                 if not isinstance(proj, dict):
-                    continue
+                    raise TypeError("pre-Save visual projection is malformed")
                 display = proj.get("displayName")
                 field = proj.get("field")
                 if not isinstance(display, str) or not display or not isinstance(field, dict):
@@ -203,13 +223,47 @@ def _presave_visual_display_renames(
                     if not isinstance(spec, dict):
                         continue
                     prop = spec.get("Property")
-                    entity = (spec.get("Expression", {})
-                              .get("SourceRef", {})
-                              .get("Entity"))
+                    expr = spec.get("Expression")
+                    if not isinstance(expr, dict):
+                        continue
+                    source_ref = expr.get("SourceRef")
+                    if not isinstance(source_ref, dict):
+                        continue
+                    entity = source_ref.get("Entity")
                     if (isinstance(entity, str) and entity
                             and isinstance(prop, str) and prop):
                         renames.add((entity, prop, display))
     return renames
+
+
+def _verify_presave_qna_enabled(
+    project: Path,
+    model: Path,
+    before: Mapping[str, Any],
+    current: Mapping[str, Any],
+    metadata_pre: Mapping[str, str],
+) -> None:
+    """Require strict boolean qnaEnabled=true in pre-Save definition.pbism."""
+    pbism = model / "definition.pbism"
+    pbism_rel = pbism.relative_to(project).as_posix()
+    if pbism_rel not in before or pbism_rel not in current:
+        raise ValueError("added Q&A culture requires pre-Save definition.pbism")
+    if pbism_rel in metadata_pre:
+        raw_pbism = metadata_pre[pbism_rel]
+    elif before[pbism_rel]["sha256"] == current[pbism_rel]["sha256"]:
+        raw_pbism = pbism.read_bytes().decode("utf-8")
+    else:
+        raise ValueError("changed definition.pbism missing pre-Save metadata snapshot")
+    encoded = raw_pbism.encode("utf-8")
+    if (hashlib.sha256(encoded).hexdigest() != before[pbism_rel]["sha256"]
+            or len(encoded) != before[pbism_rel]["size"]):
+        raise ValueError("pre-Save definition.pbism fingerprint mismatch")
+    doc = _strict_json_load(raw_pbism)
+    if not isinstance(doc, dict):
+        raise TypeError("pre-Save definition.pbism is not a JSON object")
+    settings = doc.get("settings")
+    if not isinstance(settings, dict) or settings.get("qnaEnabled") is not True:
+        raise ValueError("added Q&A culture requires pre-Save qnaEnabled: true in definition.pbism")
 
 
 def _verify_qna_visual_column_rename_culture(
@@ -365,17 +419,23 @@ def verify(
         metadata_pre = witness.get("metadata_before")
         metadata_post = witness.get("metadata_after")
         current_metadata = metadata_source(project)
-        expected_metadata = {p.relative_to(project).as_posix()
-                             for p in _metadata_pair(project)}
+        required_metadata = {
+            wrapper.relative_to(project).as_posix(),
+            (report / "definition.pbir").relative_to(project).as_posix(),
+        }
+        allowed_metadata = {p.relative_to(project).as_posix()
+                            for p in _metadata_pair(project)}
         if (not isinstance(metadata_pre, Mapping) or
                 not isinstance(metadata_post, Mapping) or
-                set(metadata_pre) != expected_metadata or
-                set(metadata_post) != expected_metadata or
-                dict(metadata_post) != current_metadata):
+                set(metadata_pre) != set(metadata_post) or
+                not required_metadata.issubset(set(metadata_pre)) or
+                not set(metadata_pre).issubset(allowed_metadata)):
             raise ValueError("native Save metadata files/contents changed")
-        for rel in expected_metadata:
+        recorded_metadata = set(metadata_pre)
+        for rel in recorded_metadata:
             if (not isinstance(metadata_pre[rel], str) or
                     not isinstance(metadata_post[rel], str) or
+                    metadata_post[rel] != current_metadata.get(rel) or
                     hashlib.sha256(metadata_pre[rel].encode("utf-8")).hexdigest()
                     != before[rel]["sha256"] or
                     hashlib.sha256(metadata_post[rel].encode("utf-8")).hexdigest()
@@ -403,6 +463,7 @@ def verify(
         added_qna_locales: set[str] = set()
         added_qna_cultures: list[str] = []
         if added_files:
+            _verify_presave_qna_enabled(project, model, before, current, metadata_pre)
             allowed_renames = _presave_visual_display_renames(visual_before, before)
             for rel in added_files:
                 locale = _qna_culture_locale(rel, model.name)
@@ -427,8 +488,9 @@ def verify(
             if rel in added_qna_cultures:
                 continue
             prior = before[rel]
-            if prior["sha256"] != info["sha256"]:
-                if rel in expected_metadata:
+            file_changed = prior["sha256"] != info["sha256"]
+            if file_changed:
+                if rel in recorded_metadata:
                     if not _equivalent_json(metadata_pre[rel], metadata_post[rel]):
                         raise ValueError("native Save modified metadata semantics")
                     changed.append(rel)
@@ -477,9 +539,14 @@ def verify(
                 else:
                     raise ValueError("native Save changed report/model source content")
             mtime = float(info["mtime_ns"]) / 1e9
-            if mtime > created + 1 and not (
+            if file_changed:
+                if not (start_epoch - 2 <= mtime <= end_epoch + 2):
+                    raise ValueError("changed source timestamp outside witnessed native Save interval")
+            elif mtime > created + 1 and not (
                     start_epoch - 2 <= mtime <= end_epoch + 2):
                 raise ValueError("source changed outside witnessed native Save interval")
+        if added_qna_locales and not qna_model_ref_updates:
+            raise ValueError("added Q&A culture lacks matching model.tmdl reference update")
         details = {
             "native_save_witness_verified": True,
             "saved_source_file_count": len(current),

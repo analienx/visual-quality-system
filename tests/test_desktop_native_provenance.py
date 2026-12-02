@@ -241,10 +241,54 @@ def test_pbism_schema_strip_is_allowed_but_semantic_change_blocks(native_witness
 
     # Negative control: substantive setting change in definition.pbism must fail closed.
     mutated = json.dumps({"version": "4.2", "settings": {"qnaEnabled": False}}, indent=2)
-    pbism.write_text(mutated, encoding="utf8")
+    pbism.write_text(mutated, encoding="utf8", newline="\n")
     os.utime(pbism, (created + 4.5, created + 4.5))
     witness["manifest_after"] = snapshot(project)
     witness["metadata_after"] = metadata_source(project)
+    assert verify(project, pid, created, witness)[0] is False
+
+    # Negative control (P1): boolean true -> integer 1 must fail closed.
+    int_mutated = json.dumps({"version": "4.2", "settings": {"qnaEnabled": 1}}, indent=2)
+    pbism.write_text(int_mutated, encoding="utf8", newline="\n")
+    os.utime(pbism, (created + 4.5, created + 4.5))
+    witness["manifest_after"] = snapshot(project)
+    witness["metadata_after"] = metadata_source(project)
+    assert verify(project, pid, created, witness)[0] is False
+
+    # Negative control (P1): duplicate keys in definition.pbism must fail closed.
+    dup_mutated = '{"version": "4.2", "settings": {"qnaEnabled": false, "qnaEnabled": true}}'
+    pbism.write_text(dup_mutated, encoding="utf8", newline="\n")
+    os.utime(pbism, (created + 4.5, created + 4.5))
+    witness["manifest_after"] = snapshot(project)
+    witness["metadata_after"] = metadata_source(project)
+    assert verify(project, pid, created, witness)[0] is False
+
+
+def test_legacy_v1_receipt_passes_when_pbism_is_unchanged_and_blocks_if_changed(native_witness):
+    project, pid, created, witness, *_ = native_witness
+    pbism = project / "Example.SemanticModel" / "definition.pbism"
+    pbism_text = json.dumps({
+        "$schema": "https://developer.microsoft.com/json-schemas/fabric/item/semanticModel/definitionProperties/1.0.0/schema.json",
+        "version": "4.2",
+        "settings": {"qnaEnabled": True},
+    }, indent=2) + "\n"
+    pbism.write_text(pbism_text, encoding="utf8", newline="\n")
+    os.utime(pbism, (created - 1, created - 1))
+    rel = pbism.relative_to(project).as_posix()
+    # Legacy v1 receipt includes definition.pbism in manifests but NOT in metadata_before/after.
+    snap = snapshot(project)
+    witness["manifest_before"][rel] = snap[rel]
+    witness["manifest_after"][rel] = snap[rel]
+    assert rel not in witness["metadata_before"]
+    assert rel not in witness["metadata_after"]
+
+    ok, reason, _detail = verify(project, pid, created, witness)
+    assert ok, reason
+
+    # If definition.pbism changes without being recorded in metadata_before/after, fail closed.
+    pbism.write_text('{"version": "4.2", "settings": {"qnaEnabled": true}}', encoding="utf8", newline="\n")
+    os.utime(pbism, (created + 4.5, created + 4.5))
+    witness["manifest_after"] = snapshot(project)
     assert verify(project, pid, created, witness)[0] is False
 
 
@@ -273,8 +317,14 @@ def test_registered_resource_json_reserialization_and_negative_controls(native_w
     assert verify(project, pid, created, no_before)[0] is False
 
     # Negative control 2: changing a color value must fail closed.
-    theme.write_text('{"name":"Contoso","dataColors":["#999999"]}', encoding="utf8")
+    theme.write_text('{"name":"Contoso","dataColors":["#999999"]}', encoding="utf8", newline="\n")
     os.utime(theme, (created + 4.5, created + 4.5))
+    witness["manifest_after"] = snapshot(project)
+    assert verify(project, pid, created, witness)[0] is False
+
+    # Negative control 3 (P2): changed resource keeping pre-launch mtime must fail closed.
+    theme.write_text(original.rstrip("\n"), encoding="utf8", newline="\n")
+    os.utime(theme, (created - 1, created - 1))
     witness["manifest_after"] = snapshot(project)
     assert verify(project, pid, created, witness)[0] is False
 
@@ -317,13 +367,32 @@ def _witness_with_qna_visual_column_rename(native_witness):
     model_tmdl.write_text(model_before_text, encoding="utf8", newline="\n")
     os.utime(model_tmdl, (created - 1, created - 1))
 
+    pbism = project / "Example.SemanticModel" / "definition.pbism"
+    pbism_before_text = json.dumps({
+        "$schema": "https://developer.microsoft.com/json-schemas/fabric/item/semanticModel/definitionProperties/1.0.0/schema.json",
+        "version": "4.2",
+        "settings": {"qnaEnabled": True},
+    }, indent=2) + "\n"
+    pbism.write_text(pbism_before_text, encoding="utf8", newline="\n")
+    os.utime(pbism, (created - 1, created - 1))
+
     vis_rel = visual.relative_to(project).as_posix()
     model_rel = model_tmdl.relative_to(project).as_posix()
+    pbism_rel = pbism.relative_to(project).as_posix()
     snap_pre = snapshot(project)
     witness["manifest_before"][vis_rel] = snap_pre[vis_rel]
     witness["manifest_before"][model_rel] = snap_pre[model_rel]
+    witness["manifest_before"][pbism_rel] = snap_pre[pbism_rel]
+    witness["metadata_before"][pbism_rel] = pbism_before_text
     witness["visual_json_before"] = {vis_rel: visual_text}
     witness["model_tmdl_before"] = {model_rel: model_before_text}
+
+    pbism.write_text(json.dumps({
+        "version": "4.2",
+        "settings": {"qnaEnabled": True},
+    }, indent=2), encoding="utf8", newline="\n")
+    os.utime(pbism, (created + 4.5, created + 4.5))
+    witness["metadata_after"] = metadata_source(project)
 
     culture_path = (project / "Example.SemanticModel" / "definition"
                     / "cultures" / "en-US.tmdl")
@@ -392,6 +461,9 @@ def test_qna_visual_column_rename_culture_addition_is_verified(native_witness):
     "extra_non_culture_file",
     "missing_model_before",
     "stale_culture_mtime",
+    "qna_disabled",
+    "qna_int_one",
+    "zero_model_ref_update",
 ])
 def test_qna_culture_negative_controls_fail_closed(native_witness, tamper):
     project, pid, created, witness, culture_path, model_tmdl = (
@@ -401,6 +473,7 @@ def test_qna_culture_negative_controls_fail_closed(native_witness, tamper):
         culture_path.write_text(
             culture_path.read_text(encoding="utf8").replace('"Sales":', '"Revenue":'),
             encoding="utf8",
+            newline="\n",
         )
         os.utime(culture_path, (created + 4.5, created + 4.5))
     elif tamper == "wrong_agent":
@@ -409,37 +482,83 @@ def test_qna_culture_negative_controls_fail_closed(native_witness, tamper):
                 "PowerBI.VisualColumnRename", "ManualEdit",
             ),
             encoding="utf8",
+            newline="\n",
         )
         os.utime(culture_path, (created + 4.5, created + 4.5))
     elif tamper == "non_generated_state":
         culture_path.write_text(
             culture_path.read_text(encoding="utf8").replace('"Generated"', '"Approved"'),
             encoding="utf8",
+            newline="\n",
         )
         os.utime(culture_path, (created + 4.5, created + 4.5))
     elif tamper == "extra_model_line":
         model_tmdl.write_text(
             model_tmdl.read_text(encoding="utf8") + "ref table 'Injected'\n",
             encoding="utf8",
+            newline="\n",
         )
         os.utime(model_tmdl, (created + 4.5, created + 4.5))
     elif tamper == "altered_existing_model_line":
         model_tmdl.write_text(
             model_tmdl.read_text(encoding="utf8").replace("Fact Sales", "Fact Other"),
             encoding="utf8",
+            newline="\n",
         )
         os.utime(model_tmdl, (created + 4.5, created + 4.5))
     elif tamper == "extra_non_culture_file":
         evil = project / "Example.SemanticModel" / "definition" / "tables" / "Evil.tmdl"
         evil.parent.mkdir(parents=True)
-        evil.write_text("table Evil\n", encoding="utf8")
+        evil.write_text("table Evil\n", encoding="utf8", newline="\n")
         os.utime(evil, (created + 4.5, created + 4.5))
     elif tamper == "missing_model_before":
         witness["model_tmdl_before"] = {}
     elif tamper == "stale_culture_mtime":
         os.utime(culture_path, (created - 50, created - 50))
+    elif tamper in ("qna_disabled", "qna_int_one"):
+        pbism = project / "Example.SemanticModel" / "definition.pbism"
+        pbism_rel = pbism.relative_to(project).as_posix()
+        val = False if tamper == "qna_disabled" else 1
+        pbism_before = json.dumps({"$schema": "canonical", "version": "4.2", "settings": {"qnaEnabled": val}})
+        pbism_after = json.dumps({"version": "4.2", "settings": {"qnaEnabled": val}})
+        pbism.write_text(pbism_before, encoding="utf8", newline="\n")
+        os.utime(pbism, (created - 1, created - 1))
+        witness["manifest_before"][pbism_rel] = snapshot(project)[pbism_rel]
+        witness["metadata_before"][pbism_rel] = pbism_before
+        pbism.write_text(pbism_after, encoding="utf8", newline="\n")
+        os.utime(pbism, (created + 4.5, created + 4.5))
+        witness["metadata_after"] = metadata_source(project)
+    elif tamper == "zero_model_ref_update":
+        model_rel = model_tmdl.relative_to(project).as_posix()
+        model_tmdl.write_text(witness["model_tmdl_before"][model_rel], encoding="utf8", newline="\n")
+        os.utime(model_tmdl, (created - 1, created - 1))
     witness["manifest_after"] = snapshot(project)
     assert verify(project, pid, created, witness)[0] is False
+
+
+@pytest.mark.parametrize("malformed_visual", [
+    '{"visual": null}',
+    '{"visual": {"query": null}}',
+    '{"visual": {"query": {"queryState": []}}}',
+])
+def test_malformed_presave_visual_blocks_without_crashing(native_witness, malformed_visual):
+    project, pid, created, witness, _culture_path, _model_tmdl = (
+        _witness_with_qna_visual_column_rename(native_witness)
+    )
+    bad = (project / "Example.Report" / "definition" / "pages"
+           / "Stores_customers" / "visuals" / "bad-vis" / "visual.json")
+    bad.parent.mkdir(parents=True)
+    bad.write_text(malformed_visual, encoding="utf8", newline="\n")
+    os.utime(bad, (created - 1, created - 1))
+    rel = bad.relative_to(project).as_posix()
+    snap = snapshot(project)
+    witness["manifest_before"][rel] = snap[rel]
+    witness["manifest_after"][rel] = snap[rel]
+    witness["visual_json_before"][rel] = malformed_visual
+    ok, reason, detail = verify(project, pid, created, witness)
+    assert ok is False
+    assert detail == {}
+    assert reason
 
 
 def test_windows_save_uia_script_resolves_unique_pid_window_by_title():
