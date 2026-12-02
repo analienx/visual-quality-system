@@ -11,6 +11,7 @@ import json
 import math
 import os
 import re
+import time
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -20,6 +21,10 @@ from vqs.powerbi.desktop_source import local_semantic_model, project_artifacts
 SCHEMA = "vqs.native-desktop-saved-source/1"
 _LOCALE_RE = re.compile(r"^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$")
 _QNA_VERSION_RE = re.compile(r"^\d+(?:\.\d+){1,3}$")
+_VALID_VISUAL_GROUP_MODES = frozenset({"ScaleMode", "ScrollMode"})
+_HASH_CHUNK_BYTES = 65536
+_CLOCK_SKEW_SECONDS = 5.0
+_MAX_SAVE_DURATION_SECONDS = 300.0
 
 
 def _finite_number(value: Any, label: str) -> float:
@@ -35,11 +40,40 @@ def _finite_number(value: Any, label: str) -> float:
     return num
 
 
-def source_files(project: Path) -> list[Path]:
-    wrapper, report = project_artifacts(project)
-    model, reference = local_semantic_model(project, report, wrapper)
-    if reference != "byPath_source_checked" or model is None:
+def _resolve_model_from_pbir_bytes(
+    project: Path, report: Path, pbir_bytes: bytes,
+) -> Path:
+    """Resolve the declared local byPath semantic model from exact PBIR bytes."""
+    try:
+        info = _strict_json_load(pbir_bytes.decode("utf-8-sig"))
+        dataset = info["datasetReference"]
+    except (ValueError, KeyError, TypeError) as exc:
+        raise ValueError("report dataset reference unreadable") from exc
+    if not isinstance(dataset, dict):
+        raise TypeError("report dataset reference is not an object")
+    if "byConnection" in dataset and "byPath" not in dataset:
         raise ValueError("native saved-source requires declared local byPath model")
+    path = dataset.get("byPath")
+    if not isinstance(path, dict) or not isinstance(path.get("path"), str):
+        raise TypeError("local dataset reference missing byPath")
+    value = path["path"].replace("\\", "/")
+    if not value.strip() or value.startswith("/") or ":" in value:
+        raise ValueError("invalid or absolute byPath dataset reference")
+    target = report.joinpath(*value.split("/"))
+    if target.is_symlink():
+        raise ValueError("dataset byPath is symlinked")
+    try:
+        resolved = target.resolve(strict=True)
+        parent = project.resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise ValueError("local byPath semantic model missing") from exc
+    if (resolved.parent != parent or not resolved.is_dir()
+            or not resolved.name.endswith(".SemanticModel")):
+        raise ValueError("dataset byPath escapes project or is not a semantic-model directory")
+    return resolved
+
+
+def _iter_project_files(wrapper: Path, report: Path, model: Path) -> list[Path]:
     files = [wrapper]
     for root in (report, model):
         for path in root.rglob("*"):
@@ -53,31 +87,103 @@ def source_files(project: Path) -> list[Path]:
             if root == model and path.name == ".platform":
                 continue
             files.append(path)
-    return sorted(files, key=lambda path: path.relative_to(project).as_posix())
+    return files
 
 
-def _snapshot_with_bytes(
+def source_files(project: Path) -> list[Path]:
+    wrapper, report = project_artifacts(project)
+    model, reference = local_semantic_model(project, report, wrapper)
+    if reference != "byPath_source_checked" or model is None:
+        raise ValueError("native saved-source requires declared local byPath model")
+    return sorted(
+        _iter_project_files(wrapper, report, model),
+        key=lambda path: path.relative_to(project).as_posix(),
+    )
+
+
+def _snapshot_project(
     project: Path,
-) -> tuple[dict[str, dict[str, int | str]], dict[str, bytes]]:
-    """Read each tracked source file exactly once to bind hashes and inspected bytes."""
+    *,
+    before_manifest: Mapping[str, Any] | None = None,
+    collect_bytes: bool = False,
+) -> tuple[
+    Path, Path, Path, str,
+    dict[str, dict[str, int | str]],
+    dict[str, bytes],
+]:
+    """Read definition.pbir once to bind model selection and inventory; stream-hash files.
+
+    When ``collect_bytes`` is False (inventory-only ``snapshot()``), files are hashed in
+    64 KiB chunks with zero full-file buffering. When ``collect_bytes`` is True, bytes are
+    retained ONLY for core metadata files and files whose content hash differs from
+    ``before_manifest`` (or newly added inspectable files).
+    """
+    wrapper, report = project_artifacts(project)
+    pbir = report / "definition.pbir"
+    if pbir.is_symlink() or not pbir.is_file():
+        raise ValueError("native saved-source requires declared local byPath model")
+    with pbir.open("rb") as stream:
+        pbir_bytes = stream.read()
+        pbir_stat = os.fstat(stream.fileno())
+    model = _resolve_model_from_pbir_bytes(project, report, pbir_bytes)
+    pbir_resolved = pbir.resolve(strict=True)
+    wrapper_rel = wrapper.relative_to(project).as_posix()
+    pbir_rel = pbir.relative_to(project).as_posix()
+    pbism_rel = (model / "definition.pbism").relative_to(project).as_posix()
+    always_retain = {wrapper_rel, pbir_rel, pbism_rel}
+
+    files = sorted(
+        _iter_project_files(wrapper, report, model),
+        key=lambda path: path.relative_to(project).as_posix(),
+    )
     manifest: dict[str, dict[str, int | str]] = {}
-    raw_bytes: dict[str, bytes] = {}
-    for path in source_files(project):
+    retained: dict[str, bytes] = {}
+    for path in files:
         rel = path.relative_to(project).as_posix()
+        if path.resolve(strict=True) == pbir_resolved:
+            manifest[rel] = {
+                "sha256": hashlib.sha256(pbir_bytes).hexdigest(),
+                "size": len(pbir_bytes),
+                "mtime_ns": pbir_stat.st_mtime_ns,
+            }
+            if collect_bytes:
+                retained[rel] = pbir_bytes
+            continue
+        prior_entry = (before_manifest.get(rel)
+                       if isinstance(before_manifest, Mapping) else None)
+        prior_sha = (prior_entry.get("sha256")
+                     if isinstance(prior_entry, Mapping) else None)
+        may_inspect = collect_bytes and (
+            rel in always_retain
+            or _is_native_visual_json(rel)
+            or _is_registered_resource_json(rel)
+            or _is_model_tmdl(rel, model.name)
+            or _qna_culture_locale(rel, model.name) is not None
+        )
+        hasher = hashlib.sha256()
+        size = 0
+        buf = bytearray() if may_inspect else None
         with path.open("rb") as stream:
-            data = stream.read()
+            while chunk := stream.read(_HASH_CHUNK_BYTES):
+                hasher.update(chunk)
+                size += len(chunk)
+                if buf is not None:
+                    buf.extend(chunk)
             info = os.fstat(stream.fileno())
+        digest = hasher.hexdigest()
         manifest[rel] = {
-            "sha256": hashlib.sha256(data).hexdigest(),
-            "size": len(data),
+            "sha256": digest,
+            "size": size,
             "mtime_ns": info.st_mtime_ns,
         }
-        raw_bytes[rel] = data
-    return manifest, raw_bytes
+        if buf is not None and (rel in always_retain or digest != prior_sha):
+            retained[rel] = bytes(buf)
+        del buf
+    return wrapper, report, model, "byPath_source_checked", manifest, retained
 
 
 def snapshot(project: Path) -> dict[str, dict[str, int | str]]:
-    return _snapshot_with_bytes(project)[0]
+    return _snapshot_project(project, collect_bytes=False)[4]
 
 
 def content_identity(rows: Mapping[str, Any]) -> dict[str, tuple[str, int]]:
@@ -196,11 +302,7 @@ def _is_valid_visual_group(value: Any) -> bool:
     display_name = value.get("displayName")
     if not isinstance(display_name, str) or not display_name:
         return False
-    if "groupMode" in value:
-        group_mode = value["groupMode"]
-        if not isinstance(group_mode, str) or not group_mode:
-            return False
-    return True
+    return value.get("groupMode") in _VALID_VISUAL_GROUP_MODES
 
 
 def _strict_json_semantics(source: str, *, require_visual: bool = True) -> str:
@@ -431,14 +533,19 @@ def _verify_model_tmdl_culture_ref_append_only(
 def verify(
     project: Path, pid: int, created: float,
     witness: Mapping[str, Any],
+    *,
+    observed_now: float | None = None,
 ) -> tuple[bool, str, dict[str, Any]]:
     """Fail closed on stale files, different PIDs, substantive Save changes."""
     details: dict[str, Any] = {}
     try:
-        wrapper, report = project_artifacts(project)
-        model, reference = local_semantic_model(project, report, wrapper)
-        if reference != "byPath_source_checked" or model is None:
-            raise ValueError("local byPath semantic model not verified")
+        before = witness.get("manifest_before")
+        after = witness.get("manifest_after")
+        if not isinstance(before, Mapping) or not isinstance(after, Mapping):
+            raise TypeError("missing complete source inventories")
+        wrapper, report, model, reference, current, current_bytes = _snapshot_project(
+            project, before_manifest=before, collect_bytes=True,
+        )
         if witness.get("schema") != SCHEMA:
             raise ValueError("missing native-save receipt schema")
         if witness.get("desktop_pid") != pid:
@@ -447,6 +554,10 @@ def verify(
                 witness.get("report") != str(report.resolve()) or
                 witness.get("model") != str(model.resolve())):
             raise ValueError("native-save witness path/model differs")
+        now_epoch = _finite_number(
+            time.time() if observed_now is None else observed_now,
+            "trusted observation epoch",
+        )
         created_epoch = _finite_number(created, "process creation epoch")
         witness_created = _finite_number(
             witness.get("process_created"), "native-save witness process_created",
@@ -467,16 +578,13 @@ def verify(
         end_epoch = _finite_number(
             witness.get("saved_observed_epoch"), "native-save saved_observed_epoch",
         )
-        if not created_epoch <= start_epoch <= end_epoch:
-            raise ValueError("native-save action chronology invalid")
+        if not created_epoch <= start_epoch <= end_epoch <= now_epoch + _CLOCK_SKEW_SECONDS:
+            raise ValueError("native-save action chronology invalid or in the future")
+        if end_epoch - start_epoch > _MAX_SAVE_DURATION_SECONDS:
+            raise ValueError("native-save window exceeds maximum bounded duration")
         if witness.get("unsaved_before") is not True or (
                 witness.get("unsaved_after") is not False):
             raise ValueError("native-save state transition is not proved")
-        before = witness.get("manifest_before")
-        after = witness.get("manifest_after")
-        if not isinstance(before, Mapping) or not isinstance(after, Mapping):
-            raise TypeError("missing complete source inventories")
-        current, current_bytes = _snapshot_with_bytes(project)
         removed_files = set(before) - set(current)
         added_files = sorted(set(current) - set(before))
         if dict(after) != current or removed_files:
@@ -492,12 +600,13 @@ def verify(
                 raise ValueError("source changed after launch before native Save")
         metadata_pre = witness.get("metadata_before")
         metadata_post = witness.get("metadata_after")
-        required_metadata = {
-            wrapper.relative_to(project).as_posix(),
-            (report / "definition.pbir").relative_to(project).as_posix(),
-        }
-        allowed_metadata = {p.relative_to(project).as_posix()
-                            for p in _metadata_pair(project)}
+        wrapper_rel = wrapper.relative_to(project).as_posix()
+        pbir_rel = (report / "definition.pbir").relative_to(project).as_posix()
+        pbism_rel = (model / "definition.pbism").relative_to(project).as_posix()
+        required_metadata = {wrapper_rel, pbir_rel}
+        allowed_metadata = set(required_metadata)
+        if pbism_rel in current:
+            allowed_metadata.add(pbism_rel)
         current_metadata = {
             rel: current_bytes[rel].decode("utf-8")
             for rel in allowed_metadata

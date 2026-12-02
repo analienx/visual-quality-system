@@ -35,8 +35,10 @@ def native_witness(tmp_path):
     (report / "report.json").write_text('{"visuals":[]}', encoding="utf8")
     (model / "model.tmdl").write_text("model", encoding="utf8")
     pid = 5412
-    created = time.time() + 5
+    created = time.time() - 20
     started = created + 4
+    for path in (wrapper, ref, report / "report.json", model / "model.tmdl"):
+        os.utime(path, (created - 5, created - 5))
     before = snapshot(project)
     metadata_pre = metadata_source(project)
     for path in (wrapper, ref):
@@ -595,26 +597,63 @@ def test_verify_validates_exact_fingerprinted_bytes_without_second_disk_read(
     os.utime(theme, (created + 4.5, created + 4.5))
     witness["manifest_after"] = snapshot(project)
 
-    # Simulate a TOCTOU race: right after _snapshot_with_bytes reads the tampered
+    # Simulate a TOCTOU race: right after _snapshot_project reads the tampered
     # bytes, swap the file on disk back to semantically identical bytes. Under
     # single-read verification, verify() MUST still inspect the hashed tampered
     # bytes and block (not re-read the swapped file on disk).
-    real_snap = mod._snapshot_with_bytes
+    real_snap = mod._snapshot_project
 
-    def racing_snapshot(proj):
-        manifest, raw_bytes = real_snap(proj)
+    def racing_snapshot(proj, **kwargs):
+        result = real_snap(proj, **kwargs)
         theme.write_text(original.rstrip("\n"), encoding="utf8", newline="\n")
         os.utime(theme, (created + 4.5, created + 4.5))
-        return manifest, raw_bytes
+        return result
 
-    monkeypatch.setattr(mod, "_snapshot_with_bytes", racing_snapshot)
+    monkeypatch.setattr(mod, "_snapshot_project", racing_snapshot)
     ok, _reason, _detail = verify(project, pid, created, witness)
     assert ok is False
+
+
+def test_definition_pbir_is_read_once_binding_model_and_manifest(
+    native_witness, monkeypatch,
+):
+    """P1: switching definition.pbir byPath after the first read cannot split model vs manifest."""
+    from pathlib import Path
+
+    from vqs.powerbi import desktop_native_provenance as mod
+
+    project, pid, created, witness, *_ = native_witness
+    other_model = project / "Other.SemanticModel"
+    other_model.mkdir()
+    (other_model / "model.tmdl").write_text("other model", encoding="utf8", newline="\n")
+    os.utime(other_model / "model.tmdl", (created - 5, created - 5))
+
+    pbir = project / "Example.Report" / "definition.pbir"
+    real_open = Path.open
+    pbir_reads = 0
+
+    def tracking_open(self, *args, **kwargs):
+        nonlocal pbir_reads
+        if self.resolve() == pbir.resolve():
+            pbir_reads += 1
+        return real_open(self, *args, **kwargs)
+
+    # local_semantic_model must not be called during verify() (would be a second read).
+    def forbid_second_lookup(*_args, **_kwargs):
+        raise AssertionError("verify() must resolve model from the fingerprinted PBIR bytes")
+
+    monkeypatch.setattr(mod, "local_semantic_model", forbid_second_lookup)
+    monkeypatch.setattr(Path, "open", tracking_open)
+    ok, reason, _detail = verify(project, pid, created, witness)
+    assert ok, reason
+    assert pbir_reads == 1
 
 
 @pytest.mark.parametrize("field,bad_value", [
     ("saved_observed_epoch", float("inf")),
     ("saved_observed_epoch", json.loads("1e309")),
+    ("saved_observed_epoch", 1e100),
+    ("saved_observed_epoch", time.time() + 60),
     ("saved_observed_epoch", float("nan")),
     ("saved_observed_epoch", 10**400),
     ("save_start_epoch", float("-inf")),
@@ -634,6 +673,27 @@ def test_nonfinite_or_overflowing_timestamps_block_without_crashing(
     assert reason
 
 
+def test_finite_future_saved_observed_epoch_cannot_admit_post_save_rewrite(native_witness):
+    project, pid, created, witness, *_ = native_witness
+    theme = (project / "Example.Report" / "StaticResources"
+             / "RegisteredResources" / "Theme.json")
+    theme.parent.mkdir(parents=True)
+    original = '{\n  "name": "Contoso"\n}\n'
+    theme.write_text(original, encoding="utf8", newline="\n")
+    os.utime(theme, (created - 5, created - 5))
+    rel = theme.relative_to(project).as_posix()
+    witness["manifest_before"][rel] = snapshot(project)[rel]
+    witness["registered_resource_json_before"] = {rel: original}
+
+    # Rewrite well after the witnessed Save ended; try stretching saved_observed_epoch to 1e100.
+    theme.write_text(original.rstrip("\n"), encoding="utf8", newline="\n")
+    os.utime(theme, (witness["saved_observed_epoch"] + 20, witness["saved_observed_epoch"] + 20))
+    witness["manifest_after"] = snapshot(project)
+    assert verify(project, pid, created, witness)[0] is False
+    witness["saved_observed_epoch"] = 1e100
+    assert verify(project, pid, created, witness)[0] is False
+
+
 def test_overflowing_created_argument_blocks_without_crashing(native_witness):
     project, pid, _created, witness, *_ = native_witness
     ok, reason, detail = verify(project, pid, 10**400, witness)
@@ -651,36 +711,79 @@ def test_valid_pbir_visual_group_is_accepted_in_qna_fixture_and_malformed_group_
     group_path = (project / "Example.Report" / "definition" / "pages"
                   / "Stores_customers" / "visuals" / "group-header" / "visual.json")
     group_path.parent.mkdir(parents=True)
-    group_text = json.dumps({
-        "$schema": "https://developer.microsoft.com/json-schemas/fabric/item/report/definition/visualContainer/2.9.0/schema.json",
-        "name": "group-header",
-        "position": {"x": 16, "y": 16, "width": 600, "height": 80, "z": 0, "tabOrder": 0},
-        "visualGroup": {"displayName": "KPI header", "groupMode": "ScaleMode"},
-    }, indent=2) + "\n"
-    group_path.write_text(group_text, encoding="utf8", newline="\n")
-    os.utime(group_path, (created - 1, created - 1))
     rel = group_path.relative_to(project).as_posix()
-    snap = snapshot(project)
-    witness["manifest_before"][rel] = snap[rel]
-    witness["manifest_after"][rel] = snap[rel]
-    witness["visual_json_before"][rel] = group_text
 
-    ok, reason, _detail = verify(project, pid, created, witness)
-    assert ok, reason
+    for valid_mode in ("ScaleMode", "ScrollMode"):
+        group_text = json.dumps({
+            "$schema": "https://developer.microsoft.com/json-schemas/fabric/item/report/definition/visualContainer/2.9.0/schema.json",
+            "name": "group-header",
+            "position": {"x": 16, "y": 16, "width": 600, "height": 80, "z": 0, "tabOrder": 0},
+            "visualGroup": {"displayName": "KPI header", "groupMode": valid_mode},
+        }, indent=2) + "\n"
+        group_path.write_text(group_text, encoding="utf8", newline="\n")
+        os.utime(group_path, (created - 5, created - 5))
+        snap = snapshot(project)
+        witness["manifest_before"][rel] = snap[rel]
+        witness["manifest_after"][rel] = snap[rel]
+        witness["visual_json_before"][rel] = group_text
+        ok, reason, _detail = verify(project, pid, created, witness)
+        assert ok, f"valid groupMode={valid_mode} should pass: {reason}"
 
-    # Malformed visualGroup (null or missing displayName or coexisting with visual) must block.
+    # Malformed visualGroup (null, missing displayName, missing groupMode, Unknown groupMode,
+    # or coexisting with visual) must block.
     for bad_group in (
         '{"name": "group-header", "visualGroup": null}',
         '{"name": "group-header", "visualGroup": {}}',
-        '{"name": "group-header", "visual": {}, "visualGroup": {"displayName": "G"}}',
+        '{"name": "group-header", "visualGroup": {"displayName": "KPI header"}}',
+        '{"name": "group-header", "visualGroup": {"displayName": "KPI header", "groupMode": "Unknown"}}',
+        '{"name": "group-header", "visual": {}, "visualGroup": {"displayName": "G", "groupMode": "ScaleMode"}}',
     ):
         group_path.write_text(bad_group, encoding="utf8", newline="\n")
-        os.utime(group_path, (created - 1, created - 1))
+        os.utime(group_path, (created - 5, created - 5))
         snap = snapshot(project)
         witness["manifest_before"][rel] = snap[rel]
         witness["manifest_after"][rel] = snap[rel]
         witness["visual_json_before"][rel] = bad_group
         assert verify(project, pid, created, witness)[0] is False
+
+
+def test_snapshot_and_verify_keep_memory_bounded_with_large_unchanged_resources(native_witness):
+    """P2: eight 4 MiB unchanged resources must not retain 32 MiB in memory."""
+    import tracemalloc
+
+    project, pid, created, witness, *_ = native_witness
+    res_dir = project / "Example.Report" / "StaticResources" / "RegisteredResources"
+    res_dir.mkdir(parents=True)
+    payload = b'{"name":"Big","pad":"' + (b"x" * (4 * 1024 * 1024 - 24)) + b'"}\n'
+    for idx in range(8):
+        asset = res_dir / f"asset_{idx}.json"
+        asset.write_bytes(payload)
+        os.utime(asset, (created - 5, created - 5))
+
+    tracemalloc.start()
+    try:
+        tracemalloc.reset_peak()
+        snap = snapshot(project)
+        _, snap_peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert snap_peak < 2 * 1024 * 1024, f"snapshot() retained too much memory: {snap_peak}"
+
+    for idx in range(8):
+        rel = f"Example.Report/StaticResources/RegisteredResources/asset_{idx}.json"
+        witness["manifest_before"][rel] = snap[rel]
+        witness["manifest_after"][rel] = snap[rel]
+
+    tracemalloc.start()
+    try:
+        tracemalloc.reset_peak()
+        ok, reason, _detail = verify(project, pid, created, witness)
+        _, verify_peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert ok, reason
+    # Unchanged 4 MiB resources must be discarded after hashing, not accumulated across all 8 files.
+    assert verify_peak < 10 * 1024 * 1024, f"verify() retained too much memory: {verify_peak}"
 
 
 @pytest.mark.parametrize("old_frag,new_frag", [
