@@ -15,9 +15,10 @@ from typing import Any
 
 from ..visual.regions import RegionError, verify_regions
 from .bundle import verify as verify_bundle
+from .cache import ReviewDeduplicationCache, review_cache_key
 from .contracts import SpecialistTask, validate_answer
 from .port import ReviewError, review_bundle
-from .specialists import specialist_for_type
+from .specialists import specialist_by_code, specialist_for_type
 
 
 class AdaptiveVisualReviewPort:
@@ -25,7 +26,9 @@ class AdaptiveVisualReviewPort:
 
     def __init__(self, *, regions_dir: str, provider: Any,
                  max_tasks: int = 12,
-                 selectors: list[tuple[str, str]] | None = None) -> None:
+                 selectors: list[tuple[str, str]] | None = None,
+                 routed_tasks: list[tuple[str, str, str]] | None = None,
+                 cache: ReviewDeduplicationCache | None = None) -> None:
         if type(max_tasks) is not int or not 1 <= max_tasks <= 64:
             raise ValueError("invalid specialist call budget")
         self.regions_dir = Path(regions_dir)
@@ -34,6 +37,10 @@ class AdaptiveVisualReviewPort:
         self.selectors = None if selectors is None else frozenset(selectors)
         if self.selectors is not None and not self.selectors:
             raise ValueError("empty specialist target selection")
+        self.routed_tasks = list(routed_tasks) if routed_tasks is not None else None
+        if self.routed_tasks is not None and not self.routed_tasks:
+            raise ValueError("empty routed specialist task list")
+        self.cache = cache
         self.last_specialist_evidence: dict[str, Any] | None = None
 
     def review(self, bundle_dir: str) -> dict[str, Any]:
@@ -46,22 +53,35 @@ class AdaptiveVisualReviewPort:
             raise ReviewError("specialist requires actual verified report-only pixels")
         regions = json.loads((self.regions_dir / "regions.json").read_text(
             encoding="utf-8"))["regions"]
+        region_by_key = {(r["page_id"], r["visual_id"]): r for r in regions}
         tasks: list[tuple[SpecialistTask, dict]] = []
-        for region in regions:
-            if (self.selectors is not None and
-                    (region["page_id"], region["visual_id"]) not in self.selectors):
-                continue
-            specialist = specialist_for_type(region["visual_type"])
-            if specialist is None:
-                continue
-            task = SpecialistTask.from_verified(
-                authority=authority, region=region, specialist=specialist.code,
-                checks=specialist.checks, prompt_version=specialist.version)
-            tasks.append((task, region))
-        if self.selectors is not None:
-            selected = {(task.page_id, task.visual_id) for task, _ in tasks}
-            if selected != self.selectors:
-                raise ReviewError("requested specialist target absent or unsupported")
+        if self.routed_tasks is not None:
+            for page_id, visual_id, spec_code in self.routed_tasks:
+                region = region_by_key.get((page_id, visual_id))
+                specialist = specialist_by_code(spec_code)
+                if region is None or specialist is None:
+                    raise ReviewError(
+                        f"routed specialist target absent or unsupported: {page_id}/{visual_id}:{spec_code}")
+                task = SpecialistTask.from_verified(
+                    authority=authority, region=region, specialist=specialist.code,
+                    checks=specialist.checks, prompt_version=specialist.version)
+                tasks.append((task, region))
+        else:
+            for region in regions:
+                if (self.selectors is not None and
+                        (region["page_id"], region["visual_id"]) not in self.selectors):
+                    continue
+                specialist = specialist_for_type(region["visual_type"])
+                if specialist is None:
+                    continue
+                task = SpecialistTask.from_verified(
+                    authority=authority, region=region, specialist=specialist.code,
+                    checks=specialist.checks, prompt_version=specialist.version)
+                tasks.append((task, region))
+            if self.selectors is not None:
+                selected = {(task.page_id, task.visual_id) for task, _ in tasks}
+                if selected != self.selectors:
+                    raise ReviewError("requested specialist target absent or unsupported")
         if not tasks:
             raise ReviewError("region sidecar has no eligible card or matrix review")
         # Preserve source order, not model-generated ranking or arbitrary filesystem order.
@@ -76,42 +96,72 @@ class AdaptiveVisualReviewPort:
                     or image.resolve().parent != original_root
                     or crop.resolve().parent != region_root):
                 raise ReviewError("specialist image path escapes sealed evidence")
-            try:
-                delivered = self.provider.review_task(task, image, crop)
-            except ReviewError as exc:
-                # A failed isolated task must not erase earlier valid evidence.
-                observations.append({
-                    "page_id": task.page_id,
-                    "check": f"specialist.{task.specialist}.{task.visual_id}.execution",
-                    "verdict": "blocked",
-                    "detail": {"task_id": task.task_id, "status": "provider_blocked",
-                               "reason": str(exc)},
-                })
-                evidence.append({
-                    "task_id": task.task_id, "page_id": task.page_id,
-                    "visual_id": task.visual_id, "specialist": task.specialist,
-                    "status": "blocked_provider", "page_sha256": task.page_image_sha256,
-                    "crop_sha256": task.crop_image_sha256,
-                })
-                continue
+            cached_hit: dict[str, Any] | None = None
+            cache_key: str | None = None
+            provider_model = getattr(self.provider, "model", None)
+            if self.cache is not None and isinstance(provider_model, str) and provider_model.strip():
+                cache_key = review_cache_key(
+                    image_sha256=task.page_image_sha256,
+                    crop_sha256=task.crop_image_sha256,
+                    specialist=task.specialist,
+                    prompt_version=task.prompt_version,
+                    model_id=provider_model,
+                    effort="high",
+                )
+                cached_hit = self.cache.get(cache_key)
+            if cached_hit is not None:
+                delivered = cached_hit["payload"]
+            else:
+                try:
+                    delivered = self.provider.review_task(task, image, crop)
+                except ReviewError as exc:
+                    # A failed isolated task must not erase earlier valid evidence.
+                    observations.append({
+                        "page_id": task.page_id,
+                        "check": f"specialist.{task.specialist}.{task.visual_id}.execution",
+                        "verdict": "blocked",
+                        "detail": {"task_id": task.task_id, "status": "provider_blocked",
+                                   "reason": str(exc)},
+                    })
+                    evidence.append({
+                        "task_id": task.task_id, "page_id": task.page_id,
+                        "visual_id": task.visual_id, "specialist": task.specialist,
+                        "status": "blocked_provider", "page_sha256": task.page_image_sha256,
+                        "crop_sha256": task.crop_image_sha256,
+                    })
+                    continue
             if not isinstance(delivered, dict) or set(delivered) != {"answer", "receipt"}:
                 raise ReviewError("specialist provider omitted answer or runtime receipt")
             answer = validate_answer(task, delivered["answer"])
             receipt = delivered["receipt"]
             if (not isinstance(receipt, dict)
-                    or receipt.get("task_id") != task.task_id
+                    or (cached_hit is None and receipt.get("task_id") != task.task_id)
                     or receipt.get("model_provenance") != "provider_runtime_event"
                     or receipt.get("effort") != "high"
                     or not isinstance(receipt.get("actual_model"), str)):
                 raise ReviewError("specialist actual model/effort identity not attested")
-            evidence.append({
+            if cached_hit is None and self.cache is not None:
+                put_key = cache_key or review_cache_key(
+                    image_sha256=task.page_image_sha256,
+                    crop_sha256=task.crop_image_sha256,
+                    specialist=task.specialist,
+                    prompt_version=task.prompt_version,
+                    model_id=receipt["actual_model"],
+                    effort="high",
+                )
+                self.cache.put(put_key, {"answer": delivered["answer"], "receipt": receipt})
+            evidence_entry = {
                 "task_id": task.task_id, "page_id": task.page_id,
                 "visual_id": task.visual_id, "source_sha256": task.source_sha256,
                 "page_sha256": task.page_image_sha256,
                 "crop_sha256": task.crop_image_sha256,
                 "specialist": task.specialist, "prompt_version": task.prompt_version,
                 "response": answer, "receipt": receipt,
-            })
+            }
+            if cached_hit is not None:
+                evidence_entry["cached"] = True
+                evidence_entry["cached_from_payload_sha256"] = cached_hit["cached_from_payload_sha256"]
+            evidence.append(evidence_entry)
             for check, decision in answer.items():
                 # A still screenshot cannot prove that scroll interaction
                 # exposes all rows. Preserve raw model verdict in sidecar,

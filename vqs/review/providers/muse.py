@@ -18,7 +18,7 @@ from typing import Any
 
 from ..contracts import SpecialistTask, answer_schema
 from ..port import ReviewError
-from ..specialists import KPI, TABLE
+from ..specialists import specialist_by_code
 
 
 def _provider_output(stdout: str, expected_model: str
@@ -98,7 +98,7 @@ class MuseHighSpecialist:
         binary = self.executable or shutil.which("muse.cmd") or shutil.which("muse")
         if not binary:
             raise ReviewError("Muse CLI is not installed")
-        specialist = {KPI.code: KPI, TABLE.code: TABLE}.get(task.specialist)
+        specialist = specialist_by_code(task.specialist)
         if specialist is None or specialist.checks != task.checks:
             raise ReviewError("unsupported or mismatched specialist task")
         with tempfile.TemporaryDirectory(prefix="vqs-private-specialist-") as name:
