@@ -27,15 +27,29 @@ if (-not $cim.CommandLine.Trim().EndsWith('"' + $file + '"',
     throw 'Desktop PID does not own the requested disposable PBIP'
 }
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
-$p=Get-Process -Id $DesktopProcessId
-if ($p.MainWindowHandle -eq [IntPtr]::Zero) {
+$expectedTitle=[IO.Path]::GetFileNameWithoutExtension($file)
+$pidCondition=New-Object System.Windows.Automation.PropertyCondition(
+    [System.Windows.Automation.AutomationElement]::ProcessIdProperty,
+    [int]$DesktopProcessId)
+$windows=[System.Windows.Automation.AutomationElement]::RootElement.FindAll(
+    [System.Windows.Automation.TreeScope]::Children,$pidCondition)
+if ($null -eq $windows -or $windows.Count -lt 1) {
     throw 'Desktop process has no native window'
 }
-$w=[System.Windows.Automation.AutomationElement]::FromHandle(
-    [IntPtr]$p.MainWindowHandle)
-if ($w.Current.Name -ne [IO.Path]::GetFileNameWithoutExtension($file)) {
+# Windows 11 Desktop builds can expose empty UAC overlay windows on the same
+# PID; select the unique visible top-level window whose title matches the PBIP.
+$titled=@()
+foreach($candidate in $windows) {
+    if ($candidate.Current.Name -ne $expectedTitle) { continue }
+    if ($candidate.Current.IsOffscreen) { continue }
+    $winRect=$candidate.Current.BoundingRectangle
+    if ($winRect.IsEmpty -or $winRect.Width -le 0 -or $winRect.Height -le 0) { continue }
+    $titled += $candidate
+}
+if ($titled.Count -ne 1) {
     throw 'Desktop title does not match the physical PBIP'
 }
+$w=$titled[0]
 $condition=New-Object System.Windows.Automation.PropertyCondition(
     [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
     [System.Windows.Automation.ControlType]::Button)
