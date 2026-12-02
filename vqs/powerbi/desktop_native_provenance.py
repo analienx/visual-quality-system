@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, cast
@@ -15,6 +16,7 @@ from typing import Any, cast
 from vqs.powerbi.desktop_source import local_semantic_model, project_artifacts
 
 SCHEMA = "vqs.native-desktop-saved-source/1"
+_LOCALE_RE = re.compile(r"^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$")
 
 
 def source_files(project: Path) -> list[Path]:
@@ -75,7 +77,13 @@ def content_identity(rows: Mapping[str, Any]) -> dict[str, tuple[str, int]]:
 
 def _metadata_pair(project: Path) -> list[Path]:
     wrapper, report = project_artifacts(project)
-    return [wrapper, report / "definition.pbir"]
+    files = [wrapper, report / "definition.pbir"]
+    model, reference = local_semantic_model(project, report, wrapper)
+    if reference == "byPath_source_checked" and model is not None:
+        pbism = model / "definition.pbism"
+        if pbism.is_file() and not pbism.is_symlink():
+            files.append(pbism)
+    return files
 
 
 def metadata_source(project: Path) -> dict[str, str]:
@@ -105,8 +113,32 @@ def _is_native_visual_json(rel: str) -> bool:
             and parts[5] not in ("", ".", ".."))
 
 
-def _strict_json_semantics(source: str) -> str:
-    """Prevent duplicate-key/NaN JSON from faking semantic equivalence."""
+def _is_registered_resource_json(rel: str) -> bool:
+    """Limit resource JSON equivalence to report RegisteredResources JSON files."""
+    parts = Path(rel).parts
+    return (len(parts) == 4 and parts[0].endswith(".Report")
+            and parts[1:3] == ("StaticResources", "RegisteredResources")
+            and parts[-1].endswith(".json")
+            and parts[-1] not in (".json", ".", ".."))
+
+
+def _is_model_tmdl(rel: str, model_dir_name: str) -> bool:
+    parts = Path(rel).parts
+    return parts == (model_dir_name, "definition", "model.tmdl")
+
+
+def _qna_culture_locale(rel: str, model_dir_name: str) -> str | None:
+    parts = Path(rel).parts
+    if (len(parts) != 4 or parts[0] != model_dir_name
+            or parts[1:3] != ("definition", "cultures")
+            or not parts[3].endswith(".tmdl")):
+        return None
+    locale = parts[3][:-5]
+    return locale if _LOCALE_RE.fullmatch(locale) else None
+
+
+def _strict_json_load(source: str) -> Any:
+    """Parse JSON while rejecting duplicate keys and NaN/Infinity constants."""
     def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
         out: dict[str, Any] = {}
         for key, value in pairs:
@@ -118,14 +150,159 @@ def _strict_json_semantics(source: str) -> str:
     def reject_constant(value: str) -> None:
         raise ValueError("non-JSON constant " + value)
 
-    obj = json.loads(source, object_pairs_hook=unique,
-                     parse_constant=reject_constant)
+    return json.loads(source, object_pairs_hook=unique,
+                      parse_constant=reject_constant)
+
+
+def _strict_json_semantics(source: str, *, require_visual: bool = True) -> str:
+    """Prevent duplicate-key/NaN JSON from faking semantic equivalence."""
+    obj = _strict_json_load(source)
     if not isinstance(obj, dict):
-        raise TypeError("visual definition is not a JSON object")
-    if not isinstance(obj.get("visual"), dict):
+        raise TypeError("PBIR JSON definition is not a JSON object")
+    if require_visual and not isinstance(obj.get("visual"), dict):
         raise TypeError("PBIR visual object absent")
     return json.dumps(obj, sort_keys=True, separators=(",", ":"),
                       ensure_ascii=False, allow_nan=False)
+
+
+def _presave_visual_display_renames(
+    visual_before: Mapping[str, str],
+    before: Mapping[str, Any],
+) -> set[tuple[str, str, str]]:
+    """Extract (Entity, Property, displayName) tuples from hash-verified pre-Save visuals."""
+    renames: set[tuple[str, str, str]] = set()
+    for rel, raw in visual_before.items():
+        prior = before.get(rel)
+        if not isinstance(prior, Mapping):
+            raise TypeError("pre-Save visual missing from before manifest")
+        encoded = raw.encode("utf-8")
+        if (hashlib.sha256(encoded).hexdigest() != prior.get("sha256")
+                or len(encoded) != prior.get("size")):
+            raise ValueError("pre-Save visual text does not match prior content hash")
+        doc = _strict_json_load(raw)
+        if not isinstance(doc, dict):
+            continue
+        query_state = doc.get("visual", {}).get("query", {}).get("queryState", {})
+        if not isinstance(query_state, dict):
+            continue
+        for role_spec in query_state.values():
+            if not isinstance(role_spec, dict):
+                continue
+            projections = role_spec.get("projections")
+            if not isinstance(projections, list):
+                continue
+            for proj in projections:
+                if not isinstance(proj, dict):
+                    continue
+                display = proj.get("displayName")
+                field = proj.get("field")
+                if not isinstance(display, str) or not display or not isinstance(field, dict):
+                    continue
+                for kind in ("Column", "Measure", "HierarchyLevel"):
+                    spec = field.get(kind)
+                    if not isinstance(spec, dict):
+                        continue
+                    prop = spec.get("Property")
+                    entity = (spec.get("Expression", {})
+                              .get("SourceRef", {})
+                              .get("Entity"))
+                    if (isinstance(entity, str) and entity
+                            and isinstance(prop, str) and prop):
+                        renames.add((entity, prop, display))
+    return renames
+
+
+def _verify_qna_visual_column_rename_culture(
+    content: str,
+    locale: str,
+    allowed_renames: set[tuple[str, str, str]],
+) -> None:
+    """Accept ONLY Desktop's auto-generated Q&A PowerBI.VisualColumnRename culture TMDL."""
+    lines = content.replace("\r\n", "\n").splitlines()
+    idx = 0
+    while idx < len(lines) and not lines[idx].strip():
+        idx += 1
+    if idx >= len(lines) or lines[idx] != f"cultureInfo {locale}":
+        raise ValueError("culture TMDL header does not match expected locale")
+    idx += 1
+    while idx < len(lines) and not lines[idx].strip():
+        idx += 1
+    if idx >= len(lines) or lines[idx] != "\tlinguisticMetadata =":
+        raise ValueError("culture TMDL contains unexpected properties outside linguisticMetadata")
+    idx += 1
+    json_lines: list[str] = []
+    while idx < len(lines) and lines[idx].startswith("\t\t\t"):
+        json_lines.append(lines[idx][3:])
+        idx += 1
+    if not json_lines:
+        raise ValueError("culture TMDL linguisticMetadata payload is empty")
+    if idx >= len(lines) or lines[idx] != "\t\tcontentType: json":
+        raise ValueError("culture TMDL missing strict contentType: json trailer")
+    idx += 1
+    if any(line.strip() for line in lines[idx:]):
+        raise ValueError("culture TMDL has unexpected trailing content")
+    payload = _strict_json_load("\n".join(json_lines))
+    if not isinstance(payload, dict):
+        raise TypeError("culture linguisticMetadata is not a JSON object")
+    if not set(payload).issubset({"Version", "Language", "Entities"}):
+        raise ValueError("culture linguisticMetadata has unexpected top-level keys")
+    if payload.get("Language") != locale:
+        raise ValueError("culture linguisticMetadata language mismatch")
+    entities = payload.get("Entities")
+    if not isinstance(entities, dict) or not entities:
+        raise ValueError("culture linguisticMetadata has no generated entities")
+    for entity_obj in entities.values():
+        if not isinstance(entity_obj, dict) or set(entity_obj) != {"Definition", "State", "Terms"}:
+            raise ValueError("culture linguisticMetadata entity shape is unexpected")
+        if entity_obj["State"] != "Generated":
+            raise ValueError("culture linguisticMetadata entity is not auto-generated")
+        definition = entity_obj["Definition"]
+        if not isinstance(definition, dict) or set(definition) != {"Binding"}:
+            raise ValueError("culture linguisticMetadata entity binding is invalid")
+        binding = definition["Binding"]
+        if not isinstance(binding, dict) or set(binding) != {"ConceptualEntity", "ConceptualProperty"}:
+            raise ValueError("culture linguisticMetadata binding keys are invalid")
+        entity_name = binding["ConceptualEntity"]
+        prop_name = binding["ConceptualProperty"]
+        if not isinstance(entity_name, str) or not entity_name or not isinstance(prop_name, str) or not prop_name:
+            raise ValueError("culture linguisticMetadata binding target is empty")
+        terms = entity_obj["Terms"]
+        if not isinstance(terms, list) or not terms:
+            raise ValueError("culture linguisticMetadata entity has no terms")
+        for term_entry in terms:
+            if not isinstance(term_entry, dict) or len(term_entry) != 1:
+                raise ValueError("culture linguisticMetadata term entry is malformed")
+            term_text, term_meta = next(iter(term_entry.items()))
+            if not isinstance(term_text, str) or not term_text or not isinstance(term_meta, dict):
+                raise ValueError("culture linguisticMetadata term metadata is malformed")
+            if not set(term_meta).issubset({"State", "Source", "Weight"}):
+                raise ValueError("culture linguisticMetadata term has unexpected keys")
+            if term_meta.get("State") != "Suggested":
+                raise ValueError("culture linguisticMetadata term is not Suggested")
+            if term_meta.get("Source") != {"Type": "External", "Agent": "PowerBI.VisualColumnRename"}:
+                raise ValueError("culture linguisticMetadata term was not generated by VisualColumnRename")
+            if (entity_name, prop_name, term_text) not in allowed_renames:
+                raise ValueError("culture linguisticMetadata term does not match a pre-Save PBIR displayName")
+
+
+def _verify_model_tmdl_culture_ref_append_only(
+    before_text: str,
+    after_text: str,
+    added_locales: set[str],
+) -> None:
+    """Ensure model.tmdl changed ONLY by appending ref cultureInfo <locale> for verified cultures."""
+    if not added_locales:
+        raise ValueError("model.tmdl changed without a verified Q&A culture addition")
+    before_lines = before_text.replace("\r\n", "\n").splitlines()
+    after_lines = after_text.replace("\r\n", "\n").splitlines()
+    while before_lines and not before_lines[-1].strip():
+        before_lines.pop()
+    if len(after_lines) < len(before_lines) or after_lines[:len(before_lines)] != before_lines:
+        raise ValueError("native Save altered existing lines in model.tmdl")
+    appended = [line for line in after_lines[len(before_lines):] if line.strip()]
+    expected = {f"ref cultureInfo {locale}" for locale in added_locales}
+    if not appended or set(appended) != expected or len(appended) != len(expected):
+        raise ValueError("native Save added unexpected lines to model.tmdl")
 
 
 def verify(
@@ -174,7 +351,9 @@ def verify(
         if not isinstance(before, Mapping) or not isinstance(after, Mapping):
             raise TypeError("missing complete source inventories")
         current = snapshot(project)
-        if dict(after) != current or set(before) != set(current):
+        removed_files = set(before) - set(current)
+        added_files = sorted(set(current) - set(before))
+        if dict(after) != current or removed_files:
             raise ValueError("source hashes, timestamps or file set drifted since Save")
         for rel, old in before.items():
             if not isinstance(old, Mapping) or set(old) != {
@@ -208,9 +387,45 @@ def verify(
                     or k not in current or not isinstance(v, str)
                     for k, v in visual_before.items())):
             raise ValueError("invalid pre-Save native PBIR visual snapshots")
+        resource_before = witness.get("registered_resource_json_before", {})
+        if not isinstance(resource_before, Mapping) or (
+                any(not isinstance(k, str) or not _is_registered_resource_json(k)
+                    or k not in current or not isinstance(v, str)
+                    for k, v in resource_before.items())):
+            raise ValueError("invalid pre-Save registered resource snapshots")
+        model_tmdl_before = witness.get("model_tmdl_before", {})
+        if not isinstance(model_tmdl_before, Mapping) or (
+                any(not isinstance(k, str) or not _is_model_tmdl(k, model.name)
+                    or k not in current or not isinstance(v, str)
+                    for k, v in model_tmdl_before.items())):
+            raise ValueError("invalid pre-Save model.tmdl snapshots")
+
+        added_qna_locales: set[str] = set()
+        added_qna_cultures: list[str] = []
+        if added_files:
+            allowed_renames = _presave_visual_display_renames(visual_before, before)
+            for rel in added_files:
+                locale = _qna_culture_locale(rel, model.name)
+                if locale is None:
+                    raise ValueError("native Save added unexpected file outside verified Q&A culture")
+                mtime = float(current[rel]["mtime_ns"]) / 1e9
+                if not (start_epoch - 2 <= mtime <= end_epoch + 2):
+                    raise ValueError("added culture file timestamp outside witnessed native Save interval")
+                _verify_qna_visual_column_rename_culture(
+                    (project / rel).read_bytes().decode("utf-8"),
+                    locale,
+                    allowed_renames,
+                )
+                added_qna_locales.add(locale)
+                added_qna_cultures.append(rel)
+
         changed = []
         semantically_identical_visuals = []
+        semantically_identical_resources = []
+        qna_model_ref_updates = []
         for rel, info in current.items():
+            if rel in added_qna_cultures:
+                continue
             prior = before[rel]
             if prior["sha256"] != info["sha256"]:
                 if rel in expected_metadata:
@@ -229,6 +444,36 @@ def verify(
                             (project / rel).read_bytes().decode("utf-8")):
                         raise ValueError("native Save changed visual JSON meaning")
                     semantically_identical_visuals.append(rel)
+                elif _is_registered_resource_json(rel):
+                    snapshot_before = resource_before.get(rel)
+                    if not isinstance(snapshot_before, str):
+                        raise ValueError("changed registered resource missing pre-Save bytes")
+                    raw_before = snapshot_before.encode("utf-8")
+                    if (hashlib.sha256(raw_before).hexdigest() != prior["sha256"]
+                            or len(raw_before) != prior["size"]):
+                        raise ValueError("pre-Save registered resource does not match prior content hash")
+                    if _strict_json_semantics(
+                            snapshot_before, require_visual=False,
+                    ) != _strict_json_semantics(
+                            (project / rel).read_bytes().decode("utf-8"),
+                            require_visual=False,
+                    ):
+                        raise ValueError("native Save changed registered resource JSON meaning")
+                    semantically_identical_resources.append(rel)
+                elif _is_model_tmdl(rel, model.name) and added_qna_locales:
+                    snapshot_before = model_tmdl_before.get(rel)
+                    if not isinstance(snapshot_before, str):
+                        raise ValueError("changed model.tmdl missing pre-Save bytes")
+                    raw_before = snapshot_before.encode("utf-8")
+                    if (hashlib.sha256(raw_before).hexdigest() != prior["sha256"]
+                            or len(raw_before) != prior["size"]):
+                        raise ValueError("pre-Save model.tmdl does not match prior content hash")
+                    _verify_model_tmdl_culture_ref_append_only(
+                        snapshot_before,
+                        (project / rel).read_bytes().decode("utf-8"),
+                        added_qna_locales,
+                    )
+                    qna_model_ref_updates.append(rel)
                 else:
                     raise ValueError("native Save changed report/model source content")
             mtime = float(info["mtime_ns"]) / 1e9
@@ -240,6 +485,9 @@ def verify(
             "saved_source_file_count": len(current),
             "saved_metadata_only_byte_changes": changed,
             "saved_semantically_equivalent_visual_changes": semantically_identical_visuals,
+            "saved_semantically_equivalent_resource_changes": semantically_identical_resources,
+            "saved_qna_visual_column_rename_cultures": added_qna_cultures,
+            "saved_qna_model_culture_ref_updates": qna_model_ref_updates,
             "local_model_reference": reference,
         }
     except (OSError, ValueError, KeyError, TypeError) as exc:

@@ -210,3 +210,245 @@ def test_report_json_mutation_cannot_claim_visual_reserialization(native_witness
     witness["visual_json_before"] = {
         "Example.Report/report.json": original}
     assert verify(project, pid, created, witness)[0] is False
+
+
+def test_pbism_schema_strip_is_allowed_but_semantic_change_blocks(native_witness):
+    project, pid, created, witness, *_ = native_witness
+    pbism = project / "Example.SemanticModel" / "definition.pbism"
+    original = json.dumps({
+        "$schema": "https://developer.microsoft.com/json-schemas/fabric/item/semanticModel/definitionProperties/1.0.0/schema.json",
+        "version": "4.2",
+        "settings": {"qnaEnabled": True},
+    }, indent=2) + "\n"
+    pbism.write_text(original, encoding="utf8", newline="\n")
+    os.utime(pbism, (created - 1, created - 1))
+    rel = pbism.relative_to(project).as_posix()
+    witness["manifest_before"][rel] = snapshot(project)[rel]
+    witness["metadata_before"][rel] = original
+
+    stripped = json.dumps({
+        "version": "4.2",
+        "settings": {"qnaEnabled": True},
+    }, indent=2)
+    pbism.write_text(stripped, encoding="utf8", newline="\n")
+    os.utime(pbism, (created + 4.5, created + 4.5))
+    witness["manifest_after"] = snapshot(project)
+    witness["metadata_after"] = metadata_source(project)
+
+    ok, reason, detail = verify(project, pid, created, witness)
+    assert ok, reason
+    assert rel in detail["saved_metadata_only_byte_changes"]
+
+    # Negative control: substantive setting change in definition.pbism must fail closed.
+    mutated = json.dumps({"version": "4.2", "settings": {"qnaEnabled": False}}, indent=2)
+    pbism.write_text(mutated, encoding="utf8")
+    os.utime(pbism, (created + 4.5, created + 4.5))
+    witness["manifest_after"] = snapshot(project)
+    witness["metadata_after"] = metadata_source(project)
+    assert verify(project, pid, created, witness)[0] is False
+
+
+def test_registered_resource_json_reserialization_and_negative_controls(native_witness):
+    project, pid, created, witness, *_ = native_witness
+    theme = (project / "Example.Report" / "StaticResources"
+             / "RegisteredResources" / "Theme.json")
+    theme.parent.mkdir(parents=True)
+    original = '{\n  "name": "Contoso",\n  "dataColors": ["#112233"]\n}\n'
+    theme.write_text(original, encoding="utf8", newline="\n")
+    os.utime(theme, (created - 1, created - 1))
+    rel = theme.relative_to(project).as_posix()
+    witness["manifest_before"][rel] = snapshot(project)[rel]
+    witness["registered_resource_json_before"] = {rel: original}
+
+    theme.write_text(original.rstrip("\n"), encoding="utf8", newline="\n")
+    os.utime(theme, (created + 4.5, created + 4.5))
+    witness["manifest_after"] = snapshot(project)
+    ok, reason, detail = verify(project, pid, created, witness)
+    assert ok, reason
+    assert detail["saved_semantically_equivalent_resource_changes"] == [rel]
+
+    # Negative control 1: missing pre-Save bytes must fail closed.
+    no_before = copy.deepcopy(witness)
+    del no_before["registered_resource_json_before"]
+    assert verify(project, pid, created, no_before)[0] is False
+
+    # Negative control 2: changing a color value must fail closed.
+    theme.write_text('{"name":"Contoso","dataColors":["#999999"]}', encoding="utf8")
+    os.utime(theme, (created + 4.5, created + 4.5))
+    witness["manifest_after"] = snapshot(project)
+    assert verify(project, pid, created, witness)[0] is False
+
+
+def _witness_with_qna_visual_column_rename(native_witness):
+    project, pid, created, witness, _process, _preview = native_witness
+    visual = (project / "Example.Report" / "definition" / "pages"
+              / "Stores_customers" / "visuals" / "customer-health" / "visual.json")
+    visual.parent.mkdir(parents=True)
+    visual_text = json.dumps({
+        "name": "customer-health",
+        "visual": {
+            "visualType": "pivotTable",
+            "query": {
+                "queryState": {
+                    "Rows": {"projections": [{
+                        "field": {"Column": {
+                            "Expression": {"SourceRef": {"Entity": "Dim Customer"}},
+                            "Property": "Segment",
+                        }},
+                        "displayName": "Segment",
+                    }]},
+                    "Values": {"projections": [{
+                        "field": {"Measure": {
+                            "Expression": {"SourceRef": {"Entity": "Fact Sales"}},
+                            "Property": "Reporting Year Sales",
+                        }},
+                        "displayName": "Sales",
+                    }]},
+                },
+            },
+        },
+    }, indent=2) + "\n"
+    visual.write_text(visual_text, encoding="utf8", newline="\n")
+    os.utime(visual, (created - 1, created - 1))
+
+    model_tmdl = project / "Example.SemanticModel" / "definition" / "model.tmdl"
+    model_tmdl.parent.mkdir(parents=True)
+    model_before_text = "model Model\n\tculture: en-US\n\nref table 'Fact Sales'\n\n"
+    model_tmdl.write_text(model_before_text, encoding="utf8", newline="\n")
+    os.utime(model_tmdl, (created - 1, created - 1))
+
+    vis_rel = visual.relative_to(project).as_posix()
+    model_rel = model_tmdl.relative_to(project).as_posix()
+    snap_pre = snapshot(project)
+    witness["manifest_before"][vis_rel] = snap_pre[vis_rel]
+    witness["manifest_before"][model_rel] = snap_pre[model_rel]
+    witness["visual_json_before"] = {vis_rel: visual_text}
+    witness["model_tmdl_before"] = {model_rel: model_before_text}
+
+    culture_path = (project / "Example.SemanticModel" / "definition"
+                    / "cultures" / "en-US.tmdl")
+    culture_path.parent.mkdir(parents=True)
+    ling_json = json.dumps({
+        "Version": "2.0.0",
+        "Language": "en-US",
+        "Entities": {
+            "dim_customer.segment": {
+                "Definition": {"Binding": {
+                    "ConceptualEntity": "Dim Customer",
+                    "ConceptualProperty": "Segment",
+                }},
+                "State": "Generated",
+                "Terms": [{"Segment": {
+                    "State": "Suggested",
+                    "Source": {"Type": "External", "Agent": "PowerBI.VisualColumnRename"},
+                    "Weight": 0.9,
+                }}],
+            },
+            "fact_sales.reporting_year_sales": {
+                "Definition": {"Binding": {
+                    "ConceptualEntity": "Fact Sales",
+                    "ConceptualProperty": "Reporting Year Sales",
+                }},
+                "State": "Generated",
+                "Terms": [{"Sales": {
+                    "State": "Suggested",
+                    "Source": {"Type": "External", "Agent": "PowerBI.VisualColumnRename"},
+                    "Weight": 0.9,
+                }}],
+            },
+        },
+    }, indent=2)
+    indented = "\n".join("\t\t\t" + line for line in ling_json.splitlines())
+    culture_text = f"cultureInfo en-US\n\n\tlinguisticMetadata =\n{indented}\n\t\tcontentType: json\n\n"
+    culture_path.write_text(culture_text, encoding="utf8", newline="\n")
+    os.utime(culture_path, (created + 4.5, created + 4.5))
+
+    model_tmdl.write_text(model_before_text + "ref cultureInfo en-US\n\n", encoding="utf8", newline="\n")
+    os.utime(model_tmdl, (created + 4.5, created + 4.5))
+    witness["manifest_after"] = snapshot(project)
+    return project, pid, created, witness, culture_path, model_tmdl
+
+
+def test_qna_visual_column_rename_culture_addition_is_verified(native_witness):
+    project, pid, created, witness, culture_path, model_tmdl = (
+        _witness_with_qna_visual_column_rename(native_witness)
+    )
+    ok, reason, detail = verify(project, pid, created, witness)
+    assert ok, reason
+    assert detail["saved_qna_visual_column_rename_cultures"] == [
+        culture_path.relative_to(project).as_posix()
+    ]
+    assert detail["saved_qna_model_culture_ref_updates"] == [
+        model_tmdl.relative_to(project).as_posix()
+    ]
+
+
+@pytest.mark.parametrize("tamper", [
+    "unmatched_display_name",
+    "wrong_agent",
+    "non_generated_state",
+    "extra_model_line",
+    "altered_existing_model_line",
+    "extra_non_culture_file",
+    "missing_model_before",
+    "stale_culture_mtime",
+])
+def test_qna_culture_negative_controls_fail_closed(native_witness, tamper):
+    project, pid, created, witness, culture_path, model_tmdl = (
+        _witness_with_qna_visual_column_rename(native_witness)
+    )
+    if tamper == "unmatched_display_name":
+        culture_path.write_text(
+            culture_path.read_text(encoding="utf8").replace('"Sales":', '"Revenue":'),
+            encoding="utf8",
+        )
+        os.utime(culture_path, (created + 4.5, created + 4.5))
+    elif tamper == "wrong_agent":
+        culture_path.write_text(
+            culture_path.read_text(encoding="utf8").replace(
+                "PowerBI.VisualColumnRename", "ManualEdit",
+            ),
+            encoding="utf8",
+        )
+        os.utime(culture_path, (created + 4.5, created + 4.5))
+    elif tamper == "non_generated_state":
+        culture_path.write_text(
+            culture_path.read_text(encoding="utf8").replace('"Generated"', '"Approved"'),
+            encoding="utf8",
+        )
+        os.utime(culture_path, (created + 4.5, created + 4.5))
+    elif tamper == "extra_model_line":
+        model_tmdl.write_text(
+            model_tmdl.read_text(encoding="utf8") + "ref table 'Injected'\n",
+            encoding="utf8",
+        )
+        os.utime(model_tmdl, (created + 4.5, created + 4.5))
+    elif tamper == "altered_existing_model_line":
+        model_tmdl.write_text(
+            model_tmdl.read_text(encoding="utf8").replace("Fact Sales", "Fact Other"),
+            encoding="utf8",
+        )
+        os.utime(model_tmdl, (created + 4.5, created + 4.5))
+    elif tamper == "extra_non_culture_file":
+        evil = project / "Example.SemanticModel" / "definition" / "tables" / "Evil.tmdl"
+        evil.parent.mkdir(parents=True)
+        evil.write_text("table Evil\n", encoding="utf8")
+        os.utime(evil, (created + 4.5, created + 4.5))
+    elif tamper == "missing_model_before":
+        witness["model_tmdl_before"] = {}
+    elif tamper == "stale_culture_mtime":
+        os.utime(culture_path, (created - 50, created - 50))
+    witness["manifest_after"] = snapshot(project)
+    assert verify(project, pid, created, witness)[0] is False
+
+
+def test_windows_save_uia_script_resolves_unique_pid_window_by_title():
+    from pathlib import Path
+    script = (
+        Path(__file__).resolve().parents[1]
+        / "scripts" / "windows" / "desktop_native_save_uia.ps1"
+    ).read_text(encoding="utf8")
+    assert "ProcessIdProperty" in script
+    assert "RootElement.FindAll" in script
+    assert "$titled.Count -ne 1" in script
+    assert "MainWindowHandle" not in script

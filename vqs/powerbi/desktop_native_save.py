@@ -101,6 +101,17 @@ def save_and_witness(
         if file.name == "visual.json"
         and "/definition/pages/" in file.as_posix()
     }
+    registered_resource_json_before = {
+        file.relative_to(project).as_posix(): file.read_bytes().decode("utf-8")
+        for file in source_files(project)
+        if file.suffix == ".json"
+        and "/StaticResources/RegisteredResources/" in file.as_posix()
+    }
+    model_tmdl_before = {
+        file.relative_to(project).as_posix(): file.read_bytes().decode("utf-8")
+        for file in source_files(project)
+        if file == model / "definition" / "model.tmdl"
+    }
     if any(float(entry["mtime_ns"]) / 1e9 > created + 1 for entry in pre.values()):
         raise ValueError("source already changed after launch before native Save")
     ps_script = (Path(__file__).resolve().parents[2]
@@ -174,6 +185,8 @@ def save_and_witness(
         "metadata_before": original_metadata,
         "metadata_after": metadata_after,
         "visual_json_before": visual_json_before,
+        "registered_resource_json_before": registered_resource_json_before,
+        "model_tmdl_before": model_tmdl_before,
         "independent_g2_g4_g6": "blocked",
     }
     passed, reason, detail = verify(project, pid, created, witness)
