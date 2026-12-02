@@ -8,15 +8,31 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
+import os
 import re
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 from vqs.powerbi.desktop_source import local_semantic_model, project_artifacts
 
 SCHEMA = "vqs.native-desktop-saved-source/1"
 _LOCALE_RE = re.compile(r"^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$")
+_QNA_VERSION_RE = re.compile(r"^\d+(?:\.\d+){1,3}$")
+
+
+def _finite_number(value: Any, label: str) -> float:
+    """Convert an int/float (excluding bool) to a finite float without OverflowError."""
+    if type(value) not in (int, float):
+        raise ValueError(f"{label} must be a finite number")
+    try:
+        num = float(value)
+    except OverflowError as exc:
+        raise ValueError(f"{label} overflows float range") from exc
+    if not math.isfinite(num):
+        raise ValueError(f"{label} must be finite")
+    return num
 
 
 def source_files(project: Path) -> list[Path]:
@@ -40,17 +56,28 @@ def source_files(project: Path) -> list[Path]:
     return sorted(files, key=lambda path: path.relative_to(project).as_posix())
 
 
-def snapshot(project: Path) -> dict[str, dict[str, int | str]]:
-    result: dict[str, dict[str, int | str]] = {}
+def _snapshot_with_bytes(
+    project: Path,
+) -> tuple[dict[str, dict[str, int | str]], dict[str, bytes]]:
+    """Read each tracked source file exactly once to bind hashes and inspected bytes."""
+    manifest: dict[str, dict[str, int | str]] = {}
+    raw_bytes: dict[str, bytes] = {}
     for path in source_files(project):
-        data = path.read_bytes()
-        info = path.stat()
-        result[path.relative_to(project).as_posix()] = {
+        rel = path.relative_to(project).as_posix()
+        with path.open("rb") as stream:
+            data = stream.read()
+            info = os.fstat(stream.fileno())
+        manifest[rel] = {
             "sha256": hashlib.sha256(data).hexdigest(),
             "size": len(data),
             "mtime_ns": info.st_mtime_ns,
         }
-    return result
+        raw_bytes[rel] = data
+    return manifest, raw_bytes
+
+
+def snapshot(project: Path) -> dict[str, dict[str, int | str]]:
+    return _snapshot_with_bytes(project)[0]
 
 
 def content_identity(rows: Mapping[str, Any]) -> dict[str, tuple[str, int]]:
@@ -162,13 +189,38 @@ def _strict_json_load(source: str) -> Any:
                       parse_constant=reject_constant)
 
 
+def _is_valid_visual_group(value: Any) -> bool:
+    """Validate a PBIR visualContainer visualGroup object (group-only container)."""
+    if not isinstance(value, dict):
+        return False
+    display_name = value.get("displayName")
+    if not isinstance(display_name, str) or not display_name:
+        return False
+    if "groupMode" in value:
+        group_mode = value["groupMode"]
+        if not isinstance(group_mode, str) or not group_mode:
+            return False
+    return True
+
+
 def _strict_json_semantics(source: str, *, require_visual: bool = True) -> str:
     """Prevent duplicate-key/NaN JSON from faking semantic equivalence."""
     obj = _strict_json_load(source)
     if not isinstance(obj, dict):
         raise TypeError("PBIR JSON definition is not a JSON object")
-    if require_visual and not isinstance(obj.get("visual"), dict):
-        raise TypeError("PBIR visual object absent")
+    if require_visual:
+        has_visual = "visual" in obj
+        has_group = "visualGroup" in obj
+        if has_visual and has_group:
+            raise TypeError("PBIR container cannot declare both visual and visualGroup")
+        if has_visual:
+            if not isinstance(obj["visual"], dict):
+                raise TypeError("PBIR visual object absent or malformed")
+        elif has_group:
+            if not _is_valid_visual_group(obj["visualGroup"]):
+                raise TypeError("PBIR visualGroup object is malformed")
+        else:
+            raise TypeError("PBIR visual object absent")
     return json.dumps(obj, sort_keys=True, separators=(",", ":"),
                       ensure_ascii=False, allow_nan=False)
 
@@ -190,6 +242,14 @@ def _presave_visual_display_renames(
         doc = _strict_json_load(raw)
         if not isinstance(doc, dict):
             raise TypeError("pre-Save visual definition is not a JSON object")
+        has_visual = "visual" in doc
+        has_group = "visualGroup" in doc
+        if has_visual and has_group:
+            raise TypeError("pre-Save visual container cannot declare both visual and visualGroup")
+        if not has_visual and has_group:
+            if not _is_valid_visual_group(doc["visualGroup"]):
+                raise TypeError("pre-Save visualGroup object is malformed")
+            continue
         visual = doc.get("visual")
         if not isinstance(visual, dict):
             raise TypeError("pre-Save visual object is missing or malformed")
@@ -241,6 +301,7 @@ def _verify_presave_qna_enabled(
     model: Path,
     before: Mapping[str, Any],
     current: Mapping[str, Any],
+    current_bytes: Mapping[str, bytes],
     metadata_pre: Mapping[str, str],
 ) -> None:
     """Require strict boolean qnaEnabled=true in pre-Save definition.pbism."""
@@ -251,7 +312,7 @@ def _verify_presave_qna_enabled(
     if pbism_rel in metadata_pre:
         raw_pbism = metadata_pre[pbism_rel]
     elif before[pbism_rel]["sha256"] == current[pbism_rel]["sha256"]:
-        raw_pbism = pbism.read_bytes().decode("utf-8")
+        raw_pbism = current_bytes[pbism_rel].decode("utf-8")
     else:
         raise ValueError("changed definition.pbism missing pre-Save metadata snapshot")
     encoded = raw_pbism.encode("utf-8")
@@ -300,6 +361,10 @@ def _verify_qna_visual_column_rename_culture(
         raise TypeError("culture linguisticMetadata is not a JSON object")
     if not set(payload).issubset({"Version", "Language", "Entities"}):
         raise ValueError("culture linguisticMetadata has unexpected top-level keys")
+    if "Version" in payload:
+        version = payload["Version"]
+        if not isinstance(version, str) or not _QNA_VERSION_RE.fullmatch(version):
+            raise ValueError("culture linguisticMetadata Version must be a dotted numeric string")
     if payload.get("Language") != locale:
         raise ValueError("culture linguisticMetadata language mismatch")
     entities = payload.get("Entities")
@@ -331,6 +396,10 @@ def _verify_qna_visual_column_rename_culture(
                 raise ValueError("culture linguisticMetadata term metadata is malformed")
             if not set(term_meta).issubset({"State", "Source", "Weight"}):
                 raise ValueError("culture linguisticMetadata term has unexpected keys")
+            if "Weight" in term_meta:
+                weight = _finite_number(term_meta["Weight"], "culture linguisticMetadata Weight")
+                if not 0.0 <= weight <= 1.0:
+                    raise ValueError("culture linguisticMetadata Weight out of [0, 1] range")
             if term_meta.get("State") != "Suggested":
                 raise ValueError("culture linguisticMetadata term is not Suggested")
             if term_meta.get("Source") != {"Type": "External", "Agent": "PowerBI.VisualColumnRename"}:
@@ -378,8 +447,11 @@ def verify(
                 witness.get("report") != str(report.resolve()) or
                 witness.get("model") != str(model.resolve())):
             raise ValueError("native-save witness path/model differs")
-        if type(witness.get("process_created")) not in (float, int) or (
-                abs(witness["process_created"] - created) > .2):
+        created_epoch = _finite_number(created, "process creation epoch")
+        witness_created = _finite_number(
+            witness.get("process_created"), "native-save witness process_created",
+        )
+        if abs(witness_created - created_epoch) > .2:
             raise ValueError("native-save witness process start differs")
         control = witness.get("native_save_control")
         if (not isinstance(control, Mapping) or
@@ -389,13 +461,13 @@ def verify(
                 control.get("pid") != pid or
                 control.get("window") != wrapper.stem):
             raise ValueError("native Save UIA control not corroborated")
-        started = witness.get("save_start_epoch")
-        ended = witness.get("saved_observed_epoch")
-        if type(started) not in (float, int) or type(ended) not in (float, int):
-            raise ValueError("native-save action epoch invalid")
-        start_epoch = float(cast(float, started))
-        end_epoch = float(cast(float, ended))
-        if not created <= start_epoch <= end_epoch:
+        start_epoch = _finite_number(
+            witness.get("save_start_epoch"), "native-save save_start_epoch",
+        )
+        end_epoch = _finite_number(
+            witness.get("saved_observed_epoch"), "native-save saved_observed_epoch",
+        )
+        if not created_epoch <= start_epoch <= end_epoch:
             raise ValueError("native-save action chronology invalid")
         if witness.get("unsaved_before") is not True or (
                 witness.get("unsaved_after") is not False):
@@ -404,7 +476,7 @@ def verify(
         after = witness.get("manifest_after")
         if not isinstance(before, Mapping) or not isinstance(after, Mapping):
             raise TypeError("missing complete source inventories")
-        current = snapshot(project)
+        current, current_bytes = _snapshot_with_bytes(project)
         removed_files = set(before) - set(current)
         added_files = sorted(set(current) - set(before))
         if dict(after) != current or removed_files:
@@ -413,18 +485,24 @@ def verify(
             if not isinstance(old, Mapping) or set(old) != {
                     "sha256", "size", "mtime_ns"}:
                 raise ValueError("native-save before inventory malformed")
-            if type(old["mtime_ns"]) is not int or (
-                    old["mtime_ns"] / 1e9 > created + 1):
+            if type(old["mtime_ns"]) is not int:
+                raise ValueError("native-save before mtime_ns must be int")
+            old_mtime = _finite_number(old["mtime_ns"], "before mtime_ns") / 1e9
+            if old_mtime > created_epoch + 1:
                 raise ValueError("source changed after launch before native Save")
         metadata_pre = witness.get("metadata_before")
         metadata_post = witness.get("metadata_after")
-        current_metadata = metadata_source(project)
         required_metadata = {
             wrapper.relative_to(project).as_posix(),
             (report / "definition.pbir").relative_to(project).as_posix(),
         }
         allowed_metadata = {p.relative_to(project).as_posix()
                             for p in _metadata_pair(project)}
+        current_metadata = {
+            rel: current_bytes[rel].decode("utf-8")
+            for rel in allowed_metadata
+            if rel in current_bytes
+        }
         if (not isinstance(metadata_pre, Mapping) or
                 not isinstance(metadata_post, Mapping) or
                 set(metadata_pre) != set(metadata_post) or
@@ -463,17 +541,21 @@ def verify(
         added_qna_locales: set[str] = set()
         added_qna_cultures: list[str] = []
         if added_files:
-            _verify_presave_qna_enabled(project, model, before, current, metadata_pre)
+            _verify_presave_qna_enabled(
+                project, model, before, current, current_bytes, metadata_pre,
+            )
             allowed_renames = _presave_visual_display_renames(visual_before, before)
             for rel in added_files:
                 locale = _qna_culture_locale(rel, model.name)
                 if locale is None:
                     raise ValueError("native Save added unexpected file outside verified Q&A culture")
-                mtime = float(current[rel]["mtime_ns"]) / 1e9
+                if type(current[rel]["mtime_ns"]) is not int:
+                    raise ValueError("added culture mtime_ns must be int")
+                mtime = _finite_number(current[rel]["mtime_ns"], "added culture mtime_ns") / 1e9
                 if not (start_epoch - 2 <= mtime <= end_epoch + 2):
                     raise ValueError("added culture file timestamp outside witnessed native Save interval")
                 _verify_qna_visual_column_rename_culture(
-                    (project / rel).read_bytes().decode("utf-8"),
+                    current_bytes[rel].decode("utf-8"),
                     locale,
                     allowed_renames,
                 )
@@ -503,7 +585,7 @@ def verify(
                             or len(raw_before) != prior["size"]):
                         raise ValueError("pre-Save visual text does not match prior content hash")
                     if _strict_json_semantics(snapshot_before) != _strict_json_semantics(
-                            (project / rel).read_bytes().decode("utf-8")):
+                            current_bytes[rel].decode("utf-8")):
                         raise ValueError("native Save changed visual JSON meaning")
                     semantically_identical_visuals.append(rel)
                 elif _is_registered_resource_json(rel):
@@ -517,7 +599,7 @@ def verify(
                     if _strict_json_semantics(
                             snapshot_before, require_visual=False,
                     ) != _strict_json_semantics(
-                            (project / rel).read_bytes().decode("utf-8"),
+                            current_bytes[rel].decode("utf-8"),
                             require_visual=False,
                     ):
                         raise ValueError("native Save changed registered resource JSON meaning")
@@ -532,17 +614,19 @@ def verify(
                         raise ValueError("pre-Save model.tmdl does not match prior content hash")
                     _verify_model_tmdl_culture_ref_append_only(
                         snapshot_before,
-                        (project / rel).read_bytes().decode("utf-8"),
+                        current_bytes[rel].decode("utf-8"),
                         added_qna_locales,
                     )
                     qna_model_ref_updates.append(rel)
                 else:
                     raise ValueError("native Save changed report/model source content")
-            mtime = float(info["mtime_ns"]) / 1e9
+            if type(info["mtime_ns"]) is not int:
+                raise ValueError("current mtime_ns must be int")
+            mtime = _finite_number(info["mtime_ns"], "current mtime_ns") / 1e9
             if file_changed:
                 if not (start_epoch - 2 <= mtime <= end_epoch + 2):
                     raise ValueError("changed source timestamp outside witnessed native Save interval")
-            elif mtime > created + 1 and not (
+            elif mtime > created_epoch + 1 and not (
                     start_epoch - 2 <= mtime <= end_epoch + 2):
                 raise ValueError("source changed outside witnessed native Save interval")
         if added_qna_locales and not qna_model_ref_updates:
@@ -557,7 +641,7 @@ def verify(
             "saved_qna_model_culture_ref_updates": qna_model_ref_updates,
             "local_model_reference": reference,
         }
-    except (OSError, ValueError, KeyError, TypeError) as exc:
+    except (OSError, ValueError, KeyError, TypeError, OverflowError) as exc:
         return False, str(exc), {}
     return True, ("native UIA Save, Bridge clean state, unchanged semantic model "
                   "and byte- or strictly semantic-equivalent PBIR source bound"), details

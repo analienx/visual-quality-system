@@ -571,3 +571,134 @@ def test_windows_save_uia_script_resolves_unique_pid_window_by_title():
     assert "RootElement.FindAll" in script
     assert "$titled.Count -ne 1" in script
     assert "MainWindowHandle" not in script
+
+
+def test_verify_validates_exact_fingerprinted_bytes_without_second_disk_read(
+    native_witness, monkeypatch,
+):
+    from vqs.powerbi import desktop_native_provenance as mod
+
+    project, pid, created, witness, *_ = native_witness
+    theme = (project / "Example.Report" / "StaticResources"
+             / "RegisteredResources" / "Theme.json")
+    theme.parent.mkdir(parents=True)
+    original = '{\n  "name": "Contoso",\n  "dataColors": ["#112233"]\n}\n'
+    theme.write_text(original, encoding="utf8", newline="\n")
+    os.utime(theme, (created - 1, created - 1))
+    rel = theme.relative_to(project).as_posix()
+    witness["manifest_before"][rel] = snapshot(project)[rel]
+    witness["registered_resource_json_before"] = {rel: original}
+
+    # Write a SUBSTANTIVELY DIFFERENT theme whose hash is recorded in manifest_after.
+    tampered = '{"name":"Contoso","dataColors":["#999999"]}'
+    theme.write_text(tampered, encoding="utf8", newline="\n")
+    os.utime(theme, (created + 4.5, created + 4.5))
+    witness["manifest_after"] = snapshot(project)
+
+    # Simulate a TOCTOU race: right after _snapshot_with_bytes reads the tampered
+    # bytes, swap the file on disk back to semantically identical bytes. Under
+    # single-read verification, verify() MUST still inspect the hashed tampered
+    # bytes and block (not re-read the swapped file on disk).
+    real_snap = mod._snapshot_with_bytes
+
+    def racing_snapshot(proj):
+        manifest, raw_bytes = real_snap(proj)
+        theme.write_text(original.rstrip("\n"), encoding="utf8", newline="\n")
+        os.utime(theme, (created + 4.5, created + 4.5))
+        return manifest, raw_bytes
+
+    monkeypatch.setattr(mod, "_snapshot_with_bytes", racing_snapshot)
+    ok, _reason, _detail = verify(project, pid, created, witness)
+    assert ok is False
+
+
+@pytest.mark.parametrize("field,bad_value", [
+    ("saved_observed_epoch", float("inf")),
+    ("saved_observed_epoch", json.loads("1e309")),
+    ("saved_observed_epoch", float("nan")),
+    ("saved_observed_epoch", 10**400),
+    ("save_start_epoch", float("-inf")),
+    ("save_start_epoch", 10**400),
+    ("process_created", float("inf")),
+    ("process_created", 10**400),
+])
+def test_nonfinite_or_overflowing_timestamps_block_without_crashing(
+    native_witness, field, bad_value,
+):
+    project, pid, created, witness, *_ = native_witness
+    tampered = copy.deepcopy(witness)
+    tampered[field] = bad_value
+    ok, reason, detail = verify(project, pid, created, tampered)
+    assert ok is False
+    assert detail == {}
+    assert reason
+
+
+def test_overflowing_created_argument_blocks_without_crashing(native_witness):
+    project, pid, _created, witness, *_ = native_witness
+    ok, reason, detail = verify(project, pid, 10**400, witness)
+    assert ok is False
+    assert detail == {}
+    assert reason
+
+
+def test_valid_pbir_visual_group_is_accepted_in_qna_fixture_and_malformed_group_blocks(
+    native_witness,
+):
+    project, pid, created, witness, _culture_path, _model_tmdl = (
+        _witness_with_qna_visual_column_rename(native_witness)
+    )
+    group_path = (project / "Example.Report" / "definition" / "pages"
+                  / "Stores_customers" / "visuals" / "group-header" / "visual.json")
+    group_path.parent.mkdir(parents=True)
+    group_text = json.dumps({
+        "$schema": "https://developer.microsoft.com/json-schemas/fabric/item/report/definition/visualContainer/2.9.0/schema.json",
+        "name": "group-header",
+        "position": {"x": 16, "y": 16, "width": 600, "height": 80, "z": 0, "tabOrder": 0},
+        "visualGroup": {"displayName": "KPI header", "groupMode": "ScaleMode"},
+    }, indent=2) + "\n"
+    group_path.write_text(group_text, encoding="utf8", newline="\n")
+    os.utime(group_path, (created - 1, created - 1))
+    rel = group_path.relative_to(project).as_posix()
+    snap = snapshot(project)
+    witness["manifest_before"][rel] = snap[rel]
+    witness["manifest_after"][rel] = snap[rel]
+    witness["visual_json_before"][rel] = group_text
+
+    ok, reason, _detail = verify(project, pid, created, witness)
+    assert ok, reason
+
+    # Malformed visualGroup (null or missing displayName or coexisting with visual) must block.
+    for bad_group in (
+        '{"name": "group-header", "visualGroup": null}',
+        '{"name": "group-header", "visualGroup": {}}',
+        '{"name": "group-header", "visual": {}, "visualGroup": {"displayName": "G"}}',
+    ):
+        group_path.write_text(bad_group, encoding="utf8", newline="\n")
+        os.utime(group_path, (created - 1, created - 1))
+        snap = snapshot(project)
+        witness["manifest_before"][rel] = snap[rel]
+        witness["manifest_after"][rel] = snap[rel]
+        witness["visual_json_before"][rel] = bad_group
+        assert verify(project, pid, created, witness)[0] is False
+
+
+@pytest.mark.parametrize("old_frag,new_frag", [
+    ('"Version": "2.0.0"', '"Version": [2, 0]'),
+    ('"Version": "2.0.0"', '"Version": 2'),
+    ('"Weight": 0.9', '"Weight": {"bad": 1}'),
+    ('"Weight": 0.9', '"Weight": true'),
+    ('"Weight": 0.9', '"Weight": 2.5'),
+])
+def test_malformed_qna_version_or_weight_types_fail_closed(
+    native_witness, old_frag, new_frag,
+):
+    project, pid, created, witness, culture_path, _model_tmdl = (
+        _witness_with_qna_visual_column_rename(native_witness)
+    )
+    text = culture_path.read_text(encoding="utf8")
+    assert old_frag in text
+    culture_path.write_text(text.replace(old_frag, new_frag, 1), encoding="utf8", newline="\n")
+    os.utime(culture_path, (created + 4.5, created + 4.5))
+    witness["manifest_after"] = snapshot(project)
+    assert verify(project, pid, created, witness)[0] is False
