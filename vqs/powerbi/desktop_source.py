@@ -10,12 +10,50 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import stat
 import subprocess
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 SCHEMA = "vqs.desktop-loaded-source-attestation/1"
+
+
+def is_link_or_junction(path: Path) -> bool:
+    """Detect POSIX symlinks AND Windows NTFS junctions / reparse points."""
+    if path.is_symlink():
+        return True
+    if hasattr(os.path, "isjunction") and os.path.isjunction(path):
+        return True
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+    return bool(reparse and (getattr(st, "st_file_attributes", 0) & reparse))
+
+
+def assert_physically_contained(path: Path, root: Path, label: str) -> Path:
+    """Verify path and every directory hop from root have no symlinks/junctions and stay in root."""
+    root_resolved = root.resolve(strict=True)
+    if is_link_or_junction(root):
+        raise ValueError(f"{label} root is a symlink or junction")
+    # Walk from path upward until reaching root (lexically) checking every hop for links/junctions.
+    candidate = Path(os.path.abspath(str(path)))
+    root_abs = Path(os.path.abspath(str(root)))
+    if not candidate.is_relative_to(root_abs):
+        raise ValueError(f"{label} escapes {root_resolved}")
+    probe = candidate
+    while True:
+        if is_link_or_junction(probe):
+            raise ValueError(f"{label} traverses a symlink or NTFS junction")
+        if probe == root_abs:
+            break
+        probe = probe.parent
+    resolved = candidate.resolve(strict=True)
+    if not resolved.is_relative_to(root_resolved):
+        raise ValueError(f"{label} resolves outside physical root")
+    return resolved
 
 
 def strict_local_model_attested(evidence: Mapping[str, Any]) -> bool:
@@ -45,26 +83,32 @@ def _same_path(left: object, right: Path) -> bool:
 def project_artifacts(project: Path) -> tuple[Path, Path]:
     """Resolve exactly one physical PBIP wrapper and its matching .Report."""
     project = Path(project)
-    if not project.is_dir() or project.is_symlink():
+    if not project.is_dir() or is_link_or_junction(project):
         raise ValueError("PBIP project directory missing or symlinked")
+    project_resolved = project.resolve(strict=True)
     wrappers = list(project.glob("*.pbip"))
     if len(wrappers) != 1:
         raise ValueError("project must contain exactly one PBIP wrapper")
     wrapper = wrappers[0]
     report = project / (wrapper.stem + ".Report")
     if (not wrapper.is_file() or not report.is_dir()
-            or wrapper.is_symlink() or report.is_symlink()):
+            or is_link_or_junction(wrapper) or is_link_or_junction(report)):
         raise ValueError("matching local PBIP/Report pair missing or symlinked")
+    if (wrapper.resolve(strict=True).parent != project_resolved
+            or report.resolve(strict=True).parent != project_resolved):
+        raise ValueError("PBIP wrapper or .Report resolves outside project directory")
     return wrapper, report
 
 
 def local_semantic_model(project: Path, report: Path, wrapper: Path) -> tuple[Path | None, str]:
     """Follow the *declared* PBIR byPath model, never guess an unrelated model."""
     reference = report / "definition.pbir"
-    if reference.is_symlink():
+    if is_link_or_junction(reference):
         raise ValueError("report dataset reference is symlinked")
     if not reference.is_file():
         legacy = project / (wrapper.stem + ".SemanticModel")
+        if is_link_or_junction(legacy):
+            raise ValueError("legacy semantic model is symlinked")
         return (legacy if legacy.is_dir() else None), "legacy_unverified_reference"
     try:
         info = json.loads(reference.read_text(encoding="utf-8-sig"))
@@ -82,14 +126,15 @@ def local_semantic_model(project: Path, report: Path, wrapper: Path) -> tuple[Pa
     if not value.strip() or value.startswith("/") or ":" in value:
         raise ValueError("invalid or absolute byPath dataset reference")
     target = report.joinpath(*value.split("/"))
-    if target.is_symlink():
+    if is_link_or_junction(target):
         raise ValueError("dataset byPath is symlinked")
     try:
         resolved = target.resolve(strict=True)
         parent = project.resolve(strict=True)
     except (OSError, RuntimeError) as exc:
         raise ValueError("local byPath semantic model missing") from exc
-    if resolved.parent != parent or not resolved.is_dir() or not resolved.name.endswith(".SemanticModel"):
+    if (is_link_or_junction(resolved) or resolved.parent != parent
+            or not resolved.is_dir() or not resolved.name.endswith(".SemanticModel")):
         raise ValueError("dataset byPath escapes project or is not a semantic-model directory")
     return resolved, "byPath_source_checked"
 
@@ -156,23 +201,34 @@ def assess(
         model, model_reference = local_semantic_model(wrapper.parent, report, wrapper)
     except (OSError, ValueError, TypeError) as exc:
         return block(str(exc))
-    sources = [wrapper, *report.rglob("*")]
     has_local_model = model is not None
+    project_resolved = wrapper.parent.resolve(strict=True)
+    source_files: list[Path] = [wrapper]
+    roots = [report]
     if model is not None:
-        if model.is_symlink():
+        if is_link_or_junction(model):
             return block("local semantic model is symlinked")
-        sources.extend(model.rglob("*"))
-    if any(x.is_symlink() for x in sources):
-        return block("PBIR or semantic source contains symlinks")
-    source_files = []
-    for x in sources:
-        if not x.is_file():
-            continue
-        if model is not None and x.is_relative_to(model):
-            relative = x.relative_to(model)
-            if ".pbi" in relative.parts or relative.name == ".platform":
-                continue
-        source_files.append(x)
+        roots.append(model)
+    for root in roots:
+        if is_link_or_junction(root) or not root.resolve(strict=True).is_relative_to(project_resolved):
+            return block("PBIR or semantic source contains symlinks")
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+            current_dir = Path(dirpath)
+            for name in list(dirnames):
+                child = current_dir / name
+                if is_link_or_junction(child):
+                    return block("PBIR or semantic source contains symlinks")
+                if name == ".pbi":
+                    dirnames.remove(name)
+            for name in filenames:
+                child = current_dir / name
+                if is_link_or_junction(child):
+                    return block("PBIR or semantic source contains symlinks")
+                if model is not None and root == model and name == ".platform":
+                    continue
+                if not child.resolve(strict=True).is_relative_to(project_resolved):
+                    return block("PBIR or semantic source resolves outside project")
+                source_files.append(child)
     if not source_files:
         return block("PBIR source has no files")
     try:
@@ -187,8 +243,12 @@ def assess(
         verified, reason, saved_details = verify(project, pid, created, native_save_witness)
         if not verified:
             return block("native Save witness rejected: " + reason)
+        if model is None or not _same_path(saved_details.get("verified_model_path"), model):
+            return block("native Save witness rejected: semantic model drifted during attestation")
         evidence.update(saved_details)
         evidence["source_provenance_method"] = "native_uia_saved_source"
+        if "local_model_reference" in saved_details:
+            model_reference = str(saved_details["local_model_reference"])
     elif latest > created + 1:
         return block("PBIR/model source modified after the Desktop process started")
     else:

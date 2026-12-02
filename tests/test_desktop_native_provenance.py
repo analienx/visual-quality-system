@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import os
 import time
@@ -646,7 +647,8 @@ def test_definition_pbir_is_read_once_binding_model_and_manifest(
     monkeypatch.setattr(Path, "open", tracking_open)
     ok, reason, _detail = verify(project, pid, created, witness)
     assert ok, reason
-    assert pbir_reads == 1
+    # 1 initial read to resolve model + 1 end-of-scan drift check (zero local_semantic_model calls).
+    assert pbir_reads == 2
 
 
 @pytest.mark.parametrize("field,bad_value", [
@@ -784,6 +786,392 @@ def test_snapshot_and_verify_keep_memory_bounded_with_large_unchanged_resources(
     assert ok, reason
     # Unchanged 4 MiB resources must be discarded after hashing, not accumulated across all 8 files.
     assert verify_peak < 10 * 1024 * 1024, f"verify() retained too much memory: {verify_peak}"
+
+
+def test_changed_large_resources_verify_inline_without_accumulating_memory(native_witness):
+    """P3: eight 4 MiB formatting-changed JSON resources must not accumulate 32+ MiB in verify()."""
+    import tracemalloc
+
+    project, pid, created, witness, *_ = native_witness
+    res_dir = project / "Example.Report" / "StaticResources" / "RegisteredResources"
+    res_dir.mkdir(parents=True)
+    base_payload = '{"name":"Big","pad":"' + ("x" * (4 * 1024 * 1024 - 26)) + '"}\n'
+    changed_payload = base_payload.rstrip("\n")
+    witness["registered_resource_json_before"] = {}
+    for idx in range(8):
+        asset = res_dir / f"changed_{idx}.json"
+        asset.write_text(base_payload, encoding="utf8", newline="\n")
+        os.utime(asset, (created - 5, created - 5))
+    snap_before = snapshot(project)
+    for idx in range(8):
+        rel = f"Example.Report/StaticResources/RegisteredResources/changed_{idx}.json"
+        witness["manifest_before"][rel] = snap_before[rel]
+        witness["registered_resource_json_before"][rel] = base_payload
+        asset = res_dir / f"changed_{idx}.json"
+        asset.write_text(changed_payload, encoding="utf8", newline="\n")
+        os.utime(asset, (created + 4.5, created + 4.5))
+    witness["manifest_after"] = snapshot(project)
+
+    tracemalloc.start()
+    try:
+        tracemalloc.reset_peak()
+        ok, reason, detail = verify(project, pid, created, witness)
+        _, verify_peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert ok, reason
+    assert len(detail["saved_semantically_equivalent_resource_changes"]) == 8
+    # Inline verification releases each payload before reading the next file.
+    assert verify_peak < 24 * 1024 * 1024, f"verify() accumulated changed payloads: {verify_peak}"
+
+
+def test_save_producer_blocks_ntfs_junction_or_reparse_escape(tmp_path, monkeypatch):
+    """P1: a Windows NTFS junction from scratch .Report outside disposable_root must block Save."""
+    import subprocess
+
+    from vqs.powerbi import desktop_native_save as save_mod
+
+    disposable = tmp_path / "disposable"
+    outside = tmp_path / "outside-target"
+    project = disposable / "copy"
+    model = project / "Example.SemanticModel"
+    outside.mkdir(parents=True)
+    model.mkdir(parents=True)
+    (project / "Example.pbip").write_text('{"version":"1.0"}', encoding="utf8")
+    (outside / "definition.pbir").write_text(json.dumps({
+        "datasetReference": {"byPath": {"path": "../Example.SemanticModel"}},
+    }), encoding="utf8")
+    (model / "model.tmdl").write_text("model\n", encoding="utf8")
+
+    report = project / "Example.Report"
+    if os.name == "nt":
+        proc = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(report), str(outside)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
+        )
+        assert proc.returncode == 0, proc.stderr
+    else:
+        report.symlink_to(outside, target_is_directory=True)
+
+    invoked = False
+
+    def forbid_invoke(*_args):
+        nonlocal invoked
+        invoked = True
+        raise AssertionError("Save must never be invoked when .Report is a junction/symlink")
+
+    monkeypatch.setattr(save_mod, "_os_process", lambda *_args: time.time() - 20)
+    with pytest.raises(ValueError, match="symlink|junction|escapes|outside"):
+        save_mod.save_and_witness(
+            project, 5412, disposable_root=disposable,
+            invoke=forbid_invoke, bridge=lambda *_args: True,
+        )
+    assert invoked is False
+
+
+def test_mid_scan_pbir_switch_and_attestation_cli_bind_verified_model(
+    native_witness, tmp_path, monkeypatch,
+):
+    """P1: mid-scan definition.pbir switch blocks, and attestation CLI emits verified digests."""
+    from scripts import desktop_source_attestation as cli_mod
+    from vqs.powerbi import desktop_native_provenance as prov_mod
+
+    project, pid, created, witness, process, preview = native_witness
+    second_model = project / "Second.SemanticModel"
+    second_model.mkdir()
+    (second_model / "model.tmdl").write_text("SECOND MODEL CONTENT", encoding="utf8", newline="\n")
+    os.utime(second_model / "model.tmdl", (created - 5, created - 5))
+
+    # 1. Mid-scan definition.pbir switch during inventory scan must fail closed.
+    pbir = project / "Example.Report" / "definition.pbir"
+    original_pbir = pbir.read_bytes()
+    original_stat = pbir.stat()
+    real_walk = prov_mod._walk_safe_files
+    switched = False
+
+    def switch_during_walk(root, *args, **kwargs):
+        nonlocal switched
+        result = real_walk(root, *args, **kwargs)
+        if not switched and root.name.endswith(".SemanticModel"):
+            switched = True
+            pbir.write_text(json.dumps({
+                "datasetReference": {"byPath": {"path": "../Second.SemanticModel"}},
+            }), encoding="utf8", newline="\n")
+            os.utime(pbir, (created + 5, created + 5))
+        return result
+
+    monkeypatch.setattr(prov_mod, "_walk_safe_files", switch_during_walk)
+    ok, reason, _detail = verify(project, pid, created, witness)
+    assert ok is False
+    assert "drifted" in reason
+
+    # Restore exact definition.pbir and verify attestation CLI uses verified digests from collect(),
+    # never re-hashing a switched second model from disk after collect() returns.
+    monkeypatch.undo()
+    pbir.write_bytes(original_pbir)
+    os.utime(pbir, ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns))
+
+    witness_file = tmp_path / "witness.json"
+    witness_file.write_text(json.dumps(witness), encoding="utf8")
+    out_file = tmp_path / "attest.json"
+
+    def collect_then_switch(proj, dpid, *, native_save_witness=None):
+        res = assess(proj, dpid, process, preview, native_save_witness=native_save_witness)
+        pbir.write_text(json.dumps({
+            "datasetReference": {"byPath": {"path": "../Second.SemanticModel"}},
+        }), encoding="utf8", newline="\n")
+        return res
+
+    monkeypatch.setattr(cli_mod, "collect", collect_then_switch)
+    rc = cli_mod.main([
+        str(project), "--desktop-pid", str(pid),
+        "--native-save-witness", str(witness_file),
+        "--output", str(out_file),
+    ])
+    assert rc == 0
+    emitted = json.loads(out_file.read_text(encoding="utf8"))
+    # Compute expected digest of Example.SemanticModel ("model") — NOT Second.SemanticModel!
+    h = hashlib.sha256()
+    rel_b = b"model.tmdl"
+    data_b = b"model"
+    h.update(len(rel_b).to_bytes(4, "big"))
+    h.update(rel_b)
+    h.update(len(data_b).to_bytes(8, "big"))
+    h.update(data_b)
+    assert emitted["model_source_sha256"] == h.hexdigest()
+
+
+def test_malformed_receipt_rows_and_array_witness_fail_closed_without_crashing(native_witness):
+    """P2: wrong pre-Save size, float post-Save size, and JSON array witness must block cleanly."""
+    project, pid, created, witness, process, preview = native_witness
+
+    # 1. JSON array witness through assess() and verify() must block, never AttributeError.
+    assert verify(project, pid, created, [])[0] is False  # type: ignore[arg-type]
+    res = assess(project, pid, process, preview, native_save_witness=[])  # type: ignore[arg-type]
+    assert res["status"] == "blocked"
+
+    # 2. Incorrect pre-Save size on an unchanged file must block.
+    bad_before = copy.deepcopy(witness)
+    bad_before["manifest_before"]["Example.SemanticModel/model.tmdl"]["size"] = 999
+    assert verify(project, pid, created, bad_before)[0] is False
+
+    # 3. Float-valued post-Save size (e.g. 5.0 == 5 in Python) must block.
+    bad_after = copy.deepcopy(witness)
+    bad_after["manifest_after"]["Example.SemanticModel/model.tmdl"]["size"] = 5.0
+    assert verify(project, pid, created, bad_after)[0] is False
+
+
+def test_nested_registered_resource_path_matches_producer_and_verifier(native_witness):
+    """P2: nested RegisteredResources JSON passes both producer predicate and verifier."""
+    from vqs.powerbi.desktop_native_provenance import is_registered_resource_json
+
+    project, pid, created, witness, *_ = native_witness
+    nested = (project / "Example.Report" / "StaticResources"
+              / "RegisteredResources" / "sub" / "nested.json")
+    nested.parent.mkdir(parents=True)
+    text = '{"name":"Nested"}\n'
+    nested.write_text(text, encoding="utf8", newline="\n")
+    os.utime(nested, (created - 5, created - 5))
+    rel = nested.relative_to(project).as_posix()
+    assert is_registered_resource_json(rel) is True
+    snap = snapshot(project)
+    witness["manifest_before"][rel] = snap[rel]
+    witness["manifest_after"][rel] = snap[rel]
+    witness["registered_resource_json_before"] = {rel: text}
+    ok, reason, _detail = verify(project, pid, created, witness)
+    assert ok, reason
+
+
+def test_save_producer_enforces_shared_save_duration_deadline(tmp_path, monkeypatch):
+    """P2: slow Bridge polls exceeding MAX_SAVE_DURATION_SECONDS must fail in save_and_witness."""
+    from vqs.powerbi import desktop_native_provenance as prov_mod
+    from vqs.powerbi import desktop_native_save as save_mod
+
+    disposable = tmp_path / "disposable"
+    project = disposable / "copy"
+    report = project / "Example.Report"
+    model = project / "Example.SemanticModel"
+    report.mkdir(parents=True)
+    model.mkdir()
+    wrapper = project / "Example.pbip"
+    wrapper.write_text('{"$schema":"canonical","version":"1.0"}', encoding="utf8")
+    (report / "definition.pbir").write_text(json.dumps({
+        "$schema": "canonical",
+        "datasetReference": {"byPath": {"path": "../Example.SemanticModel"}},
+    }), encoding="utf8")
+    (model / "model.tmdl").write_text("model\n", encoding="utf8")
+
+    fake_now = 1_700_000_000.0
+    for p in (wrapper, report / "definition.pbir", model / "model.tmdl"):
+        os.utime(p, (fake_now - 30, fake_now - 30))
+
+    monkeypatch.setattr(save_mod, "_os_process", lambda *_args: fake_now - 10)
+    monkeypatch.setattr(save_mod.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(save_mod.time, "time", lambda: fake_now)
+
+    calls = 0
+
+    def slow_bridge(_proj, _pid):
+        nonlocal calls, fake_now
+        calls += 1
+        if calls == 1:
+            return True  # Initial dirty check before Save.
+        fake_now += prov_mod.MAX_SAVE_DURATION_SECONDS + 44.0
+        return False
+
+    def fake_invoke(pid, _w, _d):
+        return {
+            "schema": "vqs.native-desktop-save-ui-control/1",
+            "method": "InvokePattern", "automation_id": "save",
+            "button": "Save", "pid": pid, "window": "Example",
+            "action_epoch": fake_now,
+        }
+
+    with pytest.raises(ValueError, match="maximum bounded duration"):
+        save_mod.save_and_witness(
+            project, 5412, disposable_root=disposable,
+            invoke=fake_invoke, bridge=slow_bridge,
+        )
+
+
+def test_visual_group_rejects_unknown_property_and_array_objects_but_accepts_valid_objects(
+    native_witness,
+):
+    """P2: VisualGroupConfig enforces additionalProperties: false and object-valued objects."""
+    project, pid, created, witness, _culture_path, _model_tmdl = (
+        _witness_with_qna_visual_column_rename(native_witness)
+    )
+    group_path = (project / "Example.Report" / "definition" / "pages"
+                  / "Stores_customers" / "visuals" / "group-strict" / "visual.json")
+    group_path.parent.mkdir(parents=True)
+    rel = group_path.relative_to(project).as_posix()
+
+    valid_with_objects = json.dumps({
+        "name": "group-strict",
+        "visualGroup": {
+            "displayName": "KPI header",
+            "groupMode": "ScaleMode",
+            "objects": {"background": [{"properties": {}}]},
+        },
+    }, indent=2) + "\n"
+    group_path.write_text(valid_with_objects, encoding="utf8", newline="\n")
+    os.utime(group_path, (created - 5, created - 5))
+    snap = snapshot(project)
+    witness["manifest_before"][rel] = snap[rel]
+    witness["manifest_after"][rel] = snap[rel]
+    witness["visual_json_before"][rel] = valid_with_objects
+    ok, reason, _detail = verify(project, pid, created, witness)
+    assert ok, reason
+
+    for bad_group in (
+        json.dumps({"name": "group-strict", "visualGroup": {
+            "displayName": "G", "groupMode": "ScaleMode", "unexpectedProp": True,
+        }}),
+        json.dumps({"name": "group-strict", "visualGroup": {
+            "displayName": "G", "groupMode": "ScaleMode", "objects": [],
+        }}),
+    ):
+        group_path.write_text(bad_group, encoding="utf8", newline="\n")
+        os.utime(group_path, (created - 5, created - 5))
+        snap = snapshot(project)
+        witness["manifest_before"][rel] = snap[rel]
+        witness["manifest_after"][rel] = snap[rel]
+        witness["visual_json_before"][rel] = bad_group
+        assert verify(project, pid, created, witness)[0] is False
+
+
+def test_tmdl_append_rejects_vertical_tab_and_duplicate_culture_ref(native_witness):
+    """P2: replacing newline with vertical tab or appending an already-declared culture fails."""
+    project, pid, created, witness, _culture_path, model_tmdl = (
+        _witness_with_qna_visual_column_rename(native_witness)
+    )
+    model_rel = model_tmdl.relative_to(project).as_posix()
+    orig_model = witness["model_tmdl_before"][model_rel]
+
+    # 1. Replace an existing newline with a vertical tab (\x0b).
+    vtab_after = orig_model.replace("\n", "\x0b", 1) + "ref cultureInfo en-US\n"
+    model_tmdl.write_text(vtab_after, encoding="utf8", newline="\n")
+    os.utime(model_tmdl, (created + 4.5, created + 4.5))
+    witness["manifest_after"] = snapshot(project)
+    assert verify(project, pid, created, witness)[0] is False
+
+    # 2. Appending ref cultureInfo en-US twice fails.
+    dup_append = orig_model + "ref cultureInfo en-US\nref cultureInfo en-US\n"
+    model_tmdl.write_text(dup_append, encoding="utf8", newline="\n")
+    os.utime(model_tmdl, (created + 4.5, created + 4.5))
+    witness["manifest_after"] = snapshot(project)
+    assert verify(project, pid, created, witness)[0] is False
+
+    # 3. Pre-existing ref cultureInfo en-US in before model.tmdl + appended duplicate fails.
+    pre_with_ref = orig_model + "ref cultureInfo en-US\n"
+    model_tmdl.write_text(pre_with_ref, encoding="utf8", newline="\n")
+    os.utime(model_tmdl, (created - 5, created - 5))
+    witness["manifest_before"][model_rel] = snapshot(project)[model_rel]
+    witness["model_tmdl_before"][model_rel] = pre_with_ref
+    model_tmdl.write_text(pre_with_ref + "ref cultureInfo en-US\n", encoding="utf8", newline="\n")
+    os.utime(model_tmdl, (created + 4.5, created + 4.5))
+    witness["manifest_after"] = snapshot(project)
+    assert verify(project, pid, created, witness)[0] is False
+
+
+def test_schema_replacement_and_decimal_precision_changes_fail_closed(native_witness):
+    """P2: replacing $schema URL and distinct decimals colliding in float64 must block."""
+    project, pid, created, witness, *_ = native_witness
+
+    # 1. Replacing $schema value in definition.pbism must fail closed.
+    pbism = project / "Example.SemanticModel" / "definition.pbism"
+    pbism_before = json.dumps({
+        "$schema": "https://developer.microsoft.com/original/schema.json",
+        "version": "4.2", "settings": {"qnaEnabled": True},
+    })
+    pbism.write_text(pbism_before, encoding="utf8", newline="\n")
+    os.utime(pbism, (created - 5, created - 5))
+    pbism_rel = pbism.relative_to(project).as_posix()
+    witness["manifest_before"][pbism_rel] = snapshot(project)[pbism_rel]
+    witness["metadata_before"][pbism_rel] = pbism_before
+
+    pbism_replaced = json.dumps({
+        "$schema": "https://attacker.example/other/schema.json",
+        "version": "4.2", "settings": {"qnaEnabled": True},
+    })
+    pbism.write_text(pbism_replaced, encoding="utf8", newline="\n")
+    os.utime(pbism, (created + 4.5, created + 4.5))
+    witness["manifest_after"] = snapshot(project)
+    witness["metadata_after"] = metadata_source(project)
+    assert verify(project, pid, created, witness)[0] is False
+
+    # Restore valid stripped definition.pbism, then test float64-colliding decimals in resource.
+    pbism.write_text(json.dumps({"version": "4.2", "settings": {"qnaEnabled": True}}),
+                     encoding="utf8", newline="\n")
+    os.utime(pbism, (created + 4.5, created + 4.5))
+    witness["metadata_after"] = metadata_source(project)
+
+    theme = (project / "Example.Report" / "StaticResources"
+             / "RegisteredResources" / "Precision.json")
+    theme.parent.mkdir(parents=True)
+    before_text = '{"ratio": 0.1}\n'
+    assert float("0.1") == float("0.10000000000000000555")
+    theme.write_text(before_text, encoding="utf8", newline="\n")
+    os.utime(theme, (created - 5, created - 5))
+    rel = theme.relative_to(project).as_posix()
+    witness["manifest_before"][rel] = snapshot(project)[rel]
+    witness["registered_resource_json_before"] = {rel: before_text}
+
+    for distinct_after in (
+        '{"ratio": 0.10000000000000000555}\n',
+        '{"ratio": 0.10000000000000000000000000000000001}\n',
+    ):
+        theme.write_text(distinct_after, encoding="utf8", newline="\n")
+        os.utime(theme, (created + 4.5, created + 4.5))
+        witness["manifest_after"] = snapshot(project)
+        assert verify(project, pid, created, witness)[0] is False
+
+    # Trailing-zero formatting difference for the exact same decimal value still passes.
+    theme.write_text('{"ratio": 0.10}\n', encoding="utf8", newline="\n")
+    os.utime(theme, (created + 4.5, created + 4.5))
+    witness["manifest_after"] = snapshot(project)
+    ok, reason, _detail = verify(project, pid, created, witness)
+    assert ok, reason
 
 
 @pytest.mark.parametrize("old_frag,new_frag", [
