@@ -6,9 +6,11 @@ import hashlib
 import json
 import os
 import time
+from pathlib import Path
 
 import pytest
 
+from vqs.pbir import source_digest
 from vqs.powerbi.desktop_native_provenance import (
     SCHEMA,
     metadata_source,
@@ -75,8 +77,14 @@ def native_witness(tmp_path):
     return project, pid, created, witness, process, preview
 
 
-def test_native_source_save_has_positive_and_default_negative(native_witness):
+@pytest.mark.parametrize("relative", [False, True])
+def test_native_source_save_has_positive_and_default_negative(native_witness, monkeypatch, relative):
     project, pid, created, witness, process, preview = native_witness
+    if relative:
+        monkeypatch.chdir(project.parent)
+        project = Path(project.name)
+    assert snapshot(project) == witness["manifest_after"]
+    assert metadata_source(project) == witness["metadata_after"]
     passed, reason, detail = verify(project, pid, created, witness)
     assert passed and detail["native_save_witness_verified"] is True, reason
     assert len(detail["saved_metadata_only_byte_changes"]) == 2
@@ -332,6 +340,26 @@ def test_registered_resource_json_reserialization_and_negative_controls(native_w
     assert verify(project, pid, created, witness)[0] is False
 
 
+def test_registered_resource_out_of_range_decimal_returns_blocked(native_witness):
+    project, pid, created, witness, *_ = native_witness
+    rel = "Example.Report/StaticResources/RegisteredResources/Theme.json"
+    theme = project / rel
+    theme.parent.mkdir(parents=True)
+    original = '{"number":1e9999999999999999999}\n'
+    theme.write_bytes(original.encode("utf-8"))
+    os.utime(theme, (created - 1, created - 1))
+    witness["manifest_before"][rel] = snapshot(project)[rel]
+    witness["registered_resource_json_before"] = {rel: original}
+
+    theme.write_bytes(original.rstrip("\n").encode("utf-8"))
+    saved_at = witness["save_start_epoch"] + 0.5
+    os.utime(theme, (saved_at, saved_at))
+    witness["manifest_after"] = snapshot(project)
+    ok, reason, _ = verify(project, pid, created, witness)
+    assert not ok
+    assert "supported decimal range" in reason
+
+
 def _witness_with_qna_visual_column_rename(native_witness):
     project, pid, created, witness, _process, _preview = native_witness
     visual = (project / "Example.Report" / "definition" / "pages"
@@ -447,6 +475,7 @@ def test_qna_visual_column_rename_culture_addition_is_verified(native_witness):
     )
     ok, reason, detail = verify(project, pid, created, witness)
     assert ok, reason
+    assert detail["verified_report_source_sha256"] == source_digest(project / "Example.Report")
     assert detail["saved_qna_visual_column_rename_cultures"] == [
         culture_path.relative_to(project).as_posix()
     ]

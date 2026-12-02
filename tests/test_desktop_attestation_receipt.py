@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from scripts import desktop_source_attestation as receipt
+from vqs.pbir import source_digest
 
 
 def fixture_project(tmp_path: Path, reference: str | None) -> Path:
@@ -63,6 +64,29 @@ def test_by_path_hashes_declared_differently_named_model(
     assert evidence["model_source_sha256"] == h.hexdigest()
     assert evidence["wrapper_sha256"]
     assert evidence["report_source_sha256"]
+
+
+@pytest.mark.parametrize("model_layout", ["flat", "definition", "without_tmdl"])
+def test_report_digest_matches_capture_for_absolute_and_relative_project(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, model_layout: str,
+) -> None:
+    project = fixture_project(tmp_path, "../RealDifferent.SemanticModel")
+    report = project / "Sales.Report"
+    model = project / "RealDifferent.SemanticModel"
+    (model / "definition.pbism").write_text("{}", encoding="utf-8")
+    if model_layout != "flat":
+        definition = model / "definition"
+        definition.mkdir()
+        name = "model.tmdl" if model_layout == "definition" else "model.json"
+        (model / "actual.tmdl").rename(definition / name)
+
+    monkeypatch.chdir(tmp_path)
+    expected = source_digest(report)
+    for label, argument in [("absolute", project), ("relative", Path(project.name))]:
+        rc, evidence = check_receipt(monkeypatch, argument, tmp_path / f"{label}.json")
+        assert rc == 0, evidence["reason"]
+        assert evidence["report_source_sha256"] == expected
+        assert evidence["model_source_sha256"]
 
 
 @pytest.mark.parametrize("reference,kind", [

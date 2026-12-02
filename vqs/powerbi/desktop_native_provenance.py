@@ -13,11 +13,11 @@ import os
 import re
 import time
 from collections.abc import Callable, Mapping
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
-from vqs.pbir import IMAGE_EXTENSIONS, SOURCE_EXTENSIONS
+from vqs.pbir import IMAGE_EXTENSIONS, SOURCE_EXTENSIONS, model_definition_source_dir
 from vqs.powerbi.desktop_source import (
     is_link_or_junction,
     local_semantic_model,
@@ -65,10 +65,16 @@ def _strict_json_load(source: str) -> Any:
     def reject_constant(value: str) -> None:
         raise ValueError("non-JSON constant " + value)
 
+    def parse_decimal(value: str) -> Decimal:
+        try:
+            return Decimal(value)
+        except InvalidOperation as exc:
+            raise ValueError("JSON number exceeds supported decimal range") from exc
+
     return json.loads(
         source,
         object_pairs_hook=unique,
-        parse_float=Decimal,
+        parse_float=parse_decimal,
         parse_constant=reject_constant,
     )
 
@@ -186,14 +192,14 @@ def _walk_safe_files(root: Path, project_resolved: Path, *, skip_platform: bool)
 
 def source_files(project: Path) -> list[Path]:
     wrapper, report = project_artifacts(project)
+    project = wrapper.parent
     model, reference = local_semantic_model(project, report, wrapper)
     if reference != "byPath_source_checked" or model is None:
         raise ValueError("native saved-source requires declared local byPath model")
-    project_resolved = project.resolve(strict=True)
     files = [
         wrapper,
-        *_walk_safe_files(report, project_resolved, skip_platform=False),
-        *_walk_safe_files(model, project_resolved, skip_platform=True),
+        *_walk_safe_files(report, project, skip_platform=False),
+        *_walk_safe_files(model, project, skip_platform=True),
     ]
     return sorted(files, key=lambda path: path.relative_to(project).as_posix())
 
@@ -260,7 +266,7 @@ def _snapshot_project(
       ``on_changed_stream_file`` verifies and releases each payload inline.
     """
     wrapper, report = project_artifacts(project)
-    project_resolved = project.resolve(strict=True)
+    project = wrapper.parent
     pbir = report / "definition.pbir"
     if is_link_or_junction(pbir) or not pbir.is_file():
         raise ValueError("native saved-source requires declared local byPath model")
@@ -279,19 +285,22 @@ def _snapshot_project(
     always_retain = {wrapper_rel, pbir_rel, pbism_rel}
 
     report_files = sorted(
-        _walk_safe_files(report, project_resolved, skip_platform=False),
+        _walk_safe_files(report, project, skip_platform=False),
         key=lambda p: (
             PureWindowsPath(p.relative_to(report).as_posix()),
             p.relative_to(report).as_posix(),
         ),
     )
     model_files = sorted(
-        _walk_safe_files(model, project_resolved, skip_platform=True),
+        _walk_safe_files(model, project, skip_platform=True),
         key=lambda p: (
             PureWindowsPath(p.relative_to(model).as_posix()),
             p.relative_to(model).as_posix(),
         ),
     )
+    # The report digest uses the canonical definition root. The full model
+    # receipt still covers every tracked model file, including root metadata.
+    model_source_dir = model_definition_source_dir(model)
     # Build deterministic model-digest ordering matching scripts/desktop_source_attestation.py.
     model_files_for_attest = sorted(model_files)
     model_digest_same_order = (model_files_for_attest == model_files)
@@ -313,15 +322,15 @@ def _snapshot_project(
         rel_in_report = path.relative_to(report) if in_report else None
         rel_in_model = path.relative_to(model) if in_model else None
         suffix = path.suffix.lower()
-        include_in_report_digest = False
-        if in_report and rel_in_report is not None:
-            in_resources = "StaticResources" in rel_in_report.parts
-            include_in_report_digest = (
-                suffix in SOURCE_EXTENSIONS
-                or (in_resources and suffix in IMAGE_EXTENSIONS)
-            )
-        elif in_model and rel_in_model is not None:
-            include_in_report_digest = suffix in SOURCE_EXTENSIONS
+        digest_rel = None
+        if rel_in_report is not None and (
+            suffix in SOURCE_EXTENSIONS
+            or (suffix in IMAGE_EXTENSIONS and "StaticResources" in rel_in_report.parts)
+        ):
+            digest_rel = rel_in_report
+        elif (in_model and model_source_dir is not None and suffix in SOURCE_EXTENSIONS
+              and path.is_relative_to(model_source_dir)):
+            digest_rel = path.relative_to(model_source_dir)
 
         if in_report and path.resolve(strict=True) == pbir_resolved:
             entry = {
@@ -330,8 +339,8 @@ def _snapshot_project(
                 "mtime_ns": pbir_stat_before.st_mtime_ns,
             }
             manifest[rel] = entry
-            if include_in_report_digest and rel_in_report is not None:
-                report_digest_hasher.update(rel_in_report.as_posix().encode("utf-8"))
+            if digest_rel is not None:
+                report_digest_hasher.update(digest_rel.as_posix().encode("utf-8"))
                 report_digest_hasher.update(b"\0")
                 report_digest_hasher.update(pbir_bytes)
                 report_digest_hasher.update(b"\0")
@@ -359,14 +368,11 @@ def _snapshot_project(
         buf = bytearray() if may_inspect else None
         with path.open("rb") as stream:
             stat_before = os.fstat(stream.fileno())
-            if include_in_report_digest:
-                if in_report and rel_in_report is not None:
-                    report_digest_hasher.update(rel_in_report.as_posix().encode("utf-8"))
-                    report_digest_hasher.update(b"\0")
-                elif in_model and rel_in_model is not None:
+            if digest_rel is not None:
+                if in_model:
                     report_digest_hasher.update(b"model\0")
-                    report_digest_hasher.update(rel_in_model.as_posix().encode("utf-8"))
-                    report_digest_hasher.update(b"\0")
+                report_digest_hasher.update(digest_rel.as_posix().encode("utf-8"))
+                report_digest_hasher.update(b"\0")
             if in_model and rel_in_model is not None and model_digest_same_order:
                 model_file_count += 1
                 rel_bytes = rel_in_model.as_posix().encode("utf-8")
@@ -376,7 +382,7 @@ def _snapshot_project(
             while chunk := stream.read(_HASH_CHUNK_BYTES):
                 hasher.update(chunk)
                 size += len(chunk)
-                if include_in_report_digest:
+                if digest_rel is not None:
                     report_digest_hasher.update(chunk)
                 if in_model and model_digest_same_order:
                     model_digest_hasher.update(chunk)
@@ -385,7 +391,7 @@ def _snapshot_project(
             stat_after = os.fstat(stream.fileno())
         if size != stat_before.st_size or stat_after.st_mtime_ns != stat_before.st_mtime_ns:
             raise ValueError(f"source file drifted during inventory scan: {rel}")
-        if include_in_report_digest:
+        if digest_rel is not None:
             report_digest_hasher.update(b"\0")
         digest = hasher.hexdigest()
         entry = {
@@ -507,21 +513,18 @@ def _validate_manifest_rows(rows: Any, label: str) -> None:
         _finite_number(mtime_ns, f"{label} mtime_ns")
 
 
-def _metadata_pair(project: Path) -> list[Path]:
+def metadata_source(project: Path) -> dict[str, str]:
     wrapper, report = project_artifacts(project)
+    project = wrapper.parent
     files = [wrapper, report / "definition.pbir"]
     model, reference = local_semantic_model(project, report, wrapper)
     if reference == "byPath_source_checked" and model is not None:
         pbism = model / "definition.pbism"
         if pbism.is_file() and not is_link_or_junction(pbism):
             files.append(pbism)
-    return files
-
-
-def metadata_source(project: Path) -> dict[str, str]:
     return {
         path.relative_to(project).as_posix(): path.read_bytes().decode("utf-8")
-        for path in _metadata_pair(project)
+        for path in files
     }
 
 
@@ -920,6 +923,7 @@ def verify(
             collect_bytes=True,
             on_changed_stream_file=_verify_streamed_change,
         )
+        project = wrapper.parent
         if (witness.get("pbip") != str(wrapper.resolve()) or
                 witness.get("report") != str(report.resolve()) or
                 witness.get("model") != str(model.resolve())):

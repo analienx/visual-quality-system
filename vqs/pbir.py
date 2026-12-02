@@ -487,6 +487,13 @@ def resolved_model_digest(report: str | Path) -> tuple[str | None, str | None, s
     return digest, None, None
 
 
+def model_definition_source_dir(model: Path) -> Path | None:
+    """Find the canonical TMDL source root for an already resolved model."""
+    definition = model / "definition"
+    root = definition if definition.is_dir() else model
+    return root if root.is_dir() and any(root.rglob("*.tmdl")) else None
+
+
 def _resolve_model_dir(report: Path) -> tuple[Path | None, str | None, str | None]:
     """Resolve definition.pbir byPath; (dir, rule, detail) with a null dir on miss.
 
@@ -519,9 +526,8 @@ def _resolve_model_dir(report: Path) -> tuple[Path | None, str | None, str | Non
         return (None, "model_reference_unresolved",
                 "definition.pbir has no datasetReference.byPath")
     candidate = (report / target).resolve()
-    definition = candidate / "definition"
-    model_root = definition if definition.is_dir() else candidate
-    if not model_root.is_dir() or not any(model_root.rglob("*.tmdl")):
+    model_root = model_definition_source_dir(candidate)
+    if model_root is None:
         return (None, "model_reference_unresolved",
                 f"referenced model has no TMDL: {target}")
     return model_root, None, None

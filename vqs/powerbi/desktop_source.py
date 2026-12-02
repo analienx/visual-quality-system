@@ -81,16 +81,16 @@ def _same_path(left: object, right: Path) -> bool:
 
 
 def project_artifacts(project: Path) -> tuple[Path, Path]:
-    """Resolve exactly one physical PBIP wrapper and its matching .Report."""
+    """Return absolute paths to one physical PBIP wrapper and its matching .Report."""
     project = Path(project)
     if not project.is_dir() or is_link_or_junction(project):
         raise ValueError("PBIP project directory missing or symlinked")
     project_resolved = project.resolve(strict=True)
-    wrappers = list(project.glob("*.pbip"))
+    wrappers = list(project_resolved.glob("*.pbip"))
     if len(wrappers) != 1:
         raise ValueError("project must contain exactly one PBIP wrapper")
     wrapper = wrappers[0]
-    report = project / (wrapper.stem + ".Report")
+    report = project_resolved / (wrapper.stem + ".Report")
     if (not wrapper.is_file() or not report.is_dir()
             or is_link_or_junction(wrapper) or is_link_or_junction(report)):
         raise ValueError("matching local PBIP/Report pair missing or symlinked")
