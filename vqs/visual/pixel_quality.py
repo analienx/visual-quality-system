@@ -1,10 +1,20 @@
 """Conservative pixel-content QA over verified PBIR visual-region evidence.
 
-This measures the *rendered target* inside the PBIR rectangle, excluding the
-context gutter. A near-uniform, supposedly data-bearing visual is a concrete
-defect candidate. Interior whitespace, tiny content, and margin skew are
-enforced only when an exact source/bundle-bound design policy supplies budgets;
-otherwise they remain review signals. No OCR, data inference, or auto-reflow.
+Measures the *rendered target* inside the PBIR rectangle, excluding the context
+gutter. In a single pass over the already-decoded pixel buffer, computes:
+- Content occupancy, blank bands, and header-vs-plot-body margin profiles
+- Visual-type-aware padding/margin skew review signals (without false-failing
+  centered KPIs or intentional layouts)
+- Edge-clipping perimeter detection ("ink touching the boundary")
+- Composed local foreground-vs-halo WCAG luminance contrast (works over
+  transparent backgrounds, gradients, inside-bar labels, and conditional cells)
+- Broken-visual / error-banner / placeholder signature detection
+- Table/matrix scrollbar track and trailing dead-column detection
+- Intersection-only occlusion vs. benign decorative layering checks
+
+Hard failures require a credible flat background and actual target pixels (or
+an explicit source/bundle-bound design budget). Ambiguous signals emit
+``severity="review"`` to drive targeted specialist crops rather than auto-failing.
 """
 from __future__ import annotations
 
@@ -12,7 +22,7 @@ import hashlib
 import json
 import tempfile
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -21,12 +31,15 @@ from .regions import RegionError, _region_pixels, verify_regions
 
 PIXEL_SCHEMA = "vqs.pixel-content-audit/1"
 POLICY_SCHEMA = "vqs.pixel-content-policy/1"
+INTERSECTION_SCHEMA = "vqs.intersection-occlusion-audit/1"
 DATA_TYPES = frozenset({
     "card", "cardvisual", "multirowcard", "kpi", "newcard", "slicer",
     "pivottable", "tableex", "table", "matrix", "shapemap", "azuremap",
     "map", "filledmap", "decompositiontreevisual", "decompositiontree",
     "donutchart", "piechart", "scatterchart", "treemap", "waterfallchart",
 })
+CARD_TYPES = frozenset({"card", "cardvisual", "multirowcard", "kpi", "newcard"})
+TABLE_TYPES = frozenset({"pivottable", "tableex", "table", "matrix"})
 DECORATIVE_TYPES = frozenset({
     "shape", "basicshape", "line", "textbox", "image", "actionbutton",
     "button", "rectangle", "ellipse",
@@ -43,10 +56,31 @@ def _is_data_visual(kind: str) -> bool:
         token in kind for token in ("barchart", "columnchart", "linechart", "areachart"))
 
 
+def _is_cartesian_or_table(kind: str) -> bool:
+    return kind in TABLE_TYPES or any(
+        token in kind for token in ("barchart", "columnchart", "linechart", "areachart", "scatterchart", "waterfallchart")
+    )
+
+
 def _pixel(raw: bytes, at: int, channels: int) -> tuple[int, int, int]:
     if channels == 1:
-        return raw[at], raw[at], raw[at]
+        v = raw[at]
+        return v, v, v
     return raw[at], raw[at + 1], raw[at + 2]
+
+
+def _rel_luminance(rgb: tuple[int, int, int]) -> float:
+    lin = []
+    for c in rgb:
+        s = c / 255.0
+        lin.append(s / 12.92 if s <= 0.04045 else ((s + 0.055) / 1.055) ** 2.4)
+    return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+
+
+def _contrast_ratio(a: tuple[int, int, int], b: tuple[int, int, int]) -> float:
+    la, lb = _rel_luminance(a), _rel_luminance(b)
+    hi, lo = (la, lb) if la >= lb else (lb, la)
+    return (hi + 0.05) / (lo + 0.05)
 
 
 def _background(raw: bytes, width: int, height: int, channels: int
@@ -54,8 +88,6 @@ def _background(raw: bytes, width: int, height: int, channels: int
     """Modal quantized perimeter color; report its actual sample support."""
     edge: list[tuple[int, int, int]] = []
     stride = width * channels
-    # One or two pixels inside the edge avoids a 1px outer stroke, without
-    # looking at unrelated neighboring visuals or the context gutter.
     inset = min(3, (width - 1) // 2, (height - 1) // 2)
     for x in range(inset, width - inset, max(1, width // 64)):
         for y in (inset, height - 1 - inset):
@@ -67,18 +99,224 @@ def _background(raw: bytes, width: int, height: int, channels: int
         raise RegionError("cannot inspect an empty target edge")
     bins = [tuple(channel // 16 for channel in rgb) for rgb in edge]
     mode, support = Counter(bins).most_common(1)[0]
-    matching = [v for v, bucket in zip(edge, bins) if bucket == mode]
+    matching = [v for v, bucket in zip(edge, bins, strict=True) if bucket == mode]
     background = tuple(round(sum(v[i] for v in matching) / len(matching)) for i in range(3))
     return background, support / len(edge)
 
 
-def inspect_pixels(raw: bytes, width: int, height: int, channels: int, *,
-                   visual_type: str | None, requirements: Mapping[str, float] | None = None
-                   ) -> dict[str, Any]:
+def _measure_local_contrast(
+    raw: bytes,
+    width: int,
+    height: int,
+    channels: int,
+    fg_coords: list[tuple[int, int]],
+    background: tuple[int, int, int],
+) -> tuple[float | None, float | None, float]:
+    """Estimate rendered WCAG contrast of sampled foreground pixels vs. local 4px halo."""
+    if not fg_coords:
+        return None, None, 0.0
+    stride = width * channels
+    step = max(1, len(fg_coords) // 400)
+    ratios: list[float] = []
+    offsets = ((-4, 0), (4, 0), (0, -4), (0, 4), (-3, -3), (3, -3), (-3, 3), (3, 3))
+    for idx in range(0, len(fg_coords), step):
+        x, y = fg_coords[idx]
+        fg_rgb = _pixel(raw, y * stride + x * channels, channels)
+        # Prefer local halo pixels that differ from fg_rgb (handles text on colored bars!).
+        best_local: float | None = None
+        for dx, dy in offsets:
+            nx, ny = x + dx, y + dy
+            if 0 <= nx < width and 0 <= ny < height:
+                nb = _pixel(raw, ny * stride + nx * channels, channels)
+                if max(abs(nb[k] - fg_rgb[k]) for k in range(3)) >= 12:
+                    r = _contrast_ratio(fg_rgb, nb)
+                    if best_local is None or r > best_local:
+                        best_local = r
+        if best_local is None:
+            best_local = _contrast_ratio(fg_rgb, background)
+        ratios.append(best_local)
+    if not ratios:
+        return None, None, 0.0
+    ratios.sort()
+    median = ratios[len(ratios) // 2]
+    low_frac = sum(1 for r in ratios if r < 3.0) / len(ratios)
+    return round(ratios[0], 3), round(median, 3), round(low_frac, 4)
+
+
+def _detect_edge_clipping(
+    fg_mask: bytearray,
+    width: int,
+    height: int,
+    *,
+    border_inset: int = 0,
+) -> tuple[list[str], dict[str, float]]:
+    """Detect foreground strokes touching the inner boundary (ignoring uniform 4-sided borders)."""
+    inset = max(0, min(border_inset, min(width, height) // 6))
+    band = 2
+    x_lo, x_hi = inset, width - 1 - inset
+    y_lo, y_hi = inset, height - 1 - inset
+    if x_hi - x_lo < 12 or y_hi - y_lo < 12:
+        return [], {"top": 0.0, "right": 0.0, "bottom": 0.0, "left": 0.0}
+
+    span_x = x_hi - x_lo + 1
+    span_y = y_hi - y_lo + 1
+    top_hits = sum(
+        1 for x in range(x_lo, x_hi + 1)
+        if any(fg_mask[(y_lo + d) * width + x] for d in range(band) if y_lo + d <= y_hi)
+    )
+    bottom_hits = sum(
+        1 for x in range(x_lo, x_hi + 1)
+        if any(fg_mask[(y_hi - d) * width + x] for d in range(band) if y_hi - d >= y_lo)
+    )
+    left_hits = sum(
+        1 for y in range(y_lo, y_hi + 1)
+        if any(fg_mask[y * width + (x_lo + d)] for d in range(band) if x_lo + d <= x_hi)
+    )
+    right_hits = sum(
+        1 for y in range(y_lo, y_hi + 1)
+        if any(fg_mask[y * width + (x_hi - d)] for d in range(band) if x_hi - d >= x_lo)
+    )
+    fractions = {
+        "top": round(top_hits / span_x, 4),
+        "right": round(right_hits / span_y, 4),
+        "bottom": round(bottom_hits / span_x, 4),
+        "left": round(left_hits / span_y, 4),
+    }
+    # A full 4-sided frame around the entire visual has >80% coverage on every side:
+    # treat that as container chrome, not clipped text/data.
+    if all(v >= 0.80 for v in fractions.values()):
+        return [], fractions
+    clipped = [side for side, frac in fractions.items() if 0.02 <= frac < 0.85]
+    return clipped, fractions
+
+
+def _detect_header_and_body(
+    row_counts: list[int],
+    fg_mask: bytearray,
+    width: int,
+    height: int,
+) -> dict[str, float | None]:
+    """Split a top title/header band from the main plot/table body via row projections."""
+    top_limit = max(1, int(height * 0.28))
+    first_fg = next((y for y in range(height) if row_counts[y] > 0), None)
+    if first_fg is None or first_fg >= top_limit:
+        return {
+            "title_to_body_gap_fraction": None,
+            "body_top_margin_fraction": None,
+            "body_bottom_margin_fraction": None,
+            "body_left_margin_fraction": None,
+            "body_right_margin_fraction": None,
+        }
+    # Find end of first contiguous top text band, then gap before body.
+    y = first_fg
+    while y < top_limit and row_counts[y] > 0:
+        y += 1
+    gap_start = y
+    while y < int(height * 0.45) and row_counts[y] == 0:
+        y += 1
+    body_start = y
+    gap_px = body_start - gap_start
+    if gap_px < 2 or body_start >= height or not any(row_counts[r] > 0 for r in range(body_start, height)):
+        return {
+            "title_to_body_gap_fraction": None,
+            "body_top_margin_fraction": None,
+            "body_bottom_margin_fraction": None,
+            "body_left_margin_fraction": None,
+            "body_right_margin_fraction": None,
+        }
+    min_x, max_x, min_y, max_y = width, -1, height, -1
+    for r in range(body_start, height):
+        if row_counts[r] == 0:
+            continue
+        min_y = min(min_y, r)
+        max_y = max(max_y, r)
+        base = r * width
+        for c in range(width):
+            if fg_mask[base + c]:
+                min_x = min(min_x, c)
+                max_x = max(max_x, c)
+    if max_x < min_x:
+        return {
+            "title_to_body_gap_fraction": round(gap_px / height, 4),
+            "body_top_margin_fraction": None,
+            "body_bottom_margin_fraction": None,
+            "body_left_margin_fraction": None,
+            "body_right_margin_fraction": None,
+        }
+    return {
+        "title_to_body_gap_fraction": round(gap_px / height, 4),
+        "body_top_margin_fraction": round((min_y - body_start) / height, 4),
+        "body_bottom_margin_fraction": round((height - 1 - max_y) / height, 4),
+        "body_left_margin_fraction": round(min_x / width, 4),
+        "body_right_margin_fraction": round((width - 1 - max_x) / width, 4),
+    }
+
+
+def _detect_table_scrollbars(fg_mask: bytearray, width: int, height: int) -> tuple[bool, bool]:
+    """Detect Power BI vertical/horizontal scrollbar strips near right/bottom table edges."""
+    vert = False
+    if width >= 48 and height >= 48:
+        # Look for a narrow vertical band in the rightmost 14px with >=35% contiguous vertical run
+        # separated from body content by at least 1px of background.
+        strip_x0 = max(0, width - 14)
+        for x in range(strip_x0, width - 1):
+            run = best = 0
+            for y in range(int(height * 0.12), int(height * 0.92)):
+                if fg_mask[y * width + x]:
+                    run += 1
+                    best = max(best, run)
+                else:
+                    run = 0
+            if best >= int(height * 0.25):
+                # Ensure it's a thin track (<= 10px wide), not a wide filled bar.
+                col_span = sum(
+                    1 for cx in range(max(0, x - 12), width)
+                    if sum(fg_mask[ry * width + cx] for ry in range(int(height * 0.15), int(height * 0.85)))
+                    >= int(height * 0.20)
+                )
+                if 2 <= col_span <= 10:
+                    vert = True
+                    break
+
+    horiz = False
+    if width >= 48 and height >= 48:
+        strip_y0 = max(0, height - 14)
+        for y in range(strip_y0, height - 1):
+            run = best = 0
+            for x in range(int(width * 0.08), int(width * 0.92)):
+                if fg_mask[y * width + x]:
+                    run += 1
+                    best = max(best, run)
+                else:
+                    run = 0
+            if best >= int(width * 0.25):
+                row_span = sum(
+                    1 for ry in range(max(0, y - 12), height)
+                    if sum(fg_mask[ry * width + cx] for cx in range(int(width * 0.10), int(width * 0.90)))
+                    >= int(width * 0.20)
+                )
+                if 2 <= row_span <= 10:
+                    horiz = True
+                    break
+    return vert, horiz
+
+
+def inspect_pixels(
+    raw: bytes,
+    width: int,
+    height: int,
+    channels: int,
+    *,
+    visual_type: str | None,
+    requirements: Mapping[str, float] | None = None,
+    declared_border_px: int = 0,
+    declared_padding: Mapping[str, float | None] | None = None,
+) -> dict[str, Any]:
     """Measure one EXACT target crop; no resize, OCR or inferred report intent.
 
     Hard failures require a credible flat background and actual target pixels.
-    Sparse visuals whose render intent is unknown are review candidates only.
+    Sparse visuals, padding skew, edge clipping, local contrast, and error-box
+    patterns without explicit budgets remain review candidates only.
     """
     if (channels not in (1, 3, 4) or type(width) is not int
             or type(height) is not int or min(width, height) < 1
@@ -90,9 +328,6 @@ def inspect_pixels(raw: bytes, width: int, height: int, channels: int, *,
             for value in budgets.values()):
         raise RegionError("unsupported or invalid content-occupancy policy")
     kind = visual_type.casefold() if isinstance(visual_type, str) else ""
-    # Separators, dividers, rules, tiny images and decorative shapes are
-    # legitimate PBIR visuals. A 2px line must not abort whole-page QA.
-    # Conversely, an unreadably small actual data visual must stay unknown.
     if min(width, height) < 24:
         return {
             "status": "not_applicable" if kind in DECORATIVE_TYPES else "unknown",
@@ -101,8 +336,6 @@ def inspect_pixels(raw: bytes, width: int, height: int, channels: int, *,
                        else "data or unknown visual too small for reliable pixel measurement"),
             "metrics": {"pixel_dimensions": [width, height]}, "findings": [],
         }
-    # An RGBA source with transparency is not yet the composed Desktop
-    # appearance. Invisible RGB bytes must not be classified as real content.
     if channels == 4 and any(raw[i] != 255 for i in range(3, len(raw), 4)):
         return {
             "status": "unknown", "reason": "uncomposited RGBA transparency",
@@ -112,9 +345,6 @@ def inspect_pixels(raw: bytes, width: int, height: int, channels: int, *,
     reliable = support >= 0.58
     count = 0
     interior_count = 0
-    # A visible map title, legend or frame must not disguise an entirely
-    # empty plot. This deliberately excludes the outer header/footer and
-    # perimeter; it is not a guess at individual country geometry.
     plot_x0, plot_x1 = width * 12 // 100, width * 88 // 100
     plot_y0, plot_y1 = height * 22 // 100, height * 88 // 100
     map_plot_area = (plot_x1 - plot_x0) * (plot_y1 - plot_y0)
@@ -122,16 +352,23 @@ def inspect_pixels(raw: bytes, width: int, height: int, channels: int, *,
     inset_x, inset_y = max(1, width * 8 // 100), max(1, height * 8 // 100)
     interior_area = (width - 2 * inset_x) * (height - 2 * inset_y)
     min_x, max_x, min_y, max_y = width, -1, height, -1
-    row_has_content = [False] * height
+    row_counts = [0] * height
+    fg_mask = bytearray(width * height)
+    fg_coords: list[tuple[int, int]] = []
     stride = width * channels
     if reliable:
         for y in range(height):
             base = y * stride
+            row_offset = y * width
             for x in range(width):
                 rgb = _pixel(raw, base + x * channels, channels)
                 if max(abs(rgb[k] - background[k]) for k in range(3)) < 32:
                     continue
                 count += 1
+                fg_mask[row_offset + x] = 1
+                row_counts[y] += 1
+                if count <= 50000 and ((x + y) % 2 == 0):
+                    fg_coords.append((x, y))
                 if plot_x0 <= x < plot_x1 and plot_y0 <= y < plot_y1:
                     map_plot_foreground += 1
                 if inset_x <= x < width - inset_x and inset_y <= y < height - inset_y:
@@ -140,7 +377,6 @@ def inspect_pixels(raw: bytes, width: int, height: int, channels: int, *,
                 max_x = max(max_x, x)
                 min_y = min(min_y, y)
                 max_y = max(max_y, y)
-                row_has_content[y] = True
     density = count / (width * height)
     interior_density = interior_count / interior_area
     if count:
@@ -151,17 +387,36 @@ def inspect_pixels(raw: bytes, width: int, height: int, channels: int, *,
     else:
         content_width = content_height = 0.0
         left = right = top = bottom = 1.0
-    # A central, contiguous blank band is more informative than overall white
-    # fraction for plots with a title above and a footer/legend below.
     longest = run = 0
-    for y, has_content in enumerate(row_has_content):
-        if height // 10 <= y < height * 9 // 10 and not has_content:
+    for y, rc in enumerate(row_counts):
+        if height // 10 <= y < height * 9 // 10 and rc == 0:
             run += 1
             longest = max(longest, run)
         else:
             run = 0
     blank_band = longest / height
-    metric = {
+
+    header_body = _detect_header_and_body(row_counts, fg_mask, width, height) if reliable and count else {
+        "title_to_body_gap_fraction": None,
+        "body_top_margin_fraction": None,
+        "body_bottom_margin_fraction": None,
+        "body_left_margin_fraction": None,
+        "body_right_margin_fraction": None,
+    }
+    clipped_sides, edge_touch = (
+        _detect_edge_clipping(fg_mask, width, height, border_inset=declared_border_px)
+        if reliable and count else ([], {"top": 0.0, "right": 0.0, "bottom": 0.0, "left": 0.0})
+    )
+    min_contrast, med_contrast, low_contrast_frac = (
+        _measure_local_contrast(raw, width, height, channels, fg_coords, background)
+        if reliable and count else (None, None, 0.0)
+    )
+    v_scroll, h_scroll = (
+        _detect_table_scrollbars(fg_mask, width, height)
+        if reliable and count and kind in TABLE_TYPES else (False, False)
+    )
+
+    metric: dict[str, Any] = {
         "background_support": round(support, 4),
         "foreground_fraction": round(density, 5),
         "interior_foreground_fraction": round(interior_density, 5),
@@ -172,20 +427,48 @@ def inspect_pixels(raw: bytes, width: int, height: int, channels: int, *,
         "right_margin_fraction": round(right, 4),
         "top_margin_fraction": round(top, 4),
         "bottom_margin_fraction": round(bottom, 4),
+        **header_body,
+        "edge_clipping_sides": clipped_sides,
+        "edge_touch_fractions": edge_touch,
+        "min_local_contrast_ratio": min_contrast,
+        "median_local_contrast_ratio": med_contrast,
+        "low_contrast_fraction": low_contrast_frac,
     }
+    if kind in TABLE_TYPES:
+        metric["scrollbar_detected_vertical"] = v_scroll
+        metric["scrollbar_detected_horizontal"] = h_scroll
     if kind in MAP_TYPES and min(width, height) >= 80:
         metric["map_plot_foreground_pixels"] = map_plot_foreground
         metric["map_plot_foreground_fraction"] = round(
             map_plot_foreground / map_plot_area, 5)
+    if isinstance(declared_padding, Mapping) and count:
+        rendered_px = {
+            "left": min_x,
+            "right": width - 1 - max_x,
+            "top": min_y,
+            "bottom": height - 1 - max_y,
+        }
+        deltas = {
+            side: round(rendered_px[side] - float(declared_padding[side]), 2)
+            for side in ("top", "right", "bottom", "left")
+            if type(declared_padding.get(side)) in (int, float)
+        }
+        if deltas:
+            metric["declared_vs_rendered_padding_px"] = deltas
+
     findings: list[dict[str, Any]] = []
     if not reliable:
         return {"status": "unknown", "reason": "no dominant stable background",
                 "metrics": metric, "findings": []}
+
+    hard_blank = False
     if _is_data_visual(kind) and density <= 0.0007:
+        hard_blank = True
         findings.append({"kind": "rendered_data_visual_blank", "severity": "fail",
                          "remedy": "Inspect data readiness/bindings and host errors; repair a candidate and recapture"})
     elif (kind in MAP_TYPES and min(width, height) >= 80
           and map_plot_foreground == 0):
+        hard_blank = True
         findings.append({
             "kind": "rendered_map_plot_blank", "severity": "fail",
             "remedy": "Map title/frame rendered but plot has no visible geography; verify model, visual errors and native populated state before any repair",
@@ -210,20 +493,149 @@ def inspect_pixels(raw: bytes, width: int, height: int, channels: int, *,
                     "severity": "fail",
                     "remedy": "Adjust ONLY a disposable PBIR candidate's visual/plot sizing or formatting; validate, reload and recapture",
                 })
-    if not budgets and density > 0.0007 and _is_data_visual(kind):
-        # A thin outer stroke, grid, or axis can span the whole chart while
-        # the real plot is tiny. Content extents alone cannot certify fill.
+    if not budgets and not hard_blank and density > 0.0007 and _is_data_visual(kind):
         if ((content_width < 0.42 and content_height < 0.48)
                 or blank_band > 0.53 or density < 0.035
                 or interior_density < 0.02):
             findings.append({"kind": "sparse_visual_needs_review", "severity": "review",
                              "remedy": "Confirm expected plot occupancy from report design before an auto-fail or resize"})
-        if abs(left - right) > 0.4 or abs(top - bottom) > 0.4:
+        # Visual-type-aware padding skew thresholds: tighter on charts/tables,
+        # forgiving for intentionally centered cards/KPIs.
+        skew_limit = 0.22 if _is_cartesian_or_table(kind) else 0.40
+        if abs(left - right) > skew_limit or abs(top - bottom) > skew_limit:
             findings.append({"kind": "unbalanced_visual_padding_review", "severity": "review",
                              "remedy": "Compare visual content boundaries, axes, titles and legend with neighboring panels"})
+        # Edge clipping ("ink touching boundary").
+        if clipped_sides:
+            findings.append({
+                "kind": "edge_clipping_review",
+                "severity": "review",
+                "sides": clipped_sides,
+                "remedy": "Inspect visual crop edges for clipped labels, bars, titles, or text truncation",
+            })
+        # Low composed local contrast (works over transparent/gradient/colored bars).
+        if med_contrast is not None and med_contrast < 3.0 and low_contrast_frac >= 0.35:
+            findings.append({
+                "kind": "low_rendered_contrast_review",
+                "severity": "review",
+                "median_contrast": med_contrast,
+                "remedy": "Inspect foreground text/mark legibility against its composed local background",
+            })
+        # Broken-visual / centered error-banner / placeholder signature on non-card data visuals.
+        if (kind not in CARD_TYPES and kind not in MAP_TYPES
+                and 0.0007 < density <= 0.08
+                and content_width < 0.45 and content_height < 0.28
+                and abs(left - right) <= 0.15 and abs(top - bottom) <= 0.15):
+            findings.append({
+                "kind": "broken_or_placeholder_visual_review",
+                "severity": "review",
+                "remedy": "Check whether visual rendered an error banner, 'See details', or (Blank) placeholder",
+            })
+        # Table/matrix scrollbar or large trailing right dead column.
+        if kind in TABLE_TYPES and (v_scroll or h_scroll):
+            findings.append({
+                "kind": "table_scrollbar_detected_review",
+                "severity": "review",
+                "vertical": v_scroll,
+                "horizontal": h_scroll,
+                "remedy": "Run table/matrix overflow specialist to verify header/last-row/total visibility",
+            })
+        if kind in TABLE_TYPES and right > 0.28 and left < 0.12:
+            findings.append({
+                "kind": "table_trailing_dead_space_review",
+                "severity": "review",
+                "right_margin_fraction": round(right, 4),
+                "remedy": "Resize table columns or container width to eliminate unused trailing column space",
+            })
     status = ("fail" if any(f["severity"] == "fail" for f in findings)
               else "review_required" if findings else "no_pixel_issue_proven")
     return {"status": status, "metrics": metric, "findings": findings}
+
+
+def audit_intersections(
+    canvas_raw: bytes,
+    canvas_width: int,
+    canvas_height: int,
+    channels: int,
+    *,
+    intersections: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    """Classify layout_graph bounding-box intersections using actual overlap-box pixels.
+
+    Separates benign layered background cards (decorative shape with low stroke
+    conflict) from genuine colliding content (high stroke-transition density or
+    two overlapping data visuals).
+    """
+    if (channels not in (1, 3, 4) or type(canvas_width) is not int
+            or type(canvas_height) is not int or min(canvas_width, canvas_height) < 1
+            or len(canvas_raw) != canvas_width * canvas_height * channels):
+        raise RegionError("invalid canvas pixel buffer for intersection audit")
+    if isinstance(intersections, (str, bytes)) or not isinstance(intersections, Sequence):
+        raise TypeError("intersections must be a sequence of intersection descriptors")
+
+    records: list[dict[str, Any]] = []
+    stride = canvas_width * channels
+    for item in intersections:
+        if not isinstance(item, Mapping):
+            raise TypeError("intersection descriptor must be an object")
+        bbox = item.get("intersection_bbox_px")
+        if (not isinstance(bbox, (list, tuple)) or len(bbox) != 4
+                or any(type(v) is not int for v in bbox)):
+            raise RegionError("intersection_bbox_px must be four integer pixel coordinates")
+        x0, y0, x1, y1 = bbox
+        x0 = max(0, min(x0, canvas_width))
+        x1 = max(0, min(x1, canvas_width))
+        y0 = max(0, min(y0, canvas_height))
+        y1 = max(0, min(y1, canvas_height))
+        w, h = x1 - x0, y1 - y0
+        if w < 2 or h < 2:
+            records.append({
+                "from_visual_id": item.get("from_visual_id"),
+                "to_visual_id": item.get("to_visual_id"),
+                "classification": "unknown",
+                "reason": "intersection box too small for pixel classification",
+            })
+            continue
+        # Measure interior edge-transition rate (stroke complexity) inside the overlap box.
+        transitions = 0
+        samples = 0
+        for y in range(y0, y1):
+            base = y * stride
+            prev = _pixel(canvas_raw, base + x0 * channels, channels)
+            for x in range(x0 + 1, x1):
+                cur = _pixel(canvas_raw, base + x * channels, channels)
+                samples += 1
+                if max(abs(cur[k] - prev[k]) for k in range(3)) >= 36:
+                    transitions += 1
+                prev = cur
+        transition_rate = transitions / max(1, samples)
+        from_kind = str(item.get("from_visual_type") or "").casefold()
+        to_kind = str(item.get("to_visual_type") or "").casefold()
+        one_decorative = (from_kind in DECORATIVE_TYPES) != (to_kind in DECORATIVE_TYPES)
+        both_decorative = from_kind in DECORATIVE_TYPES and to_kind in DECORATIVE_TYPES
+        if both_decorative or (one_decorative and transition_rate < 0.06):
+            classification = "decorative_layering_benign"
+            severity = "pass"
+        else:
+            classification = "rendered_occlusion_suspect"
+            severity = "review"
+        records.append({
+            "page_id": item.get("page_id"),
+            "from_visual_id": item.get("from_visual_id"),
+            "to_visual_id": item.get("to_visual_id"),
+            "from_visual_type": item.get("from_visual_type"),
+            "to_visual_type": item.get("to_visual_type"),
+            "intersection_bbox_px": [x0, y0, x1, y1],
+            "transition_rate": round(transition_rate, 4),
+            "classification": classification,
+            "severity": severity,
+        })
+    status = (
+        "review_required" if any(r.get("severity") == "review" for r in records)
+        else "unknown" if any(r.get("classification") == "unknown" for r in records)
+        else "no_occlusion_suspect"
+    )
+    return {"schema": INTERSECTION_SCHEMA, "status": status, "intersections": records}
 
 
 def _policy(policy: Mapping[str, Any] | None, *, source: str, bundle: str
@@ -250,7 +662,6 @@ def _policy(policy: Mapping[str, Any] | None, *, source: str, bundle: str
         key = item["page_id"], item["visual_id"]
         if key in targets:
             raise RegionError("duplicate pixel-policy selector")
-        # Call the exact same bounded type validator used by the measurement.
         limits = item["requirements"]
         if set(limits) - THRESHOLD_NAMES or any(
                 type(value) not in (int, float) or not 0 <= value <= 1
@@ -283,8 +694,6 @@ def audit_regions(bundle_dir: str, regions_dir: str, *,
         path = root / item["crop_image"]
         if path.is_symlink() or path.resolve().parent != root:
             raise RegionError("pixel audit crop path escaped verified region sidecar")
-        # Freeze exactly the reverified bytes, so another writer cannot swap
-        # the input between its SHA check and the PNG decoder's open.
         with path.open("rb") as handle:
             frozen = handle.read(_PNG_FILE_CAP + 1)
         if (len(frozen) > _PNG_FILE_CAP
@@ -307,14 +716,13 @@ def audit_regions(bundle_dir: str, regions_dir: str, *,
         records.append({"page_id": page_id, "visual_id": visual_id,
                         "visual_type": item.get("visual_type"),
                         "crop_sha256": item["crop_sha256"],
+                        "target_bbox_px": list(target),
                         "target_pixels": [pixel_width, pixel_height], **finding})
     fail = any(r["status"] == "fail" for r in records)
     unknown = any(r["status"] == "unknown" for r in records)
     review = any(r["status"] == "review_required" for r in records)
     if (root / "regions.json").read_bytes() != manifest_bytes:
         raise RegionError("region manifest drifted during pixel audit")
-    # The secondary re-verification covers a source-canvas swap while
-    # the (independently frozen) crops were measured.
     verify_regions(bundle_dir, regions_dir, report=report)
     return {
         "schema": PIXEL_SCHEMA, "source_sha256": authority["source_sha256"],
