@@ -698,7 +698,8 @@ def capture(report: str, renders: str, pid: int | None = None,
             modeling: Any = None,
             lease_dir: str | None = None,
             owned_candidate: bool = False,
-            live_data: bool = False) -> dict:
+            live_data: bool = False,
+            baseline_bundle: str | None = None) -> dict:
     """Capture every page and write the manifest; raise on any gap.
 
     New gates (all default-safe for existing callers): proven Bridge
@@ -791,11 +792,20 @@ def capture(report: str, renders: str, pid: int | None = None,
                 if mismatched:
                     raise OSError("Live scope differs from expected: "
                                   + ", ".join(mismatched))
-        code, output = _bridge(
-            ["screenshot-all", "--pid", str(instance["pid"]),
-             "--output-dir", str(renders_path), "--scale", str(scale),
-             "--wait-seconds", str(wait_seconds)],
-            timeout=wait_seconds + 300)
+        desktop_version, version_source = _desktop_version(instance)
+        from .capture_plan import plan_capture
+
+        plan = plan_capture(
+            report_path,
+            baseline_bundle=baseline_bundle,
+            scale=scale,
+            state=state,
+            interactions=interactions,
+            readiness=readiness_before,
+            desktop_version=desktop_version,
+            bridge_version=bridge_version,
+        )
+
         def verify_identity() -> None:
             if source_digest(report_path) != source_before:
                 raise OSError("Report changed during page retry; refusing evidence")
@@ -805,10 +815,58 @@ def capture(report: str, renders: str, pid: int | None = None,
                               str(instance.get("currentFilePath", ""))):
                 raise OSError("Desktop target path changed during page retry")
 
-        mapping, attempts = _capture_failed_pages(
-            expected=expected, initial=output, initial_code=code,
-            instance=instance, renders_path=renders_path, scale=scale,
-            wait_seconds=wait_seconds, verify_identity=verify_identity)
+        if plan["strategy"] == "full_capture":
+            code, output = _bridge(
+                ["screenshot-all", "--pid", str(instance["pid"]),
+                 "--output-dir", str(renders_path), "--scale", str(scale),
+                 "--wait-seconds", str(wait_seconds)],
+                timeout=wait_seconds + 300)
+            mapping, attempts = _capture_failed_pages(
+                expected=expected, initial=output, initial_code=code,
+                instance=instance, renders_path=renders_path, scale=scale,
+                wait_seconds=wait_seconds, verify_identity=verify_identity)
+        else:
+            mapping = {}
+            attempts_pages: dict[str, Any] = {}
+            baseline_cal = plan.get("baseline_calibration")
+            baseline_viewport = (
+                baseline_cal.get("viewport")
+                if isinstance(baseline_cal, dict)
+                and isinstance(baseline_cal.get("viewport"), str)
+                else None
+            )
+            for page_id in plan["pages_reusable"]:
+                decision = plan["decisions"][page_id]
+                src_png = Path(decision["image_path"])
+                dst_png = renders_path / f"{page_id}.png"
+                shutil.copy2(src_png, dst_png)
+                if _sha256(dst_png) != decision["sha256"]:
+                    raise OSError(
+                        f"Carried baseline capture drifted during copy for {page_id}")
+                shot_entry: dict[str, Any] = {"outputPath": str(dst_png)}
+                if baseline_viewport is not None:
+                    shot_entry["viewport"] = baseline_viewport
+                mapping[page_id] = shot_entry
+                attempts_pages[page_id] = {
+                    "status": "carried_verified",
+                    "method": "baseline-bundle-reuse",
+                    "attempts": 0,
+                    "carried_from_bundle_sha256": decision["carried_from_bundle_sha256"],
+                }
+            if plan["pages_to_capture"]:
+                partial_map, partial_attempts = _capture_failed_pages(
+                    expected=plan["pages_to_capture"],
+                    initial='{"status":"partial","screenshots":[],"failures":[]}',
+                    initial_code=0,
+                    instance=instance, renders_path=renders_path, scale=scale,
+                    wait_seconds=wait_seconds, verify_identity=verify_identity)
+                mapping.update(partial_map)
+                attempts_pages.update(partial_attempts.get("pages", {}))
+            attempts = {
+                "initial_status": plan["strategy"],
+                "initial_exit_code": 0,
+                "pages": attempts_pages,
+            }
         (renders_path / "capture-attempts.json").write_text(
             json.dumps(attempts, indent=2), encoding="utf-8")
         if port is not None:
@@ -899,11 +957,29 @@ def capture(report: str, renders: str, pid: int | None = None,
                 canvas_width=canvas_width, canvas_height=canvas_height,
                 scale=scale, ordered_pages=expected,
                 pixels_by_page=pixels, viewports_by_page=shot_viewports)
-        desktop_version, version_source = _desktop_version(instance)
+        page_provenance: dict[str, Any] = {}
+        for page_id in expected:
+            decision = plan["decisions"][page_id]
+            entry: dict[str, Any] = {
+                "origin": (
+                    "carried_verified"
+                    if decision["action"] == "reusable_verified"
+                    else "fresh_capture"
+                ),
+                "page_fingerprint": decision["page_fingerprint"],
+                "sha256": files[page_images[page_id]],
+            }
+            if entry["origin"] == "carried_verified":
+                entry["carried_from_bundle_sha256"] = decision["carried_from_bundle_sha256"]
+                entry["original_source_sha256"] = decision["original_source_sha256"]
+            page_provenance[page_id] = entry
         manifest: dict[str, Any] = {
             "source_sha256": source_after,
             "page_images": page_images,
             "files": files,
+            "page_fingerprints": plan["fingerprints"],
+            "page_provenance": page_provenance,
+            "capture_strategy": plan["strategy"],
             "desktop": {"pid": instance["pid"],
                         "report": instance.get("currentFilePath"),
                         "scale": scale,

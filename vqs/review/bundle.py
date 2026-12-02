@@ -304,6 +304,15 @@ def verify(bundle: str, report: str | None = None) -> dict:
                     problems.append(
                         f"render pixels differ from scaled source "
                         f"canvas: {page_id}")
+    if "page_provenance" in manifest:
+        from ..capture_plan import validate_page_provenance
+
+        problems.extend(validate_page_provenance(
+            manifest["page_provenance"],
+            expected_pages=header.get("pages") or [],
+            page_images=mapping,
+            files=files,
+        ))
     if report is not None:
         try:
             live = source_digest(Path(report))
