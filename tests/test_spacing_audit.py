@@ -1,0 +1,245 @@
+"""Tests for WP-52 deterministic spacing, grid, design-system drift, and source-fidelity audit."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from vqs.visual.spacing_audit import (
+    POLICY_SCHEMA,
+    SCHEMA,
+    audit_report_spacing,
+    audit_spacing,
+)
+
+
+def _visual(
+    vid: str,
+    vtype: str,
+    x: float,
+    y: float,
+    w: float,
+    h: float,
+    **extra,
+) -> dict:
+    base = {
+        "visual": vid,
+        "type": vtype,
+        "position": {"x": x, "y": y, "width": w, "height": h, "z": 1},
+        "parent_group": None,
+        "padding": {"top": None, "right": None, "bottom": None, "left": None},
+        "title_text": None,
+        "title_shown": None,
+        "title_font_family": None,
+        "title_font_size": None,
+        "border_shown": None,
+        "border_radius": None,
+        "drop_shadow_shown": None,
+        "background_shown": None,
+        "value_axis_start": None,
+        "value_axis_end": None,
+        "display_units": None,
+        "precision": None,
+        "filter_years": [],
+        "field_refs": [],
+    }
+    base.update(extra)
+    return base
+
+
+def test_clean_executive_grid_centered_kpi_and_asymmetric_hero_produce_zero_failures():
+    # 1. Clean 3-card row + 2 equal charts with exact 20px margins & 16px gutters.
+    clean_grid = [{
+        "page": "p1", "width": 1280, "height": 720,
+        "visuals": [
+            _visual("c1", "card", 20, 20, 402, 110, title_font_family="Segoe UI", title_font_size=12, border_shown=True, border_radius=8),
+            _visual("c2", "card", 438, 20, 402, 110, title_font_family="Segoe UI", title_font_size=12, border_shown=True, border_radius=8),
+            _visual("c3", "card", 856, 20, 404, 110, title_font_family="Segoe UI", title_font_size=12, border_shown=True, border_radius=8),
+            _visual("ch1", "clusteredColumnChart", 20, 150, 612, 550),
+            _visual("ch2", "lineChart", 648, 150, 612, 550),
+        ],
+    }]
+    res_clean = audit_spacing(clean_grid)
+    assert res_clean["schema"] == SCHEMA
+    assert res_clean["status"] == "clean"
+    assert res_clean["findings"] == []
+
+    # 2. Intentional asymmetric hero (840px wide) + narrow sidebar chart (380px wide, >30% width diff).
+    asymmetric = [{
+        "page": "p2", "width": 1280, "height": 720,
+        "visuals": [
+            _visual("hero", "clusteredColumnChart", 20, 20, 840, 680),
+            _visual("side", "barChart", 880, 20, 380, 680),
+        ],
+    }]
+    res_asym = audit_spacing(asymmetric)
+    assert res_asym["status"] == "clean"
+    assert res_asym["findings"] == []
+
+    # 3. Single centered KPI card on page produces zero false alarms.
+    centered_kpi = [{
+        "page": "p3", "width": 1280, "height": 720,
+        "visuals": [_visual("kpi1", "kpi", 440, 260, 400, 200)],
+    }]
+    res_kpi = audit_spacing(centered_kpi)
+    assert res_kpi["status"] == "clean"
+
+
+def test_detects_edge_drift_uneven_gutters_tight_gap_and_peer_sizing():
+    pages = [{
+        "page": "p1", "width": 1280, "height": 720,
+        "visuals": [
+            # Row 1: uneven gutters (4px tight gap, then 40px gap) + height drift (110 vs 122).
+            _visual("c1", "card", 20, 20, 300, 110),
+            _visual("c2", "card", 324, 20, 300, 122),
+            _visual("c3", "card", 664, 20, 300, 110),
+            # Row 2: left edge drifts 4px from c1 (x=24 vs x=20).
+            _visual("ch1", "clusteredColumnChart", 24, 160, 600, 480),
+        ],
+    }]
+    # Without policy -> review_required (no false auto-fail).
+    res_review = audit_spacing(pages)
+    assert res_review["status"] == "review_required"
+    subtypes = {f["subtype"] for f in res_review["findings"]}
+    assert {"edge_alignment_drift", "tight_visual_gutter", "gutter_inconsistency", "peer_size_inconsistency"} <= subtypes
+    assert all(f["severity"] == "review" for f in res_review["findings"])
+
+    # With explicit bound policy -> deterministic fail!
+    policy = {
+        "schema": POLICY_SCHEMA,
+        "source_sha256": "a" * 64,
+        "rules": {
+            "min_page_margin": 16,
+            "min_gutter": 12,
+            "max_gutter_variance": 4,
+            "max_alignment_drift": 1,
+            "max_peer_size_delta": 4,
+        },
+    }
+    res_fail = audit_spacing(pages, source_sha256="a" * 64, policy=policy)
+    assert res_fail["status"] == "fail"
+    assert any(f["evidence_basis"] == "source_policy_violation" and f["severity"] == "fail" for f in res_fail["findings"])
+
+
+def test_detects_internal_padding_and_design_system_drift():
+    pages = [{
+        "page": "p1", "width": 1280, "height": 720,
+        "visuals": [
+            _visual("c1", "card", 20, 20, 380, 110, padding={"top": 12, "right": 12, "bottom": 12, "left": 12},
+                    title_font_family="Segoe UI", title_font_size=12, border_shown=True, border_radius=8),
+            _visual("c2", "card", 420, 20, 380, 110, padding={"top": 12, "right": 12, "bottom": 12, "left": 12},
+                    title_font_family="Segoe UI", title_font_size=12, border_shown=True, border_radius=8),
+            _visual("c3", "card", 820, 20, 380, 110, padding={"top": 0, "right": 0, "bottom": 0, "left": 0},
+                    title_font_family="Arial", title_font_size=15, border_shown=True, border_radius=0),
+        ],
+    }]
+    res = audit_spacing(pages)
+    subtypes = {f["subtype"] for f in res["findings"]}
+    assert "zero_framed_padding" in subtypes
+    assert "peer_padding_inconsistency" in subtypes
+    assert "inconsistent_title_font_family" in subtypes
+    assert "inconsistent_title_font_size" in subtypes
+    assert "inconsistent_border_radius" in subtypes
+
+    # Enforced policy promotes design-system drift and min padding to fail.
+    policy = {
+        "schema": POLICY_SCHEMA,
+        "source_sha256": "b" * 64,
+        "rules": {"min_container_padding": 8, "enforce_design_system_consistency": True},
+    }
+    res_enforced = audit_spacing(pages, source_sha256="b" * 64, policy=policy)
+    assert res_enforced["status"] == "fail"
+    assert any(f["subtype"] == "declared_padding_below_minimum" and f["severity"] == "fail" for f in res_enforced["findings"])
+    assert any(f["subtype"] == "inconsistent_title_font_family" and f["severity"] == "fail" for f in res_enforced["findings"])
+
+
+def test_detects_source_fidelity_axis_clip_currency_and_stale_year():
+    pages = [{
+        "page": "p1", "width": 1280, "height": 720,
+        "visuals": [
+            _visual(
+                "rev_chart", "clusteredColumnChart", 20, 20, 600, 400,
+                title_text="2024 Revenue (EUR)",
+                value_axis_start=0.0,
+                value_axis_end=100.0,
+                filter_years=["2025"],
+                field_refs=["Sales.Revenue"],
+            ),
+        ],
+    }]
+    res = audit_spacing(
+        pages,
+        data_bounds={("p1", "rev_chart"): {"min": 10.0, "max": 240.0}},
+        measure_formats={"Sales.Revenue": "$#,0"},
+    )
+    assert res["status"] == "fail"
+    by_subtype = {f["subtype"]: f for f in res["findings"]}
+    assert by_subtype["axis_range_clips_data"]["severity"] == "fail"
+    assert by_subtype["title_format_unit_mismatch"]["severity"] == "fail"
+    assert by_subtype["title_filter_year_mismatch"]["severity"] == "review"
+
+
+def test_audit_report_spacing_reads_pbir_and_extracts_padding_axis_and_filters(tmp_path: Path):
+    report = tmp_path / "Demo.Report"
+    (report / "definition").mkdir(parents=True)
+    (report / "definition.pbir").write_text(json.dumps({"version": "4.0", "datasetReference": {}}), encoding="utf-8")
+    (report / "definition" / "version.json").write_text(json.dumps({
+        "$schema": "https://developer.microsoft.com/json-schemas/fabric/item/report/definition/versionMetadata/1.0.0/schema.json",
+        "version": "2.0.0",
+    }), encoding="utf-8")
+    (report / "definition" / "report.json").write_text(json.dumps({
+        "$schema": "https://developer.microsoft.com/json-schemas/fabric/item/report/definition/report/3.3.0/schema.json",
+    }), encoding="utf-8")
+    pages_dir = report / "definition" / "pages"
+    pages_dir.mkdir(parents=True)
+    (pages_dir / "pages.json").write_text(json.dumps({
+        "$schema": "https://developer.microsoft.com/json-schemas/fabric/item/report/definition/pagesMetadata/1.0.0/schema.json",
+        "pageOrder": ["p1"],
+    }), encoding="utf-8")
+    p1 = pages_dir / "p1"
+    (p1 / "visuals" / "v1").mkdir(parents=True)
+    (p1 / "page.json").write_text(json.dumps({
+        "$schema": "https://developer.microsoft.com/json-schemas/fabric/item/report/definition/page/2.0.0/schema.json",
+        "name": "p1", "displayName": "Overview", "width": 1280, "height": 720,
+    }), encoding="utf-8")
+    (p1 / "visuals" / "v1" / "visual.json").write_text(json.dumps({
+        "$schema": "https://developer.microsoft.com/json-schemas/fabric/item/report/definition/visualContainer/2.7.0/schema.json",
+        "name": "v1",
+        "position": {"x": 20, "y": 20, "width": 500, "height": 300, "z": 1},
+        "filterConfig": {"filters": [{"filter": {"Where": [{"Condition": {"Literal": {"Value": "'2025'"}}}]}}]},
+        "visual": {
+            "visualType": "clusteredColumnChart",
+            "query": {"queryState": {"Y": {"projections": [{
+                "field": {"Measure": {"Expression": {"SourceRef": {"Entity": "Sales"}}, "Property": "Rev"}},
+            }]}}},
+            "objects": {"valueAxis": [{"properties": {"end": {"expr": {"Literal": {"Value": "100D"}}}}}]},
+            "visualContainerObjects": {
+                "title": [{"properties": {"text": {"expr": {"Literal": {"Value": "'2024 Sales (EUR)'"}}}}}],
+                "border": [{"properties": {"show": {"expr": {"Literal": {"Value": "true"}}}}}],
+                "padding": [{"properties": {"left": {"expr": {"Literal": {"Value": "0D"}}}}}],
+            },
+        },
+    }), encoding="utf-8")
+    res = audit_report_spacing(
+        report,
+        data_bounds={("p1", "v1"): {"min": 0.0, "max": 180.0}},
+        measure_formats={"Sales.Rev": "$#,0"},
+    )
+    subtypes = {f["subtype"] for f in res["findings"]}
+    assert {"zero_framed_padding", "axis_range_clips_data", "title_format_unit_mismatch", "title_filter_year_mismatch"} <= subtypes
+
+
+def test_malformed_spacing_inputs_and_unbound_policy_fail_closed():
+    with pytest.raises(TypeError):
+        audit_spacing("not-a-list")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="bound"):
+        audit_spacing(
+            [],
+            source_sha256="a" * 64,
+            policy={"schema": POLICY_SCHEMA, "source_sha256": "b" * 64, "rules": {"min_gutter": 8}},
+        )
+    with pytest.raises(ValueError, match="unsupported"):
+        audit_spacing([], policy={"schema": POLICY_SCHEMA, "rules": {"unknown_rule": 5}})
+    res_unknown = audit_spacing([{"page": "p1", "width": 0, "height": 720, "visuals": []}])
+    assert res_unknown["status"] == "unknown"

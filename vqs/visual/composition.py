@@ -1,12 +1,17 @@
-"""PBIR-declared composition facts for deterministic layout review.
+"""PBIR-declared composition facts for deterministic layout and spacing review.
 
-Geometry and explicit caption declarations can prove a *layout-policy*
+Geometry and explicit caption/style declarations can prove a *layout-policy*
 violation. They cannot prove how the application actually rendered pixels;
 every repaired report still requires a fresh full-canvas screenshot review.
 """
 from __future__ import annotations
 
+import math
+import re
 from typing import Any
+
+_NUM_LITERAL_RE = re.compile(r"^-?\d+(?:\.\d+)?[DLFMdlfm]?$")
+_YEAR_RE = re.compile(r"\b(19\d{2}|20\d{2})\b")
 
 
 def _literal(slot: Any) -> Any:
@@ -21,6 +26,44 @@ def _literal(slot: Any) -> Any:
     return value
 
 
+def _num_literal(slot: Any) -> float | None:
+    raw = _literal(slot)
+    if type(raw) in (int, float) and math.isfinite(raw):
+        return float(raw)
+    if isinstance(raw, str):
+        token = raw.strip()
+        if _NUM_LITERAL_RE.fullmatch(token):
+            cleaned = token.rstrip("DLFMdlfm")
+            val = float(cleaned)
+            return val if math.isfinite(val) else None
+    return None
+
+
+def _bool_literal(slot: Any) -> bool | None:
+    raw = _literal(slot)
+    if type(raw) is bool:
+        return raw
+    if isinstance(raw, str):
+        low = raw.strip().lower()
+        if low == "true":
+            return True
+        if low == "false":
+            return False
+    return None
+
+
+def _color_literal(slot: Any) -> str | None:
+    if not isinstance(slot, dict):
+        return None
+    solid = slot.get("solid")
+    if isinstance(solid, dict):
+        raw = _literal(solid.get("color"))
+        if isinstance(raw, str) and raw.strip():
+            return raw.strip()
+    raw = _literal(slot)
+    return raw.strip() if isinstance(raw, str) and raw.strip() else None
+
+
 def _property(owner: Any, group: str, name: str) -> Any:
     if not isinstance(owner, dict):
         return None
@@ -31,8 +74,81 @@ def _property(owner: Any, group: str, name: str) -> Any:
     return _literal(props.get(name)) if isinstance(props, dict) else None
 
 
+def _property_slot(owner: Any, group: str, name: str) -> Any:
+    if not isinstance(owner, dict):
+        return None
+    entries = owner.get(group, [])
+    if not isinstance(entries, list) or not entries or not isinstance(entries[0], dict):
+        return None
+    props = entries[0].get("properties", {})
+    return props.get(name) if isinstance(props, dict) else None
+
+
+def _extract_padding(vco: Any) -> dict[str, float | None]:
+    return {
+        side: _num_literal(_property_slot(vco, "padding", side))
+        for side in ("top", "right", "bottom", "left")
+    }
+
+
+def _extract_filter_years(filter_config: Any) -> list[str]:
+    years: set[str] = set()
+
+    def walk(node: Any, depth: int) -> None:
+        if depth > 14:
+            return
+        if isinstance(node, dict):
+            lit = node.get("Literal")
+            if isinstance(lit, dict) and isinstance(lit.get("Value"), str):
+                text = lit["Value"].strip().strip("'")
+                for match in _YEAR_RE.findall(text):
+                    years.add(match)
+                return
+            for child in node.values():
+                walk(child, depth + 1)
+        elif isinstance(node, list):
+            for child in node:
+                walk(child, depth + 1)
+
+    walk(filter_config, 0)
+    return sorted(years)
+
+
+def _extract_field_refs(visual: dict[str, Any]) -> list[str]:
+    refs: set[str] = set()
+    query = visual.get("query")
+    if not isinstance(query, dict):
+        return []
+    qstate = query.get("queryState")
+    if not isinstance(qstate, dict):
+        return []
+    for role_spec in qstate.values():
+        if not isinstance(role_spec, dict):
+            continue
+        projections = role_spec.get("projections")
+        if not isinstance(projections, list):
+            continue
+        for proj in projections:
+            if not isinstance(proj, dict):
+                continue
+            field = proj.get("field")
+            if not isinstance(field, dict):
+                continue
+            for kind in ("Measure", "Column", "HierarchyLevel"):
+                spec = field.get(kind)
+                if not isinstance(spec, dict):
+                    continue
+                prop = spec.get("Property")
+                expr = spec.get("Expression")
+                source_ref = expr.get("SourceRef") if isinstance(expr, dict) else None
+                entity = source_ref.get("Entity") if isinstance(source_ref, dict) else None
+                if isinstance(entity, str) and entity and isinstance(prop, str) and prop:
+                    refs.add(f"{entity}.{prop}")
+    return sorted(refs)
+
+
 def composition_facts(found: dict[str, Any]) -> list[dict[str, Any]]:
-    """Extract actual page/caption/card geometry using the unified PBIR reader.
+    """Extract actual page/caption/card/padding/style geometry using the unified PBIR reader.
 
     If any source is unreadable the reader's existing coverage issues remain
     authoritative; missing geometry is carried as-is for unknown handling.
@@ -48,18 +164,59 @@ def composition_facts(found: dict[str, Any]) -> list[dict[str, Any]]:
             # Keep it in the full reader/source inventory and binding audit.
             if isinstance(doc, dict) and doc.get("isHidden") is True:
                 continue
+            is_group = isinstance(doc, dict) and "visualGroup" in doc and "visual" not in doc
             visual = doc.get("visual", {}) if isinstance(doc, dict) else {}
             visual = visual if isinstance(visual, dict) else {}
             vco = visual.get("visualContainerObjects", {})
             objects = visual.get("objects", {})
+            parent_group = (
+                doc.get("parentGroupName")
+                if isinstance(doc, dict) and isinstance(doc.get("parentGroupName"), str)
+                else None
+            )
+            label_font_family = (
+                _property(objects, "labels", "fontFamily")
+                or _property(objects, "categoryLabels", "fontFamily")
+            )
+            label_font_size = (
+                _num_literal(_property_slot(objects, "labels", "fontSize"))
+                or _num_literal(_property_slot(objects, "categoryLabels", "fontSize"))
+            )
+            display_units = _num_literal(_property_slot(objects, "labels", "labelDisplayUnits"))
+            precision = _num_literal(_property_slot(objects, "labels", "labelPrecision"))
             members.append({
                 "visual": visual_id,
-                "type": visual.get("visualType"),
+                "type": "visualGroup" if is_group else visual.get("visualType"),
                 "position": doc.get("position") if isinstance(doc, dict) else None,
                 "slicer_title": _property(vco, "title", "text"),
                 "slicer_title_shown": _property(vco, "title", "show"),
                 "slicer_header": _property(objects, "header", "text"),
                 "slicer_header_shown": _property(objects, "header", "show"),
+                "parent_group": parent_group,
+                "is_visual_group": is_group,
+                "padding": _extract_padding(vco),
+                "title_text": _property(vco, "title", "text"),
+                "title_shown": _bool_literal(_property_slot(vco, "title", "show")),
+                "title_font_family": _property(vco, "title", "fontFamily"),
+                "title_font_size": _num_literal(_property_slot(vco, "title", "fontSize")),
+                "border_shown": _bool_literal(_property_slot(vco, "border", "show")),
+                "border_radius": _num_literal(_property_slot(vco, "border", "radius")),
+                "drop_shadow_shown": _bool_literal(_property_slot(vco, "dropShadow", "show")),
+                "background_shown": _bool_literal(_property_slot(vco, "background", "show")),
+                "background_color": _color_literal(_property_slot(vco, "background", "color")),
+                "background_transparency": _num_literal(
+                    _property_slot(vco, "background", "transparency"),
+                ),
+                "value_axis_start": _num_literal(_property_slot(objects, "valueAxis", "start")),
+                "value_axis_end": _num_literal(_property_slot(objects, "valueAxis", "end")),
+                "display_units": display_units,
+                "precision": precision,
+                "label_font_family": label_font_family,
+                "label_font_size": label_font_size,
+                "filter_years": _extract_filter_years(
+                    doc.get("filterConfig") if isinstance(doc, dict) else None,
+                ),
+                "field_refs": _extract_field_refs(visual),
             })
         pages.append({"page": page_id, "width": page.get("width"),
                       "height": page.get("height"), "visuals": members})
