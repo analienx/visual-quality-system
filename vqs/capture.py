@@ -725,6 +725,7 @@ def capture(report: str, renders: str, pid: int | None = None,
             owned_candidate: bool = False,
             live_data: bool = False,
             baseline_bundle: str | None = None,
+            parent_bundle_dirs: list[str] | tuple[str, ...] | None = None,
             data_snapshot_sha256: str | None = None,
             viewport: str | None = None) -> dict:
     """Capture every page and write the manifest; raise on any gap.
@@ -826,11 +827,25 @@ def capture(report: str, renders: str, pid: int | None = None,
         desktop_version, version_source = _desktop_version(instance)
         from .capture_plan import _ATTESTATION_CORE_FIELDS, plan_capture
 
-        effective_viewport = (
-            viewport
-            if viewport is not None
-            else (instance.get("viewport") if isinstance(instance.get("viewport"), str) else None)
+        # S05: Reuse planning ONLY accepts an independent live runtime viewport
+        # reported by the bound Desktop Bridge instance — never a caller string
+        # and never copied baseline metadata.
+        raw_inst_vp = instance.get("viewport")
+        live_instance_viewport = (
+            raw_inst_vp.strip()
+            if isinstance(raw_inst_vp, str) and raw_inst_vp.strip()
+            else None
         )
+        caller_viewport = (
+            viewport.strip() if isinstance(viewport, str) and viewport.strip() else None
+        )
+        if (caller_viewport is not None
+                and live_instance_viewport is not None
+                and caller_viewport != live_instance_viewport):
+            raise OSError(
+                f"Supplied viewport {caller_viewport!r} contradicts live Desktop "
+                f"measured viewport {live_instance_viewport!r}; no manifest written"
+            )
         attested_before = (
             readiness_before.get("data_snapshot_attestation")
             if isinstance(readiness_before, dict)
@@ -847,6 +862,7 @@ def capture(report: str, renders: str, pid: int | None = None,
         plan = plan_capture(
             report_path,
             baseline_bundle=baseline_bundle,
+            parent_bundle_dirs=parent_bundle_dirs,
             scale=scale,
             state=state,
             interactions=interactions,
@@ -855,7 +871,8 @@ def capture(report: str, renders: str, pid: int | None = None,
             data_snapshot_sha256=data_snapshot_sha256,
             desktop_version=desktop_version,
             bridge_version=bridge_version,
-            viewport=effective_viewport,
+            viewport=live_instance_viewport,
+            _trusted_live_modeling=(port is not None),
         )
 
         def verify_identity() -> None:
@@ -878,15 +895,13 @@ def capture(report: str, renders: str, pid: int | None = None,
                 instance=instance, renders_path=renders_path, scale=scale,
                 wait_seconds=wait_seconds, verify_identity=verify_identity)
         else:
+            if live_instance_viewport is None:
+                raise OSError(
+                    "Reuse strategy requires independent live runtime viewport measurement; "
+                    "no manifest written"
+                )
             mapping = {}
             attempts_pages: dict[str, Any] = {}
-            baseline_cal = plan.get("baseline_calibration")
-            baseline_viewport = (
-                baseline_cal.get("viewport")
-                if isinstance(baseline_cal, dict)
-                and isinstance(baseline_cal.get("viewport"), str)
-                else None
-            )
             for page_id in plan["pages_reusable"]:
                 decision = plan["decisions"][page_id]
                 src_png = Path(decision["image_path"])
@@ -895,10 +910,10 @@ def capture(report: str, renders: str, pid: int | None = None,
                 if _sha256(dst_png) != decision["sha256"]:
                     raise OSError(
                         f"Carried baseline capture drifted during copy for {page_id}")
-                shot_entry: dict[str, Any] = {"outputPath": str(dst_png)}
-                if baseline_viewport is not None:
-                    shot_entry["viewport"] = baseline_viewport
-                mapping[page_id] = shot_entry
+                mapping[page_id] = {
+                    "outputPath": str(dst_png),
+                    "viewport": live_instance_viewport,
+                }
                 attempts_pages[page_id] = {
                     "status": "carried_verified",
                     "method": "baseline-bundle-reuse",
@@ -944,6 +959,18 @@ def capture(report: str, renders: str, pid: int | None = None,
         if str(recheck.get("pid")) != str(instance["pid"]):
             raise OSError("Capture target PID changed during capture; "
                           "no manifest written")
+        if live_instance_viewport is not None:
+            raw_recheck_vp = recheck.get("viewport")
+            recheck_vp = (
+                raw_recheck_vp.strip()
+                if isinstance(raw_recheck_vp, str) and raw_recheck_vp.strip()
+                else None
+            )
+            if recheck_vp != live_instance_viewport:
+                raise OSError(
+                    f"Desktop live viewport drifted during capture ({live_instance_viewport!r} "
+                    f"-> {recheck_vp!r}); no manifest written"
+                )
         page_images = {}
         files = {}
         pixels: dict[str, list[int]] = {}
@@ -1026,21 +1053,21 @@ def capture(report: str, renders: str, pid: int | None = None,
             and calibration["viewport"].strip()
             else None
         )
-        # R09: Never seal an explicit viewport that contradicts Bridge's measured viewport
-        # (or cannot be verified against a measured Bridge viewport).
-        if effective_viewport is not None:
+        # R09 + S05: Never seal a supplied or live viewport that contradicts Bridge's
+        # measured viewport (or cannot be verified against a measured Bridge viewport).
+        if caller_viewport is not None:
             if measured_viewport is None:
                 raise OSError(
-                    f"Supplied viewport {effective_viewport!r} could not be verified "
+                    f"Supplied viewport {caller_viewport!r} could not be verified "
                     "against Bridge measured viewport; no manifest written"
                 )
-            if effective_viewport != measured_viewport:
+            if caller_viewport != measured_viewport:
                 raise OSError(
-                    f"Supplied viewport {effective_viewport!r} contradicts Bridge "
+                    f"Supplied viewport {caller_viewport!r} contradicts Bridge "
                     f"measured viewport {measured_viewport!r}; no manifest written"
                 )
         if (plan["strategy"] == "full_capture"
-                and effective_viewport is None
+                and live_instance_viewport is None
                 and measured_viewport is not None):
             from .capture_plan import compute_page_fingerprints
 
@@ -1054,6 +1081,7 @@ def capture(report: str, renders: str, pid: int | None = None,
                 desktop_version=desktop_version,
                 bridge_version=bridge_version,
                 viewport=measured_viewport,
+                _trusted_live_modeling=(port is not None),
             )
         elif (measured_viewport is not None
                 and final_fingerprints.get("viewport") is not None

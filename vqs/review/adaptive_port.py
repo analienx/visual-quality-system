@@ -28,7 +28,8 @@ class AdaptiveVisualReviewPort:
                  max_tasks: int = 12,
                  selectors: list[tuple[str, str]] | None = None,
                  routed_tasks: list[tuple[str, str, str]] | None = None,
-                 cache: ReviewDeduplicationCache | None = None) -> None:
+                 cache: ReviewDeduplicationCache | None = None,
+                 page_sweep_covered: bool = False) -> None:
         if type(max_tasks) is not int or not 1 <= max_tasks <= 64:
             raise ValueError("invalid specialist call budget")
         self.regions_dir = Path(regions_dir)
@@ -41,6 +42,7 @@ class AdaptiveVisualReviewPort:
         if self.routed_tasks is not None and not self.routed_tasks:
             raise ValueError("empty routed specialist task list")
         self.cache = cache
+        self.page_sweep_covered = bool(page_sweep_covered)
         self.last_specialist_evidence: dict[str, Any] | None = None
 
     def review(self, bundle_dir: str) -> dict[str, Any]:
@@ -228,23 +230,54 @@ class AdaptiveVisualReviewPort:
                 "verdict": "blocked",
                 "detail": {"status": "not_run_budget", "task_id": task.task_id},
             })
-        # Narrow pilot does NOT satisfy mandatory broad page-sweep coverage.
+        # S03: Task-specific coverage contract. When invoked standalone without a
+        # whole-page composition sweep, keep emitting specialist_review_coverage=blocked
+        # so narrow specialists alone never certify whole-page acceptance. When
+        # paired with a verified whole-page sweep (page_sweep_covered=True), emit
+        # exact requested-vs-completed task coverage per page.
         for page in authority["pages"]:
-            observations.append({
-                "page_id": page,
-                "check": "specialist_review_coverage",
-                "verdict": "blocked",
-                "detail": {
-                    "status": "not_run_full_page_sweep_or_other_specialists",
-                    "executed_tasks": sum(x["page_id"] == page for x in evidence),
-                },
-            })
+            page_requested = sum(1 for task, _ in tasks if task.page_id == page)
+            page_executed = sum(1 for x in evidence if x["page_id"] == page)
+            page_blocked = sum(
+                1 for x in evidence
+                if x["page_id"] == page and x.get("status") == "blocked_provider"
+            )
+            page_skipped = sum(1 for task, _ in tasks[self.max_tasks:] if task.page_id == page)
+            if self.page_sweep_covered:
+                page_ok = (page_blocked == 0 and page_skipped == 0 and page_executed == page_requested)
+                observations.append({
+                    "page_id": page,
+                    "check": "specialist_task_coverage",
+                    "verdict": "pass" if page_ok else "blocked",
+                    "detail": {
+                        "status": "all_routed_tasks_completed" if page_ok else "incomplete_specialist_tasks",
+                        "requested_tasks": page_requested,
+                        "executed_tasks": page_executed,
+                        "blocked_tasks": page_blocked,
+                        "skipped_by_budget": page_skipped,
+                    },
+                })
+            else:
+                observations.append({
+                    "page_id": page,
+                    "check": "specialist_review_coverage",
+                    "verdict": "blocked",
+                    "detail": {
+                        "status": "not_run_full_page_sweep_or_other_specialists",
+                        "requested_tasks": page_requested,
+                        "executed_tasks": page_executed,
+                    },
+                })
+        blocked_count = sum(1 for x in evidence if x.get("status") == "blocked_provider")
         self.last_specialist_evidence = {
             "schema": "vqs.specialist-evidence/1",
             "source_sha256": authority["source_sha256"],
             "bundle_sha256": proof["bundle_sha256"],
+            "page_sweep_covered": self.page_sweep_covered,
+            "requested_tasks": len(tasks),
             "executed_tasks": len(evidence),
-            "blocked_tasks": sum(x.get("status") == "blocked_provider" for x in evidence),
+            "completed_tasks": len(evidence) - blocked_count,
+            "blocked_tasks": blocked_count,
             "skipped_by_budget": max(0, len(tasks) - self.max_tasks),
             "reviews": evidence,
         }

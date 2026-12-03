@@ -27,7 +27,7 @@ import json
 import os
 import stat
 from collections.abc import Mapping, Sequence
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
@@ -37,15 +37,14 @@ from .pbir import IMAGE_EXTENSIONS, SOURCE_EXTENSIONS, _resolve_model_dir, repor
 SCHEMA = "vqs.capture-plan/1"
 FINGERPRINT_SCHEMA = "vqs.page-fingerprints/1"
 SNAPSHOT_ATTESTATION_SCHEMA = "vqs.data-snapshot-attestation/1"
+RUN_CAPTURE_RECEIPT_SCHEMA = "vqs.run-capture-receipt/1"
 _HEX64 = frozenset("0123456789abcdef")
-_DISALLOWED_SNAPSHOT_METHODS = frozenset({
-    "countrows",
-    "countrows-only",
-    "rowcount",
-    "rowcount-only",
-    "caller-supplied",
-    "unattested",
+_TRUSTED_SNAPSHOT_METHODS = frozenset({
+    "dax-model-table-checksums-v1",
+    "tabular-metadata-and-table-checksums-v1",
 })
+_DEFAULT_ATTESTATION_MAX_AGE_SECONDS = 3600
+_DEFAULT_MAX_FUTURE_SKEW_SECONDS = 60
 _ATTESTATION_CORE_FIELDS = (
     "schema",
     "snapshot_sha256",
@@ -75,17 +74,19 @@ def _is_hex64(value: object) -> bool:
     return isinstance(value, str) and len(value) == 64 and all(c in _HEX64 for c in value)
 
 
-def _is_valid_utc_timestamp(value: object) -> bool:
+def _parse_utc_timestamp(value: object) -> datetime | None:
     if not isinstance(value, str) or not value.strip():
-        return False
+        return None
     raw = value.strip()
     if not raw.endswith(("Z", "+00:00", "-00:00")):
-        return False
+        return None
     try:
-        datetime.fromisoformat(raw)
+        parsed = datetime.fromisoformat(raw)
     except ValueError:
-        return False
-    return True
+        return None
+    if parsed.tzinfo is None:
+        return None
+    return parsed.astimezone(UTC)
 
 
 def _canonical_sha256(payload: Any) -> str:
@@ -101,8 +102,12 @@ def validate_snapshot_attestation(
     expected_pid: int | None = None,
     expected_source_sha256: str | None = None,
     expected_model: str | None = None,
+    check_freshness: bool = True,
+    max_age_seconds: int = _DEFAULT_ATTESTATION_MAX_AGE_SECONDS,
+    max_future_skew_seconds: int = _DEFAULT_MAX_FUTURE_SKEW_SECONDS,
+    reference_utc: datetime | None = None,
 ) -> tuple[dict[str, Any] | None, str | None]:
-    """Validate an independently attested modeling-port data snapshot record."""
+    """Validate a modeling-port data snapshot record (method allowlist + UTC freshness)."""
     if not isinstance(value, Mapping):
         return None, "data_snapshot_attestation must be a JSON object"
     if value.get("schema") != SNAPSHOT_ATTESTATION_SCHEMA:
@@ -113,8 +118,12 @@ def validate_snapshot_attestation(
     method = value.get("method")
     if not isinstance(method, str) or not method.strip():
         return None, "data_snapshot_attestation method must be a non-empty string"
-    if method.strip().lower() in _DISALLOWED_SNAPSHOT_METHODS:
-        return None, f"data_snapshot_attestation method {method!r} does not prove data equality"
+    norm_method = method.strip()
+    if norm_method not in _TRUSTED_SNAPSHOT_METHODS:
+        return None, (
+            f"data_snapshot_attestation method {method!r} is not an allowlisted "
+            "data-snapshot method"
+        )
     model = value.get("model")
     if not isinstance(model, str) or not model.strip():
         return None, "data_snapshot_attestation model must be a non-empty string"
@@ -125,8 +134,18 @@ def validate_snapshot_attestation(
     if not _is_hex64(source_sha):
         return None, "data_snapshot_attestation source_sha256 must be a 64-hex digest"
     observed_utc = value.get("observed_utc")
-    if not _is_valid_utc_timestamp(observed_utc):
+    observed_dt = _parse_utc_timestamp(observed_utc)
+    if observed_dt is None:
         return None, "data_snapshot_attestation observed_utc must be a valid UTC ISO-8601 timestamp"
+    if check_freshness:
+        now = reference_utc.astimezone(UTC) if reference_utc is not None else datetime.now(UTC)
+        age = (now - observed_dt).total_seconds()
+        if age < -max_future_skew_seconds:
+            return None, "data_snapshot_attestation observed_utc is in the future"
+        if age > max_age_seconds:
+            return None, (
+                f"data_snapshot_attestation observed_utc is stale ({int(age)}s > {max_age_seconds}s)"
+            )
     if value.get("attested_by") != "modeling_port":
         return None, "data_snapshot_attestation attested_by must be 'modeling_port'"
     if expected_pid is not None and desktop_pid != expected_pid:
@@ -138,13 +157,116 @@ def validate_snapshot_attestation(
     return {
         "schema": SNAPSHOT_ATTESTATION_SCHEMA,
         "snapshot_sha256": str(snap),
-        "method": method.strip(),
+        "method": norm_method,
         "model": model.strip(),
         "desktop_pid": desktop_pid,
         "source_sha256": str(source_sha),
         "observed_utc": str(observed_utc).strip(),
         "attested_by": "modeling_port",
     }, None
+
+
+def build_capture_receipt(
+    *,
+    run_id: str,
+    stage: str,
+    renders_dir: str | Path,
+    bundle_dir: str | Path,
+    source_sha256: str,
+    bundle_sha256: str,
+    desktop_pid: int | None,
+    page_image_digests: Mapping[str, str],
+    captured_utc: str | None = None,
+) -> dict[str, Any]:
+    """Mint a run-bound capture receipt binding a fresh capture manifest to its bundle (S02)."""
+    manifest_path = Path(renders_dir) / "capture-manifest.json"
+    if not manifest_path.is_file() or is_link_or_junction(manifest_path):
+        raise ValueError("capture receipt requires a physical capture-manifest.json")
+    manifest_sha = file_digest(manifest_path)
+    bundle_manifest_path = Path(bundle_dir) / "capture-manifest.json"
+    if not bundle_manifest_path.is_file() or file_digest(bundle_manifest_path) != manifest_sha:
+        raise ValueError("bundle capture-manifest.json differs from freshly captured renders")
+    ts = captured_utc or datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if _parse_utc_timestamp(ts) is None:
+        raise ValueError("captured_utc must be a valid UTC ISO-8601 timestamp")
+    body = {
+        "schema": RUN_CAPTURE_RECEIPT_SCHEMA,
+        "run_id": run_id,
+        "stage": stage,
+        "source_sha256": source_sha256,
+        "capture_manifest_sha256": manifest_sha,
+        "bundle_sha256": bundle_sha256,
+        "captured_utc": ts,
+        "desktop_pid": desktop_pid,
+        "page_image_digests": {str(k): str(v) for k, v in sorted(page_image_digests.items())},
+    }
+    return {**body, "receipt_sha256": _canonical_sha256(body)}
+
+
+def verify_capture_receipt(
+    receipt: Any,
+    *,
+    bundle_dir: str | Path,
+    authority: Mapping[str, Any],
+    expected_source_sha256: str,
+    max_age_seconds: int = _DEFAULT_ATTESTATION_MAX_AGE_SECONDS,
+    max_future_skew_seconds: int = _DEFAULT_MAX_FUTURE_SKEW_SECONDS,
+    reference_utc: datetime | None = None,
+) -> tuple[bool, list[str]]:
+    """Cryptographically verify a run-bound capture receipt against a verified bundle (S02)."""
+    problems: list[str] = []
+    if not isinstance(receipt, Mapping):
+        return False, ["capture_receipt_not_an_object"]
+    if receipt.get("schema") != RUN_CAPTURE_RECEIPT_SCHEMA:
+        problems.append("capture_receipt_schema_mismatch")
+    run_id = receipt.get("run_id")
+    if not isinstance(run_id, str) or not run_id.strip():
+        problems.append("capture_receipt_missing_run_id")
+    stage = receipt.get("stage")
+    if stage not in ("baseline_capture", "recapture"):
+        problems.append("capture_receipt_invalid_stage")
+    if receipt.get("source_sha256") != expected_source_sha256:
+        problems.append("capture_receipt_source_sha256_mismatch")
+    if receipt.get("bundle_sha256") != authority.get("bundle_sha256"):
+        problems.append("capture_receipt_bundle_sha256_mismatch")
+    cap_manifest_sha = receipt.get("capture_manifest_sha256")
+    if not _is_hex64(cap_manifest_sha):
+        problems.append("capture_receipt_manifest_sha256_invalid")
+    else:
+        bm_path = Path(bundle_dir) / "capture-manifest.json"
+        try:
+            actual_bm_sha = file_digest(bm_path)
+        except (OSError, ValueError):
+            actual_bm_sha = ""
+        if actual_bm_sha != cap_manifest_sha:
+            problems.append("capture_receipt_manifest_bytes_mismatch")
+    observed_dt = _parse_utc_timestamp(receipt.get("captured_utc"))
+    if observed_dt is None:
+        problems.append("capture_receipt_captured_utc_invalid")
+    else:
+        now = reference_utc.astimezone(UTC) if reference_utc is not None else datetime.now(UTC)
+        age = (now - observed_dt).total_seconds()
+        if age < -max_future_skew_seconds:
+            problems.append("capture_receipt_captured_utc_in_future")
+        elif age > max_age_seconds:
+            problems.append("capture_receipt_stale")
+    expected_digests = receipt.get("page_image_digests")
+    renders = authority.get("renders")
+    if not isinstance(expected_digests, Mapping) or not isinstance(renders, Mapping):
+        problems.append("capture_receipt_page_digests_missing")
+    else:
+        actual_digests = {
+            pid: info.get("sha256")
+            for pid, info in renders.items()
+            if isinstance(info, Mapping)
+        }
+        if dict(expected_digests) != actual_digests:
+            problems.append("capture_receipt_page_digests_mismatch")
+    claimed_sha = receipt.get("receipt_sha256")
+    unhashed = {k: v for k, v in receipt.items() if k != "receipt_sha256"}
+    if not _is_hex64(claimed_sha) or _canonical_sha256(unhashed) != claimed_sha:
+        problems.append("capture_receipt_seal_mismatch")
+    return not problems, problems
 
 
 def _resolve_attested_snapshot(
@@ -154,8 +276,9 @@ def _resolve_attested_snapshot(
     *,
     expected_source_sha256: str,
     expected_model: str | None,
-) -> tuple[dict[str, Any] | None, str | None, bool]:
-    """Resolve independently attested data snapshot; never trust bare caller strings."""
+    trusted_live_modeling: bool = False,
+) -> tuple[dict[str, Any] | None, str | None, bool, bool]:
+    """Resolve independently attested data snapshot; never trust bare caller dicts or tokens."""
     if data_snapshot_sha256 is not None and not _is_hex64(data_snapshot_sha256):
         raise ValueError("data_snapshot_sha256 must be a 64-hex digest")
 
@@ -192,14 +315,17 @@ def _resolve_attested_snapshot(
         attested = validated_arg or validated_readiness
 
     if attested is None:
-        # Bare caller-supplied data_snapshot_sha256 without modeling-port attestation
-        # is never accepted as proven data identity (R02).
-        return None, None, data_snapshot_sha256 is not None
+        return None, None, data_snapshot_sha256 is not None, False
 
     resolved_sha = attested["snapshot_sha256"]
     if data_snapshot_sha256 is not None and data_snapshot_sha256 != resolved_sha:
         raise ValueError("conflicting data_snapshot_sha256 and data_snapshot_attestation")
-    return attested, resolved_sha, False
+
+    # S02: A caller-supplied attestation dictionary outside a live modeling-port
+    # capture session never constitutes independent runtime proof.
+    if not trusted_live_modeling:
+        return None, None, data_snapshot_sha256 is not None, True
+    return attested, resolved_sha, False, False
 
 
 def _normalize_readiness(readiness: Mapping[str, Any] | None) -> dict[str, Any] | None:
@@ -263,6 +389,7 @@ def compute_page_fingerprints(
     bridge_version: Sequence[int] | None = None,
     viewport: str | None = None,
     allow_unresolved_model: bool = False,
+    _trusted_live_modeling: bool = False,
 ) -> dict[str, Any]:
     """Compute fail-closed global and per-page capture fingerprints."""
     if type(scale) is not int or scale not in (1, 2):
@@ -299,12 +426,18 @@ def compute_page_fingerprints(
         if isinstance(raw_model, str) and raw_model.strip():
             expected_model = raw_model.strip()
 
-    attested_snapshot, resolved_snapshot, unattested_caller_ignored = _resolve_attested_snapshot(
+    (
+        attested_snapshot,
+        resolved_snapshot,
+        unattested_caller_ignored,
+        caller_attestation_untrusted,
+    ) = _resolve_attested_snapshot(
         data_snapshot_attestation,
         data_snapshot_sha256,
         readiness,
         expected_source_sha256=info["source_sha256"],
         expected_model=expected_model,
+        trusted_live_modeling=_trusted_live_modeling,
     )
 
     global_hasher = hashlib.sha256()
@@ -418,6 +551,7 @@ def compute_page_fingerprints(
         "data_snapshot_attested": attested_snapshot is not None,
         "data_snapshot_attestation": attested_snapshot,
         "unattested_caller_snapshot_ignored": unattested_caller_ignored,
+        "caller_attestation_untrusted": caller_attestation_untrusted,
         "viewport": viewport,
         "page_order": expected_pages,
         "page_local_sha256": page_local,
@@ -508,6 +642,7 @@ def _validate_fingerprint_chain(
         validated_attest, att_err = validate_snapshot_attestation(
             raw_attest,
             expected_source_sha256=manifest_source_sha256 or page_fingerprints.get("source_sha256"),
+            check_freshness=False,
         )
         if att_err is not None or validated_attest is None:
             problems.append(f"page_fingerprints {att_err or 'attestation invalid'}")
@@ -525,17 +660,32 @@ def _validate_fingerprint_chain(
     return problems, fp_pages, fp_snapshot, fp_snapshot_attested, fp_viewport
 
 
-def _load_verified_baseline(baseline_bundle: str | Path) -> tuple[dict[str, Any] | None, str | None]:
-    """Verify baseline bundle cryptographically and extract sealed page fingerprints."""
+def _load_verified_baseline(
+    baseline_bundle: str | Path,
+    *,
+    parent_bundle_dirs: Sequence[str | Path] | None = None,
+    require_verified_lineage: bool = True,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Verify baseline bundle cryptographically and enforce lineage authority (S04)."""
     from .review.bundle import verify as verify_bundle
 
     root = Path(baseline_bundle)
     if not root.is_dir() or is_link_or_junction(root):
         return None, "baseline_missing_or_symlinked"
     try:
-        authority = verify_bundle(str(root))
+        authority = verify_bundle(
+            str(root),
+            parent_bundle_dirs=(
+                [str(p) for p in parent_bundle_dirs]
+                if parent_bundle_dirs is not None else None
+            ),
+        )
     except (OSError, ValueError, TypeError):
         return None, "baseline_unverified"
+    # S04: Integrity != lineage authority. Never trust a carried baseline whose
+    # parent lineage was not verified back to a fresh capture root.
+    if require_verified_lineage and authority.get("lineage_status") == "parent_bundle_unverified":
+        return None, "baseline_lineage_unverified"
     manifest_path = root / "capture-manifest.json"
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
@@ -568,6 +718,7 @@ def _load_verified_baseline(baseline_bundle: str | Path) -> tuple[dict[str, Any]
         "bundle_dir": str(root.resolve()),
         "bundle_sha256": authority["bundle_sha256"],
         "source_sha256": authority["source_sha256"],
+        "lineage_status": authority.get("lineage_status"),
         "global_fingerprint": global_fp,
         "global_source_sha256": fps.get("global_source_sha256"),
         "runtime_context_sha256": fps.get("runtime_context_sha256"),
@@ -586,6 +737,7 @@ def plan_capture(
     report: str | Path,
     *,
     baseline_bundle: str | Path | None = None,
+    parent_bundle_dirs: Sequence[str | Path] | None = None,
     scale: int = 2,
     state: str = "default",
     interactions: Sequence[str] | None = None,
@@ -596,14 +748,17 @@ def plan_capture(
     bridge_version: Sequence[int] | None = None,
     viewport: str | None = None,
     allow_unresolved_model: bool = False,
+    _trusted_live_modeling: bool = False,
 ) -> dict[str, Any]:
     """Classify every report page as ``capture_required`` or ``reusable_verified``.
 
     Fail-closed guarantee:
     - Never reuses a page unless BOTH current and baseline carry an independently
-      attested ``data_snapshot_attestation`` emitted by the modeling port
-      (bare caller-supplied 64-hex tokens and ``COUNTROWS`` probes NEVER qualify).
-    - Never reuses when either baseline or current lacks a non-empty proven
+      attested ``data_snapshot_attestation`` emitted by a live modeling port
+      (self-declared caller dicts, bare 64-hex tokens, invented methods, stale
+      timestamps, and ``COUNTROWS`` probes NEVER qualify).
+    - Never reuses a baseline bundle with unverified parent lineage (S04).
+    - Never reuses when either baseline or current lacks a live measured
       runtime ``viewport`` (``None == None`` never authorizes reuse).
     - Never reuses across changed source, theme, model, viewport, scale,
       interaction state, Desktop/Bridge version, or tampered baseline bundles.
@@ -620,11 +775,16 @@ def plan_capture(
         bridge_version=bridge_version,
         viewport=viewport,
         allow_unresolved_model=allow_unresolved_model,
+        _trusted_live_modeling=_trusted_live_modeling,
     )
     baseline: dict[str, Any] | None = None
     baseline_error: str | None = None
     if baseline_bundle is not None:
-        baseline, baseline_error = _load_verified_baseline(baseline_bundle)
+        baseline, baseline_error = _load_verified_baseline(
+            baseline_bundle,
+            parent_bundle_dirs=parent_bundle_dirs,
+            require_verified_lineage=True,
+        )
 
     decisions: dict[str, dict[str, Any]] = {}
     pages_to_capture: list[str] = []
@@ -828,8 +988,14 @@ def validate_page_provenance(
 
     verified_parents: dict[str, dict[str, Any]] = {}
     if parent_bundle_dirs is not None:
-        for parent_dir in parent_bundle_dirs:
-            loaded, err = _load_verified_baseline(parent_dir)
+        remaining = [Path(p) for p in parent_bundle_dirs]
+        for parent_dir in remaining:
+            other_dirs = [p for p in remaining if p != parent_dir]
+            loaded, err = _load_verified_baseline(
+                parent_dir,
+                parent_bundle_dirs=other_dirs if other_dirs else None,
+                require_verified_lineage=True,
+            )
             if loaded is not None:
                 verified_parents[loaded["bundle_sha256"]] = loaded
             else:

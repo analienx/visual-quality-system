@@ -98,6 +98,7 @@ def test_spacing_repair_fixes_disposable_candidate_with_verified_net_improvement
         desktop_version="2.159.883.0",
         bridge_version=[1, 0, 0],
         viewport="640x480@1x",
+        _trusted_live_modeling=True,
     )
     assert plan["strategy"] == "incremental_partial_capture"
     assert plan["pages_to_capture"] == ["p1"]

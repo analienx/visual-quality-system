@@ -190,7 +190,7 @@ def test_r02_bare_caller_snapshot_token_never_reuses_and_pre_post_drift_blocks(
 
     # 4. Disallowed countrows-only attestation method MUST be rejected!
     bad_att = _make_attestation(source_digest(report), method="countrows-only")
-    with pytest.raises(ValueError, match="does not prove data equality"):
+    with pytest.raises(ValueError, match="not an allowlisted"):
         compute_page_fingerprints(report, data_snapshot_attestation=bad_att)
 
 
@@ -366,7 +366,6 @@ def test_r04_specialist_blockers_budget_skips_and_downgraded_observations_force_
         bundle_dir=bundle,
         provider=_AllPassProvider(),
         max_tasks=1,
-        bundle_freshly_captured=True,
     )
     assert res["specialist_observations"] is not None
     assert res["unified_findings"]["status"] in ("fail", "blocked")
@@ -505,6 +504,7 @@ def test_r08_provenance_rejects_null_snapshot_forged_chain_and_checks_parent_bun
         scale=1,
         data_snapshot_attestation=_make_attestation(source_digest(report), snapshot_sha256=_SNAP_A),
         viewport="640x480@1x",
+        _trusted_live_modeling=True,
     )
     src = fps["source_sha256"]
     p1_fp = fps["pages"]["p1"]
@@ -651,7 +651,523 @@ def test_r09_viewport_contradiction_and_unproven_none_viewport_refuse_reuse(
         desktop_version="2.159.883.0",
         bridge_version=[1, 0, 0],
         viewport=None,
+        _trusted_live_modeling=True,
     )
     assert plan["strategy"] == "full_capture"
     assert plan["reused_count"] == 0
     assert all(d["reason"] == "unproven_runtime_viewport" for d in plan["decisions"].values())
+
+
+# ---------------------------------------------------------------------------
+# S01: Coordinator enforces ONE authoritative visual QA verdict (no false PASS).
+# ---------------------------------------------------------------------------
+
+
+def test_s01_coordinator_blocks_uncalibrated_renders_and_injected_qa_exception(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    from tests.test_u6_reviewer import _run_review, _SyntheticReviewer
+
+    reviewer = _SyntheticReviewer(observations=[
+        {"page_id": "P1", "check": "synthetic-layout-reviewed", "verdict": "pass"},
+    ])
+
+    # 1. Uncalibrated raw-window capture (no verified canvas for visual crops) MUST block!
+    env_uncal = _run_review(
+        tmp_path / "uncal", monkeypatch, reviewer, "s01-uncal", calibrated_canvas=False,
+    )
+    handoff_uncal = next(s for s in env_uncal["stages"] if s["stage"] == "handoff")
+    assert handoff_uncal["status"] == "blocked"
+    assert env_uncal["summary"]["visual_acceptance"]["status"] == "blocked"
+    assert env_uncal["verdict"] == "blocked"
+
+    # 2. Injected exception inside run_visual_qa MUST block coordinator (never pass)!
+    import vqs.visual.qa_orchestrator as qa_mod
+
+    def _boom(*_args, **_kwargs):
+        raise ValueError("injected QA failure")
+
+    monkeypatch.setattr(qa_mod, "run_visual_qa", _boom)
+    env_exc = _run_review(
+        tmp_path / "exc", monkeypatch, reviewer, "s01-exc", calibrated_canvas=True,
+    )
+    handoff_exc = next(s for s in env_exc["stages"] if s["stage"] == "handoff")
+    assert handoff_exc["status"] == "blocked"
+    assert "injected QA failure" in handoff_exc["reason"]
+    assert env_exc["summary"]["visual_acceptance"]["status"] == "blocked"
+    assert env_exc["verdict"] == "blocked"
+
+
+# ---------------------------------------------------------------------------
+# S02: Self-declared attestations, stale timestamps, invented methods & flag bypasses fail closed.
+# ---------------------------------------------------------------------------
+
+
+def test_s02_self_declared_attestation_and_boolean_freshness_bypass_rejected(tmp_path: Path):
+    from vqs.capture_plan import SNAPSHOT_ATTESTATION_SCHEMA, validate_snapshot_attestation
+
+    report, bundle = _scene_bundle(tmp_path)
+    src = source_digest(report)
+
+    # 1. Exact GPT-6.2 probe: invented method + 2000 timestamp MUST fail validation!
+    forged = {
+        "schema": SNAPSHOT_ATTESTATION_SCHEMA,
+        "snapshot_sha256": _SNAP_A,
+        "method": "invented-not-a-real-method",
+        "desktop_pid": 1,
+        "model": "made-up",
+        "source_sha256": src,
+        "observed_utc": "2000-01-01T00:00:00Z",
+        "attested_by": "modeling_port",
+    }
+    validated, err = validate_snapshot_attestation(forged, expected_source_sha256=src)
+    assert validated is None and err is not None
+
+    # 2. Even an allowlisted method with stale 2000 timestamp MUST fail freshness!
+    stale = dict(forged, method="tabular-metadata-and-table-checksums-v1")
+    validated_stale, err_stale = validate_snapshot_attestation(stale, expected_source_sha256=src)
+    assert validated_stale is None and "stale" in (err_stale or "")
+
+    # 3. Even a well-formed fresh dict supplied by a standalone caller to plan_capture()
+    # MUST NOT set data_snapshot_proven=True or authorize reuse!
+    fresh_caller_att = _make_attestation(src, snapshot_sha256=_SNAP_A)
+    plan = plan_capture(
+        report,
+        baseline_bundle=bundle,
+        scale=1,
+        data_snapshot_attestation=fresh_caller_att,
+        viewport="640x360@1x",
+        allow_unresolved_model=True,
+    )
+    assert plan["data_snapshot_proven"] is False
+    assert plan["cross_revision_reuse_enabled"] is False
+    assert plan["strategy"] == "full_capture"
+
+    # 4. Boolean bundle_freshly_captured bypass no longer exists on run_visual_qa!
+    with pytest.raises(TypeError):
+        run_visual_qa(report, bundle_dir=bundle, bundle_freshly_captured=True)  # type: ignore[call-arg]
+
+    # 5. External bundle without a verified run capture_receipt stays historical_bundle_only!
+    res = run_visual_qa(report, bundle_dir=bundle, allow_unresolved_model=True)
+    assert res["coverage"]["bundle_evidence_mode"] == "historical_bundle_only"
+    assert res["coverage"]["visual_acceptance"] == "blocked"
+
+
+# ---------------------------------------------------------------------------
+# S03: End-to-end positive repair loop + task-specific specialist success + public config.
+# ---------------------------------------------------------------------------
+
+
+def test_s03_positive_end_to_end_spacing_repair_loop_and_specialist_success(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    from tests.test_u6_reviewer import _renders
+    from tests.test_visual_qa_benchmark import _make_defective_spacing_report
+    from vqs import coordinator as coord_mod
+    from vqs.powerbi import desktop as vqs_desktop
+    from vqs.powerbi.author import preflight as author_preflight
+    from vqs.review.port import resolve_specialist_provider
+    from vqs.visual.spacing_audit import audit_report_spacing
+
+    # 1. Public specialist provider resolution (built-in shorthand).
+    sp = resolve_specialist_provider("muse:high:test-vision-model")
+    assert getattr(sp, "model", None) == "test-vision-model"
+    assert callable(getattr(sp, "review_task", None))
+
+    # 2. Seed a report with real spacing defects (p1 has edge drift, peer height drift, uneven gutters;
+    #    p2/p3 are clean) plus a genuine semantic model binding so static review passes cleanly.
+    report = _make_defective_spacing_report(tmp_path)
+    c1_file = report / "definition" / "pages" / "p1" / "visuals" / "c1" / "visual.json"
+    c1_data = json.loads(c1_file.read_text(encoding="utf-8"))
+    c1_data["visual"]["query"] = {
+        "queryState": {
+            "Values": {
+                "projections": [{
+                    "field": {
+                        "Measure": {
+                            "Expression": {"SourceRef": {"Entity": "Sales"}},
+                            "Property": "Revenue",
+                        }
+                    },
+                    "queryRef": "Sales.Revenue",
+                    "nativeQueryRef": "Revenue",
+                }]
+            }
+        }
+    }
+    c1_file.write_text(json.dumps(c1_data), encoding="utf-8")
+    original_sha = source_digest(report)
+    assert audit_report_spacing(report)["finding_count"] > 0
+
+    capture_calls: list[tuple[str, str]] = []
+
+    def fake_capture_stage(name: str, rep: str, renders: str, pid: int | None,
+                           record, adopted: dict, ctx: dict, **kwargs) -> dict:
+        from datetime import UTC, datetime
+
+        from vqs.coordinator import _stage
+        from vqs.evidence import digest as file_digest
+
+        capture_calls.append((name, rep))
+        _renders(Path(rep), Path(renders), calibrated_canvas=True)
+        manifest_path = Path(renders) / "capture-manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        return record(_stage(name, "pass", evidence={
+            "renders": renders,
+            "source_sha256": manifest["source_sha256"],
+            "pages": sorted(manifest["page_images"]),
+            "capture_manifest_sha256": file_digest(manifest_path),
+            "captured_utc": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "desktop_pid": pid or 4242,
+            "baseline_bundle_used": kwargs.get("baseline_bundle"),
+            "affected_pages": kwargs.get("affected_pages"),
+        }))
+
+    class _PassReviewer:
+        reviewer_id = "independent-e2e-reviewer"
+
+        def review(self, bundle_dir: str) -> dict:
+            authority = verify_bundle(bundle_dir)
+            return {
+                "observations": [
+                    {
+                        "page_id": pid,
+                        "check": "page_hierarchy",
+                        "verdict": "pass",
+                        "detail": {"location_and_reason": "Whole-page composition verified clean."},
+                    }
+                    for pid in authority["pages"]
+                ],
+            }
+
+    class _PassSpecialist:
+        model = "independent-e2e-specialist"
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def review_task(self, task, _page, _crop):
+            self.calls += 1
+            return {
+                "answer": {
+                    check: {
+                        "verdict": "pass",
+                        "observed_symptom": False,
+                        "observation": f"Measured visible check {check} cleanly on target crop.",
+                        "visible_evidence": f"Visible boundary detail confirmed for {check} in crop.",
+                        "location_hint": "Center plot area",
+                        "severity_proposal": "none",
+                        "repair_hypothesis": None,
+                        "cannot_establish": [],
+                    }
+                    for check in task.checks
+                },
+                "receipt": {
+                    "task_id": task.task_id,
+                    "provider": "fake",
+                    "actual_model": self.model,
+                    "model_provenance": "provider_runtime_event",
+                    "effort": "high",
+                },
+            }
+
+    class _FakeBridgePort:
+        pass
+
+    monkeypatch.setattr(vqs_desktop, "desktop_spike_readiness", lambda: {"verdict": "ready", "missing": []})
+    monkeypatch.setattr(coord_mod, "_capture_stage", fake_capture_stage)
+    import vqs.repair.runtime as vqs_runtime
+
+    monkeypatch.setattr(vqs_runtime, "LocalBridgePort", _FakeBridgePort)
+    monkeypatch.setattr(
+        vqs_runtime,
+        "open_candidate_instance",
+        lambda _port, _orig, _cand, **_kw: {"instance": {"pid": 5252}},
+    )
+    monkeypatch.setattr(
+        vqs_runtime,
+        "reload_instance",
+        lambda _port, inst: dict(inst),
+    )
+    from vqs.powerbi.author import adapter as author_adapter
+    from vqs.powerbi.author import compile as author_compile
+
+    monkeypatch.setattr(
+        author_preflight,
+        "check",
+        lambda _backend: {
+            "status": "pass",
+            "policy": "microsoft",
+            "mutation_engine": "vqs_typed",
+            "validation_provider": "microsoft",
+            "assurance": "microsoft_structural_only",
+            "cli": {"path": "/approved/report-author", "version": "0.5.0"},
+            "probe": {"available": True, "path": "/approved/report-author", "version": "0.5.0"},
+            "skill": {"snapshot": {"sha256": "a" * 64}},
+        },
+    )
+    monkeypatch.setattr(
+        author_adapter,
+        "validate",
+        lambda cand, **_kw: {
+            "tool": "powerbi-report-author",
+            "package": "@microsoft/powerbi-report-authoring-cli",
+            "command": ["/approved/report-author", "validate", str(cand)],
+            "status": "valid",
+            "returncode": 0,
+            "errors": [],
+            "warnings": [],
+            "raw_tail": "",
+        },
+    )
+    monkeypatch.setattr(
+        author_compile,
+        "evaluate",
+        lambda plan, _rep, _att: {
+            "status": "pass",
+            "operations": [{"status": "pass"} for _ in plan.get("operations", [])],
+        },
+    )
+
+    spec_provider = _PassSpecialist()
+    run_root = tmp_path / "runs"
+    env = run_workflow(
+        report_dir=str(report),
+        mode="repair",
+        scope="desktop",
+        config={"data_permissions": {"allow_desktop": True}},
+        run_root=str(run_root),
+        run_id="s03-e2e-pass",
+        authoring_backend="microsoft",
+        reviewer=_PassReviewer(),
+        specialist_provider=spec_provider,
+    )
+
+    # Original report strictly untouched.
+    assert source_digest(report) == original_sha
+    # Propose synthesized spacing repairs automatically!
+    propose_stage = next(s for s in env["stages"] if s["stage"] == "propose")
+    assert propose_stage["status"] == "pass"
+    assert propose_stage["evidence"].get("spacing_candidates")
+    # Repair applied spacing edits to isolated candidate and cleared ALL spacing defects!
+    candidate = env["summary"]["candidate"]
+    assert candidate is not None
+    assert audit_report_spacing(candidate)["finding_count"] == 0
+    # Baseline capture sealed baseline-bundle and recapture received it + affected_pages!
+    assert len(capture_calls) == 2
+    recapture_stage = next(s for s in env["stages"] if s["stage"] == "recapture")
+    assert recapture_stage["evidence"]["baseline_bundle_used"] is not None
+    assert recapture_stage["evidence"]["affected_pages"] == ["p1"]
+    # Authoritative handoff + visual acceptance + final coordinator verdict ALL PASS!
+    handoff_stage = next(s for s in env["stages"] if s["stage"] == "handoff")
+    assert handoff_stage["status"] == "pass"
+    assert handoff_stage["evidence"]["visual_acceptance"] == "pass"
+    assert env["summary"]["visual_acceptance"]["status"] == "pass"
+    assert env["summary"]["visual_qa"]["runtime"]["bundle_evidence_mode"] == "current_runtime_fresh"
+    assert env["summary"]["visual_qa"]["runtime"]["visual_acceptance"] == "pass"
+    assert env["summary"]["outcome"] == "accepted"
+    assert env["verdict"] == "pass"
+
+
+def test_s03_specialist_task_coverage_passes_with_whole_page_sweep_and_blocks_standalone(
+    tmp_path: Path,
+):
+    from tests.test_u6_reviewer import _renders
+    from vqs.review.adaptive_port import AdaptiveVisualReviewPort
+    from vqs.review.findings import unify_findings
+    from vqs.visual.regions import build_regions
+
+    report = _make_pbip(tmp_path / "spec_cov", pages=("p1",))
+    renders = tmp_path / "renders"
+    _renders(report, renders, calibrated_canvas=True)
+    bundle = tmp_path / "bundle"
+    pack_bundle(str(report), str(renders), str(bundle), fixer_id="fixer-s03")
+    regions_dir = tmp_path / "regions"
+    build_regions(str(bundle), str(regions_dir), report=str(report))
+
+    class _PassSpecialist:
+        model = "independent-specialist-v1"
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def review_task(self, task, _page, _crop):
+            self.calls += 1
+            return {
+                "answer": {
+                    check: {
+                        "verdict": "pass",
+                        "observed_symptom": False,
+                        "observation": f"Clean check {check} observed on target crop.",
+                        "visible_evidence": f"Boundary detail confirmed for {check}.",
+                        "location_hint": "Center card",
+                        "severity_proposal": "none",
+                        "repair_hypothesis": None,
+                        "cannot_establish": [],
+                    }
+                    for check in task.checks
+                },
+                "receipt": {
+                    "task_id": task.task_id,
+                    "provider": "fake",
+                    "actual_model": self.model,
+                    "model_provenance": "provider_runtime_event",
+                    "effort": "high",
+                },
+            }
+
+    # 1. Standalone specialist port (page_sweep_covered=False): MUST keep blocking whole-page acceptance.
+    sp_standalone = _PassSpecialist()
+    port_standalone = AdaptiveVisualReviewPort(
+        regions_dir=str(regions_dir),
+        provider=sp_standalone,
+        routed_tasks=[("p1", "v1", "kpi_clipping")],
+        page_sweep_covered=False,
+    )
+    out_standalone = port_standalone.review(str(bundle))
+    assert sp_standalone.calls == 1
+    assert any(
+        o["check"] == "specialist_review_coverage" and o["verdict"] == "blocked"
+        for o in out_standalone["observations"]
+    )
+    assert port_standalone.last_specialist_evidence["page_sweep_covered"] is False
+
+    # 2. Coordinated specialist paired with whole-page sweep (page_sweep_covered=True):
+    #    task-specific coverage passes cleanly with 0 blocked tasks and unifies to pass!
+    sp_coord = _PassSpecialist()
+    port_coord = AdaptiveVisualReviewPort(
+        regions_dir=str(regions_dir),
+        provider=sp_coord,
+        routed_tasks=[("p1", "v1", "kpi_clipping")],
+        page_sweep_covered=True,
+    )
+    out_coord = port_coord.review(str(bundle))
+    assert sp_coord.calls == 1
+    assert not any(o["check"] == "specialist_review_coverage" for o in out_coord["observations"])
+    assert any(
+        o["check"] == "specialist_task_coverage" and o["verdict"] == "pass"
+        for o in out_coord["observations"]
+    )
+    ev = port_coord.last_specialist_evidence
+    assert ev["page_sweep_covered"] is True
+    assert ev["requested_tasks"] == 1
+    assert ev["completed_tasks"] == 1
+    assert ev["blocked_tasks"] == 0
+    assert ev["skipped_by_budget"] == 0
+
+    unified = unify_findings(
+        specialist_observations=out_coord["observations"],
+        page_composition_observations=[
+            {"page_id": "p1", "check": "page_hierarchy", "verdict": "pass"}
+        ],
+    )
+    assert unified["status"] == "clean"
+    assert unified["findings"] == []
+
+
+# ---------------------------------------------------------------------------
+# S04: Unverified parent lineage (3-bundle chain) NEVER authorizes reuse.
+# ---------------------------------------------------------------------------
+
+
+def test_s04_three_bundle_unverified_parent_lineage_refuses_reuse(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    report = _make_pbip(tmp_path)
+
+    # Bundle A: fresh capture.
+    r1 = tmp_path / "r1"
+    _run_fake_capture(monkeypatch, report, r1)
+    b1 = tmp_path / "b1"
+    pack_bundle(str(report), str(r1), str(b1), fixer_id="fixer-a")
+
+    # Bundle B: reused from A -> verify(b2) reports parent_bundle_unverified.
+    r2 = tmp_path / "r2"
+    _run_fake_capture(monkeypatch, report, r2, baseline_bundle=str(b1))
+    b2 = tmp_path / "b2"
+    pack_bundle(str(report), str(r2), str(b2), fixer_id="fixer-a")
+    assert verify_bundle(str(b2), report=str(report))["lineage_status"] == "parent_bundle_unverified"
+
+    # Bundle C using Bundle B as baseline WITHOUT verifying parent Bundle A -> MUST NOT reuse!
+    calls3: list[list[str]] = []
+    r3 = tmp_path / "r3"
+    m3 = _run_fake_capture(
+        monkeypatch, report, r3, baseline_bundle=str(b2), calls=calls3, seed=55,
+    )
+    assert m3["capture_strategy"] == "full_capture"
+    assert any(c[0] == "screenshot-all" for c in calls3)
+    assert all(p["origin"] == "fresh_capture" for p in m3["page_provenance"].values())
+
+
+# ---------------------------------------------------------------------------
+# S05: Carried baseline viewport NEVER substitutes for live runtime viewport measurement.
+# ---------------------------------------------------------------------------
+
+
+def test_s05_missing_live_viewport_forces_full_capture_and_viewport_drift_blocks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    report = _make_pbip(tmp_path)
+    r1 = tmp_path / "r1"
+    _run_fake_capture(monkeypatch, report, r1)
+    b1 = tmp_path / "b1"
+    pack_bundle(str(report), str(r1), str(b1), fixer_id="fixer-a")
+
+    # Bridge status omits live instance["viewport"]; even if caller passes viewport="640x480@1x",
+    # capture() MUST NOT reuse carried pages tautologically!
+    calls2: list[list[str]] = []
+    r2 = tmp_path / "r2"
+    m2 = _run_fake_capture(
+        monkeypatch, report, r2,
+        baseline_bundle=str(b1),
+        calls=calls2,
+        pass_viewport=False,
+    )
+    assert m2["capture_strategy"] == "full_capture"
+    assert any(c[0] == "screenshot-all" for c in calls2)
+
+
+# ---------------------------------------------------------------------------
+# S06: Unbound fidelity inputs block acceptance; static unknown geometry never becomes clean.
+# ---------------------------------------------------------------------------
+
+
+def test_s06_unbound_fidelity_blocks_acceptance_and_static_unknown_stays_unknown(tmp_path: Path):
+    # 1. Visual with hardcoded value_axis_end + caller_supplied_unbound data_bounds ->
+    #    counted in unattested_applicable_count and blocks mandatory source-fidelity provenance!
+    report = _make_pbip(tmp_path / "fid", pages=("p1",))
+    v1_path = report / "definition" / "pages" / "p1" / "visuals" / "v1" / "visual.json"
+    v1_doc = json.loads(v1_path.read_text(encoding="utf-8"))
+    v1_doc["visual"]["visualType"] = "clusteredColumnChart"
+    v1_doc["visual"]["objects"] = {
+        "valueAxis": [{"properties": {"end": {"expr": {"Literal": {"Value": "100D"}}}}}],
+    }
+    v1_path.write_text(json.dumps(v1_doc), encoding="utf-8")
+
+    res_unbound = run_visual_qa(
+        report,
+        data_bounds={("p1", "v1"): {"min": 0.0, "max": 80.0}},
+    )
+    fcov = res_unbound["spacing_audit"]["fidelity_coverage"]
+    assert fcov["data_bounds_provenance"] == "caller_supplied_unbound"
+    assert fcov["unattested_applicable_count"] == 1
+    assert any(
+        m["stage"] == "source_fidelity_provenance"
+        for m in res_unbound["coverage"]["mandatory_missing"]
+    )
+    assert res_unbound["coverage"]["visual_acceptance"] == "blocked"
+
+    # 2. Invalid/zero visual geometry -> spacing_audit status is 'unknown', and
+    #    qa_orchestrator preserves static_status='unknown' (NEVER 'clean') + blocks!
+    bad_report = _make_pbip(tmp_path / "bad_geom", pages=("p1",))
+    bad_v1 = bad_report / "definition" / "pages" / "p1" / "visuals" / "v1" / "visual.json"
+    bad_doc = json.loads(bad_v1.read_text(encoding="utf-8"))
+    bad_doc["position"]["width"] = 0
+    bad_v1.write_text(json.dumps(bad_doc), encoding="utf-8")
+
+    res_unk = run_visual_qa(bad_report)
+    assert res_unk["spacing_audit"]["status"] == "unknown"
+    assert res_unk["static_status"] == "unknown"
+    assert any(b["stage"] == "spacing_audit_geometry" for b in res_unk["coverage"]["blocked_stages"])
+    assert res_unk["status"] == "blocked"
+

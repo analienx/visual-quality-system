@@ -98,6 +98,33 @@ def resolve_reviewer(spec: Any) -> tuple[Any | None, str | None]:
     return port, reviewer_id.strip()
 
 
+def resolve_specialist_provider(spec: Any) -> Any | None:
+    """Resolve a specialist provider spec to an object with callable ``review_task``.
+
+    Supports ``None``, duck-typed provider objects, built-in shorthand
+    ``muse:high:<model>`` (instantiating ``MuseHighSpecialist``), or dotted
+    ``module:attr`` paths. Raises ``ReviewError`` on any invalid spec.
+    """
+    if spec is None:
+        return None
+    if isinstance(spec, str):
+        norm = spec.strip()
+        if norm.startswith("muse:high:"):
+            model = norm[len("muse:high:"):].strip()
+            if not model:
+                raise ReviewError("muse:high:<model> requires a non-empty model name")
+            from .providers.muse import MuseHighSpecialist
+
+            provider: Any = MuseHighSpecialist(model=model)
+        else:
+            provider = _dotted(norm)
+    else:
+        provider = spec
+    if not callable(getattr(provider, "review_task", None)):
+        raise ReviewError("specialist provider must expose a callable review_task(task, page, crop)")
+    return provider
+
+
 def _check_observations(payload: Any, pages: list[str]) -> list[dict]:
     """Validate typed observations; ReviewError on any contract breach."""
     if not isinstance(payload, dict):

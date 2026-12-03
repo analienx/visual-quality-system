@@ -30,7 +30,7 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
-from ..capture_plan import plan_capture
+from ..capture_plan import plan_capture, verify_capture_receipt
 from ..evidence import _decode_png, _unfilter_scanlines
 from ..pbir import read_report_files
 from ..repair.spacing_repair import build_spacing_plan
@@ -134,13 +134,21 @@ def _run_bundle_intersection_audit(
 
 def _assess_bundle_runtime_freshness(
     bundle_path: Path,
+    authority: Mapping[str, Any],
     capture_plan: Mapping[str, Any],
     *,
     baseline_bundle: str | Path | None,
     requested_viewport: str | None,
-    bundle_freshly_captured: bool,
+    capture_receipt: Mapping[str, Any] | None,
 ) -> tuple[str, list[str]]:
-    """Classify bundle runtime freshness: current vs. historical_bundle_only (R05)."""
+    """Classify bundle runtime freshness via verified run-bound capture receipt (S02/R05).
+
+    Never accepts a caller boolean flag. Only a cryptographically verified
+    ``vqs.run-capture-receipt/1`` bound to the exact bundle and manifest bytes
+    proves ``current_runtime_fresh``; any other pre-existing bundle is
+    ``historical_bundle_only`` unless independently attested live runtime
+    fingerprints match.
+    """
     manifest_path = bundle_path / "capture-manifest.json"
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
@@ -163,14 +171,21 @@ def _assess_bundle_runtime_freshness(
     elif isinstance(cal, Mapping) and isinstance(cal.get("viewport"), str) and cal["viewport"].strip():
         bundle_vp = cal["viewport"].strip()
 
-    if bundle_freshly_captured:
+    if capture_receipt is not None:
+        ok, receipt_problems = verify_capture_receipt(
+            capture_receipt,
+            bundle_dir=bundle_path,
+            authority=authority,
+            expected_source_sha256=str(capture_plan.get("source_sha256") or ""),
+        )
+        mismatches.extend(receipt_problems)
         if requested_viewport is not None and bundle_vp != requested_viewport.strip():
             mismatches.append("bundle_viewport_mismatch")
         if (capture_plan.get("data_snapshot_proven")
                 and isinstance(fps, Mapping)
                 and fps.get("data_snapshot_sha256") != plan_fps.get("data_snapshot_sha256")):
             mismatches.append("bundle_data_snapshot_mismatch")
-        return ("historical_bundle_only", mismatches) if mismatches else ("current_runtime_fresh", [])
+        return ("current_runtime_fresh", []) if (ok and not mismatches) else ("historical_bundle_only", mismatches)
 
     if not isinstance(fps, Mapping):
         mismatches.append("bundle_missing_page_fingerprints")
@@ -205,6 +220,7 @@ def run_visual_qa(
     bundle_dir: str | Path | None = None,
     regions_dir: str | Path | None = None,
     baseline_bundle: str | Path | None = None,
+    capture_receipt: Mapping[str, Any] | None = None,
     state_before_crops: Sequence[Mapping[str, Any]] | None = None,
     state_after_crops: Sequence[Mapping[str, Any]] | None = None,
     state_source_visual_id: str | None = None,
@@ -228,7 +244,6 @@ def run_visual_qa(
     bridge_version: Sequence[int] | None = None,
     viewport: str | None = None,
     allow_unresolved_model: bool = False,
-    bundle_freshly_captured: bool = False,
 ) -> dict[str, Any]:
     """Execute the coordinated intelligent Visual QA funnel in one call."""
     report_path = Path(report)
@@ -281,10 +296,11 @@ def run_visual_qa(
                 authority = verify_bundle(str(bundle_path), report=str(report_path))
                 bundle_evidence_mode, bundle_runtime_mismatches = _assess_bundle_runtime_freshness(
                     bundle_path,
+                    authority,
                     capture_plan,
                     baseline_bundle=baseline_bundle,
                     requested_viewport=viewport,
-                    bundle_freshly_captured=bundle_freshly_captured,
+                    capture_receipt=capture_receipt,
                 )
                 if bundle_evidence_mode == "historical_bundle_only":
                     blocked_stages.append({
@@ -386,6 +402,7 @@ def run_visual_qa(
                         max_tasks=max_tasks,
                         routed_tasks=routed_tuples,
                         cache=cache,
+                        page_sweep_covered=("page_composition_review" in executed_stages),
                     )
                     review_out = port.review(str(bundle_dir))
                     specialist_evidence = port.last_specialist_evidence
@@ -423,14 +440,21 @@ def run_visual_qa(
     repair_plan = build_spacing_plan(report_path, policy=spacing_policy)
     executed_stages.append("spacing_repair_plan")
 
-    # R01: Separate static-only status from overall visual acceptance.
+    # R01 + S06: Preserve static unknown geometry; never derive clean from missing findings.
     static_findings = spacing_audit.get("findings", []) or []
-    static_status = (
-        "fail" if any(f.get("severity") == "fail" for f in static_findings)
-        else "blocked" if any(f.get("severity") == "blocked" for f in static_findings)
-        else "review_required" if static_findings
-        else "clean"
-    )
+    if spacing_audit.get("status") == "unknown":
+        static_status = "unknown"
+        blocked_stages.append({
+            "stage": "spacing_audit_geometry",
+            "reason": "static spacing audit encountered unknown or invalid page/visual geometry",
+        })
+    else:
+        static_status = (
+            "fail" if any(f.get("severity") == "fail" for f in static_findings)
+            else "blocked" if any(f.get("severity") == "blocked" for f in static_findings)
+            else "review_required" if static_findings
+            else "clean"
+        )
 
     mandatory_missing: list[dict[str, str]] = []
     if "pixel_quality" not in executed_stages:
@@ -465,6 +489,17 @@ def run_visual_qa(
                 "reason": (
                     f"{unchecked_total} applicable visual(s) have unchecked axis or unit "
                     "source-fidelity rules"
+                ),
+            })
+        # S06: Unbound caller-supplied data_bounds / measure_formats are diagnostic only
+        # and never satisfy mandatory source-fidelity acceptance.
+        unattested_total = fidelity_cov.get("unattested_applicable_count", 0)
+        if isinstance(unattested_total, int) and unattested_total > 0:
+            mandatory_missing.append({
+                "stage": "source_fidelity_provenance",
+                "reason": (
+                    f"{unattested_total} applicable visual(s) relied on caller_supplied_unbound "
+                    "fidelity inputs lacking source/modeling binding"
                 ),
             })
 

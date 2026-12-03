@@ -818,6 +818,8 @@ def audit_spacing(
     policy: Mapping[str, Any] | None = None,
     data_bounds: Mapping[tuple[str, str], Mapping[str, float]] | None = None,
     measure_formats: Mapping[str, str] | None = None,
+    data_bounds_provenance: str | None = None,
+    measure_formats_provenance: str | None = None,
 ) -> dict[str, Any]:
     """Run deterministic G0 spacing, grid, design-system, and source-fidelity audit."""
     if isinstance(pages, (str, bytes)) or not isinstance(pages, Sequence):
@@ -925,12 +927,29 @@ def audit_spacing(
         else "review_required" if all_findings
         else "clean"
     )
+    bounds_prov = (
+        data_bounds_provenance
+        if data_bounds_provenance is not None
+        else ("caller_supplied_unbound" if data_bounds else "not_supplied")
+    )
+    formats_prov = (
+        measure_formats_provenance
+        if measure_formats_provenance is not None
+        else ("caller_supplied_unbound" if measure_formats else "not_supplied")
+    )
+    bounds_bound = bounds_prov == "source_bound_modeling_port"
+    formats_bound = formats_prov in ("tmdl_local_source_bound", "source_bound_modeling_port")
+    bound_checked_axis = sorted(checked_axis) if bounds_bound else []
+    unbound_checked_axis = [] if bounds_bound else sorted(checked_axis)
+    bound_checked_unit = sorted(checked_unit) if formats_bound else []
+    unbound_checked_unit = [] if formats_bound else sorted(checked_unit)
     unchecked_fidelity: list[str] = []
-    if unchecked_axis or not data_bounds:
+    if unchecked_axis or unbound_checked_axis or not data_bounds:
         unchecked_fidelity.append("axis_range_clips_data")
-    if unchecked_unit or not measure_formats:
+    if unchecked_unit or unbound_checked_unit or not measure_formats:
         unchecked_fidelity.append("title_format_unit_mismatch")
     incomplete_applicable_count = len(unchecked_axis) + len(unchecked_unit)
+    unattested_applicable_count = len(unbound_checked_axis) + len(unbound_checked_unit)
     return {
         "schema": SCHEMA,
         "source_sha256": source_sha256,
@@ -939,19 +958,24 @@ def audit_spacing(
         "finding_count": len(all_findings),
         "fidelity_coverage": {
             "data_bounds_supplied": bool(data_bounds),
-            "data_bounds_provenance": "caller_supplied_unbound" if data_bounds else "not_supplied",
+            "data_bounds_provenance": bounds_prov,
             "data_bounds_checked_visuals": len(checked_axis),
             "applicable_axis_visuals": sorted(applicable_axis),
             "checked_axis_visuals": sorted(checked_axis),
+            "bound_checked_axis_visuals": bound_checked_axis,
+            "unbound_checked_axis_visuals": unbound_checked_axis,
             "unchecked_axis_visuals": sorted(unchecked_axis),
             "measure_formats_supplied": bool(measure_formats),
-            "measure_formats_provenance": "caller_supplied_unbound" if measure_formats else "not_supplied",
+            "measure_formats_provenance": formats_prov,
             "measure_formats_count": len(measure_formats or {}),
             "measure_formats_checked_visuals": len(checked_unit),
             "applicable_unit_visuals": sorted(applicable_unit),
             "checked_unit_visuals": sorted(checked_unit),
+            "bound_checked_unit_visuals": bound_checked_unit,
+            "unbound_checked_unit_visuals": unbound_checked_unit,
             "unchecked_unit_visuals": sorted(unchecked_unit),
             "incomplete_applicable_count": incomplete_applicable_count,
+            "unattested_applicable_count": unattested_applicable_count,
             "unchecked_fidelity_rules": unchecked_fidelity,
         },
         "pages": page_summaries,
@@ -1023,17 +1047,18 @@ def audit_report_spacing(
     if measure_formats is not None:
         effective_formats = dict(measure_formats)
         formats_source = "explicit"
+        formats_prov = "caller_supplied_unbound"
     else:
         effective_formats = _load_tmdl_measure_formats(report_path)
         formats_source = "tmdl_local_model" if effective_formats else "not_supplied"
+        formats_prov = "tmdl_local_source_bound" if effective_formats else "not_supplied"
     result = audit_spacing(
         pages,
         source_sha256=digest,
         policy=policy,
         data_bounds=data_bounds,
         measure_formats=effective_formats or None,
+        measure_formats_provenance=formats_prov,
     )
     result["fidelity_coverage"]["measure_formats_source"] = formats_source
-    if formats_source == "tmdl_local_model":
-        result["fidelity_coverage"]["measure_formats_provenance"] = "tmdl_local_source_bound"
     return result

@@ -2556,6 +2556,7 @@ def visual_qa_report(
     bundle_dir: str | None = None,
     regions_dir: str | None = None,
     baseline_bundle: str | None = None,
+    capture_receipt: dict[str, Any] | None = None,
     state_before_crops: list[dict[str, Any]] | None = None,
     state_after_crops: list[dict[str, Any]] | None = None,
     state_source_visual_id: str | None = None,
@@ -2573,13 +2574,17 @@ def visual_qa_report(
     viewport: str | None = None,
     data_snapshot_attestation: dict[str, Any] | None = None,
     data_snapshot_sha256: str | None = None,
-    bundle_freshly_captured: bool = False,
 ) -> dict[str, Any]:
     """Run the coordinated intelligent visual QA pipeline; never raise on bad input."""
+    from .review.port import ReviewError, resolve_specialist_provider
     from .visual.qa_orchestrator import run_visual_qa
 
     if not isinstance(report_dir, str) or not report_dir.strip():
         return blocked_envelope("vqs.visual_qa", ["report_dir is required"])
+    try:
+        resolved_provider = resolve_specialist_provider(provider)
+    except ReviewError as exc:
+        return blocked_envelope("vqs.visual_qa", [f"specialist_provider refused: {exc}"])
     parsed_bounds: dict[tuple[str, str], dict[str, float]] | None = None
     if data_bounds is not None:
         if not isinstance(data_bounds, dict):
@@ -2596,6 +2601,7 @@ def visual_qa_report(
             bundle_dir=bundle_dir,
             regions_dir=regions_dir,
             baseline_bundle=baseline_bundle,
+            capture_receipt=capture_receipt,
             state_before_crops=state_before_crops,
             state_after_crops=state_after_crops,
             state_source_visual_id=state_source_visual_id,
@@ -2604,7 +2610,7 @@ def visual_qa_report(
             pixel_policy=pixel_policy,
             data_bounds=parsed_bounds,
             measure_formats=measure_formats,
-            provider=provider,
+            provider=resolved_provider,
             page_reviewer=page_reviewer,
             enable_muse_page_composition=enable_muse_page_composition,
             cache_path=cache_path,
@@ -2613,7 +2619,6 @@ def visual_qa_report(
             viewport=viewport,
             data_snapshot_attestation=data_snapshot_attestation,
             data_snapshot_sha256=data_snapshot_sha256,
-            bundle_freshly_captured=bundle_freshly_captured,
         )
     except (OSError, ValueError, TypeError) as exc:
         return blocked_envelope("vqs.visual_qa", [f"{type(exc).__name__}: {exc}"])

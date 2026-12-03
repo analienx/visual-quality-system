@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import struct
 import zlib
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -32,8 +33,8 @@ def _make_attestation(
     snapshot_sha256: str = _SNAP_A,
     desktop_pid: int = 4242,
     model: str = "Sample.SemanticModel",
-    method: str = "tabular-metadata-and-table-checksums",
-    observed_utc: str = "2026-12-03T12:00:00Z",
+    method: str = "tabular-metadata-and-table-checksums-v1",
+    observed_utc: str | None = None,
 ) -> dict:
     return {
         "schema": SNAPSHOT_ATTESTATION_SCHEMA,
@@ -42,7 +43,7 @@ def _make_attestation(
         "model": model,
         "desktop_pid": desktop_pid,
         "source_sha256": source_sha256,
-        "observed_utc": observed_utc,
+        "observed_utc": observed_utc or datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "attested_by": "modeling_port",
     }
 
@@ -185,6 +186,7 @@ def _run_fake_capture(
             "bridgeStatus": "connected",
             "hasUnsavedChanges": False,
             "desktopVersion": "2.159.883.0",
+            **({"viewport": viewport} if pass_viewport else {}),
         }],
     }
 
@@ -277,6 +279,7 @@ def test_single_page_edit_reuses_unchanged_pages_with_verified_data_snapshot(tmp
         desktop_version="2.159.883.0",
         bridge_version=[1, 0, 0],
         viewport="640x480@1x",
+        _trusted_live_modeling=True,
     )
     assert plan["schema"] == PLAN_SCHEMA
     assert plan["strategy"] == "incremental_partial_capture"
@@ -361,6 +364,7 @@ def test_f11_viewport_theme_runtime_and_tampered_baseline_invalidate_all_pages(t
         desktop_version="2.159.883.0",
         bridge_version=[1, 0, 0],
         viewport="1280x960@2x",
+        _trusted_live_modeling=True,
     )
     assert plan_vp["strategy"] == "full_capture"
     assert all(d["reason"] == "runtime_viewport_changed" for d in plan_vp["decisions"].values())
@@ -383,6 +387,7 @@ def test_f11_viewport_theme_runtime_and_tampered_baseline_invalidate_all_pages(t
             bridge_version=kwargs.get("bridge_version", [1, 0, 0]),
             interactions=kwargs.get("interactions"),
             viewport="640x480@1x",
+            _trusted_live_modeling=True,
         )
         assert plan["strategy"] == "full_capture"
         assert plan["reused_count"] == 0
@@ -395,6 +400,7 @@ def test_f11_viewport_theme_runtime_and_tampered_baseline_invalidate_all_pages(t
         data_snapshot_attestation=_make_attestation(source_digest(report), snapshot_sha256=_SNAP_A),
         desktop_version="2.159.883.0",
         bridge_version=[1, 0, 0], viewport="640x480@1x",
+        _trusted_live_modeling=True,
     )
     assert plan_theme["strategy"] == "full_capture"
     assert all(d["reason"] == "global_source_changed" for d in plan_theme["decisions"].values())
@@ -406,6 +412,7 @@ def test_f11_viewport_theme_runtime_and_tampered_baseline_invalidate_all_pages(t
         data_snapshot_attestation=_make_attestation(source_digest(report), snapshot_sha256=_SNAP_A),
         desktop_version="2.159.883.0",
         bridge_version=[1, 0, 0], viewport="640x480@1x",
+        _trusted_live_modeling=True,
     )
     assert plan_tampered["strategy"] == "full_capture"
     assert plan_tampered["baseline_error"] == "baseline_unverified"

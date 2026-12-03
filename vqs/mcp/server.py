@@ -156,6 +156,7 @@ def _dispatch(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
                                     "mode", "scope", "run_id",
                                     "resume_from", "candidate_root",
                                     "plan_path", "fixer_id", "reviewer",
+                                    "specialist_provider",
                                     "pid", "renders_dir", "authoring_backend",
                                     "live_answers", "decisions")
                            and v is not None})
@@ -190,6 +191,16 @@ def _dispatch(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
                 "desktop_version", "viewport", "data_snapshot_sha256",
             ) and v is not None
         }
+        if arguments.get("specialist_provider") is not None:
+            vqa_params["provider"] = arguments["specialist_provider"]
+        if arguments.get("reviewer") is not None:
+            from vqs.review.port import ReviewError, resolve_reviewer
+
+            try:
+                page_rev, _ = resolve_reviewer(arguments["reviewer"])
+            except ReviewError as exc:
+                return pipeline.blocked_envelope("vqs.visual_qa", [f"reviewer refused: {exc}"])
+            vqa_params["page_reviewer"] = page_rev
         return pipeline.visual_qa_report(report, **vqa_params)
     return pipeline.run_status_report(arguments["run_root"],
                                       arguments["run_id"])

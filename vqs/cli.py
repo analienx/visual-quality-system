@@ -424,6 +424,7 @@ def _visual_qa(args: argparse.Namespace) -> int:
         pixel_policy=pixel_policy,
         data_bounds=data_bounds,
         measure_formats=measure_formats,
+        provider=args.specialist_provider,
         page_reviewer=page_reviewer,
         enable_muse_page_composition=bool(args.enable_muse_page_composition),
         cache_path=str(args.cache) if args.cache is not None else None,
@@ -873,6 +874,7 @@ def _run(args) -> int:
         fixer_id=args.fixer_id, pid=args.pid,
         authoring_backend=args.authoring_backend,
         live_answers=args.live_answers, reviewer=args.reviewer,
+        specialist_provider=getattr(args, "specialist_provider", None),
         decisions=decisions)
     if args.report_out is not None:
         try:
@@ -1333,6 +1335,8 @@ def main(argv: list[str] | None = None) -> int:
     vqa_cmd.add_argument("--measure-formats", type=Path, default=None)
     vqa_cmd.add_argument("--reviewer", default=None,
                          help="Optional whole-page reviewer (e.g. muse:page_composition or module:attr)")
+    vqa_cmd.add_argument("--specialist-provider", default=None,
+                         help="Optional targeted specialist provider (e.g. muse:high:<model> or module:attr)")
     vqa_cmd.add_argument("--enable-muse-page-composition", action="store_true",
                          help="Opt in to MuseVisionReviewer(mode='page_composition') (requires VQS_ALLOW_VISION_UPLOAD=1)")
     vqa_cmd.add_argument("--state-before-crops", type=Path, default=None,
@@ -1603,9 +1607,11 @@ def main(argv: list[str] | None = None) -> int:
                          help="Request live DAX answer collection; currently "
                               "blocked until source/model binding is proven")
     run_cmd.add_argument("--reviewer", default=None,
-                         help="Reviewer provider dotted path for visual "
-                              "acceptance (runtime handoff blocks without "
-                              "one)")
+                         help="Reviewer provider (e.g. muse:page_composition or module:attr) "
+                              "for visual acceptance (runtime handoff blocks without one)")
+    run_cmd.add_argument("--specialist-provider", default=None,
+                         help="Targeted specialist provider (e.g. muse:high:<model> or module:attr) "
+                              "for suspect crop review during runtime handoff")
     run_cmd.add_argument("--report-out", type=Path, default=None,
                          help="Write the run envelope JSON here")
     run_cmd.add_argument("--summary", action="store_true",
@@ -1624,6 +1630,10 @@ def main(argv: list[str] | None = None) -> int:
     fix_cmd.add_argument("--plan", type=Path, default=None)
     fix_cmd.add_argument("--decisions", type=Path, default=None,
                          help="Owner answers from `vqs decisions template`")
+    fix_cmd.add_argument("--reviewer", default=None,
+                         help="Optional reviewer provider (e.g. muse:page_composition or module:attr)")
+    fix_cmd.add_argument("--specialist-provider", default=None,
+                         help="Optional targeted specialist provider (e.g. muse:high:<model> or module:attr)")
     gate_cmd = commands.add_parser(
         "gate", help="PR gate: fail only on findings a change introduces (SARIF/GitHub)")
     gate_cmd.add_argument("report", type=Path, help="Head .pbip, project root or *.Report")
@@ -1758,7 +1768,6 @@ def main(argv: list[str] | None = None) -> int:
         args.fixer_id = "vqs-fix"
         args.pid = None
         args.live_answers = False
-        args.reviewer = None
         return _run(args)
     if args.command == "decisions":
         return _decisions_template(args)

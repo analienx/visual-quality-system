@@ -46,7 +46,77 @@ def _png(width: int, height: int) -> bytes:
             + chunk(b"IDAT", body) + chunk(b"IEND", b""))
 
 
-def _renders(report: Path, outdir: Path) -> dict[str, tuple[int, int]]:
+def _calibrated_scene_png(page: dict) -> tuple[bytes, int, int]:
+    """Render a genuine Desktop dotted-frame screenshot containing clean visual content."""
+    from fractions import Fraction
+
+    canvas = page.get("canvas") or [1280, 720]
+    cw, ch = int(canvas[0]), int(canvas[1])
+    # Pick a uniform scale in [1/2, 3] whose pixel width is divisible by the 6px dot period
+    # and whose pixel height is >= 300 so locate_desktop_canvas proves exact uniform mapping.
+    scale = Fraction(1, 1)
+    for cand in (Fraction(1, 1), Fraction(3, 4), Fraction(3, 2), Fraction(6, 5), Fraction(3, 1)):
+        pw_f = cw * cand
+        ph_f = ch * cand
+        if (pw_f.denominator == 1 and ph_f.denominator == 1
+                and int(pw_f) % 6 == 0 and int(ph_f) >= 300):
+            scale = cand
+            break
+    pw, ph = int(cw * scale), int(ch * scale)
+    top_y = 60
+    stroke = 3
+    period = 6
+    bottom_y = top_y + stroke + ph
+    win_w = pw + 140
+    win_h = bottom_y + stroke + 60
+    buf = bytearray([255, 255, 255] * (win_w * win_h))
+
+    def fill(x0: int, y0: int, x1: int, y1: int, rgb: tuple[int, int, int]) -> None:
+        r, g, b = rgb
+        x0, x1 = max(0, x0), min(win_w, x1)
+        y0, y1 = max(0, y0), min(win_h, y1)
+        span = bytes([r, g, b]) * max(0, x1 - x0)
+        for y in range(y0, y1):
+            start = (y * win_w + x0) * 3
+            buf[start:start + len(span)] = span
+
+    # Right Desktop chrome pane + seam matching Desktop dotted-page-boundary detector.
+    fill(pw + 1, 0, pw + 2, win_h, (209, 213, 219))
+    fill(pw + 2, 0, win_w, win_h, (249, 250, 251))
+    # Top and bottom dotted page boundary bars.
+    for x in range(pw):
+        if x % period in (2, 3, 4):
+            fill(x, top_y, x + 1, top_y + stroke, (75, 85, 99))
+            fill(x, bottom_y, x + 1, bottom_y + stroke, (75, 85, 99))
+    # Clean, well-padded high-contrast content centered inside each visual rect.
+    ink = (20, 45, 95)
+    canvas_top = top_y + stroke
+    for visual in page.get("visuals", []):
+        pos = visual.get("position") if isinstance(visual.get("position"), dict) else visual
+        vx = round(float(pos.get("x", 0)) * float(scale))
+        vy = round(float(pos.get("y", 0)) * float(scale))
+        vw = round(float(pos.get("width", 0)) * float(scale))
+        vh = round(float(pos.get("height", 0)) * float(scale))
+        if vw < 24 or vh < 24:
+            continue
+        mx, my = max(12, vw // 5), max(10, vh // 4)
+        fill(vx + mx, canvas_top + vy + my,
+             vx + vw - mx, canvas_top + vy + vh - my, ink)
+
+    stride = win_w * 3
+    rows = b"".join(b"\x00" + bytes(buf[y * stride:(y + 1) * stride]) for y in range(win_h))
+    ihdr = struct.pack(">IIBBBBB", win_w, win_h, 8, 2, 0, 0, 0)
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return (struct.pack(">I", len(data)) + kind + data
+                + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF))
+
+    png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr)
+           + chunk(b"IDAT", zlib.compress(rows, 1)) + chunk(b"IEND", b""))
+    return png, win_w, win_h
+
+
+def _renders(report: Path, outdir: Path, *, calibrated_canvas: bool = False) -> dict[str, tuple[int, int]]:
     """Genuine renders + manifest: real bytes, hashes, measured pixels."""
     outdir.mkdir(parents=True, exist_ok=True)
     info = report_context(report)
@@ -55,8 +125,11 @@ def _renders(report: Path, outdir: Path) -> dict[str, tuple[int, int]]:
     pixels: dict[str, tuple[int, int]] = {}
     for page in info["pages"]:
         canvas = page.get("canvas") or [1280, 720]
-        width, height = int(canvas[0]) * 2, int(canvas[1]) * 2
-        png = _png(width, height)
+        if calibrated_canvas:
+            png, width, height = _calibrated_scene_png(page)
+        else:
+            width, height = int(canvas[0]) * 2, int(canvas[1]) * 2
+            png = _png(width, height)
         name = f"{page['id']}.png"
         (outdir / name).write_bytes(png)
         mapping[page["id"]] = name
@@ -64,18 +137,46 @@ def _renders(report: Path, outdir: Path) -> dict[str, tuple[int, int]]:
         pixels[page["id"]] = (width, height)
     first = pixels[info["pages"][0]["id"]]
     canvas0 = info["pages"][0].get("canvas") or [1280, 720]
-    (outdir / "capture-manifest.json").write_text(json.dumps(
-        {"source_sha256": source_digest(report),
-         "page_images": mapping, "files": files,
-         "calibration": {
-             "canvas_width": int(canvas0[0]),
-             "canvas_height": int(canvas0[1]), "scale": 2,
-             "png_pixels": f"{first[0]}x{first[1]}",
-             "viewport": f"{first[0]}x{first[1]}@2x",
-             "method": "u6-test-double"},
-         "data_readiness": {"populated": True,
-                             "method": "u6-test-double"}}),
-        encoding="utf-8")
+    if calibrated_canvas:
+        from vqs.visual.canvas import extract_report_canvases
+
+        expected_pages = [p["id"] for p in info["pages"]]
+        proof = extract_report_canvases(outdir, expected_pages, (int(canvas0[0]), int(canvas0[1])))
+        assert proof["status"] == "complete"
+        manifest: dict = {
+            "source_sha256": source_digest(report),
+            "page_images": mapping, "files": files,
+            "calibration": {
+                "canvas_width": int(canvas0[0]),
+                "canvas_height": int(canvas0[1]), "scale": 1,
+                "method": "bridge-page-identity",
+                "geometry_calibration": "blocked",
+                "geometry_reason": "u6-calibrated-canvas-fixture",
+            },
+            "canvas_review": {
+                "status": "complete",
+                "method": "desktop-dotted-page-boundary-v1",
+                "proof_file": "canvas-evidence.json",
+                "page_images": {pid: proof["pages"][pid]["canvas_image"] for pid in expected_pages},
+                "files": {proof["pages"][pid]["canvas_image"]: proof["pages"][pid]["canvas_sha256"] for pid in expected_pages},
+                "pixels": {pid: proof["pages"][pid]["canvas_pixels"] for pid in expected_pages},
+            },
+            "data_readiness": {"populated": True, "method": "u6-test-double"},
+        }
+    else:
+        manifest = {
+            "source_sha256": source_digest(report),
+            "page_images": mapping, "files": files,
+            "calibration": {
+                "canvas_width": int(canvas0[0]),
+                "canvas_height": int(canvas0[1]), "scale": 2,
+                "png_pixels": f"{first[0]}x{first[1]}",
+                "viewport": f"{first[0]}x{first[1]}@2x",
+                "method": "u6-test-double",
+            },
+            "data_readiness": {"populated": True, "method": "u6-test-double"},
+        }
+    (outdir / "capture-manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     return pixels
 
 
@@ -245,14 +346,14 @@ def _desktop_config() -> dict:
     return config
 
 
-def _stub_capture(monkeypatch: pytest.MonkeyPatch) -> None:
+def _stub_capture(monkeypatch: pytest.MonkeyPatch, *, calibrated_canvas: bool = True) -> None:
     """Replace the Bridge capture with genuine local bytes + manifest."""
 
     def _fake(name: str, report: str, renders: str, pid: int | None,
               record, adopted: dict, ctx: dict) -> dict:
         from vqs.coordinator import _stage
 
-        _renders(Path(report), Path(renders))
+        _renders(Path(report), Path(renders), calibrated_canvas=calibrated_canvas)
         manifest = json.loads((Path(renders) / "capture-manifest.json")
                               .read_text(encoding="utf-8"))
         return record(_stage(name, "pass", evidence={
@@ -292,9 +393,26 @@ def _unmix_typography(report: Path) -> None:
     visual_file.write_text(json.dumps(doc), encoding="utf-8")
 
 
+def _align_u6_layout(report: Path) -> None:
+    """Clean up mini_report's incidental 8px top-drift & 0px gutter for the U6 handoff test."""
+    updates = {
+        "titlebox": {"x": 24, "y": 16, "width": 600, "height": 80},
+        "slicera": {"x": 648, "y": 16, "width": 296, "height": 80},
+        "slicerb": {"x": 960, "y": 16, "width": 296, "height": 80},
+        "cardx": {"x": 24, "y": 116, "width": 296, "height": 96},
+        "slicerc": {"x": 24, "y": 232, "width": 296, "height": 80},
+    }
+    for vid, pos in updates.items():
+        vf = report / "definition" / "pages" / "P1" / "visuals" / vid / "visual.json"
+        doc = json.loads(vf.read_text(encoding="utf-8"))
+        doc["position"].update(pos)
+        vf.write_text(json.dumps(doc), encoding="utf-8")
+
+
 def _run_review(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
                 reviewer: object, run_id: str,
-                fixer_id: str = FIXER, *, bind_model: bool = True) -> dict:
+                fixer_id: str = FIXER, *, bind_model: bool = True,
+                calibrated_canvas: bool = True) -> dict:
     report = tmp_path / "Live.Report"
     shutil.copytree(FIXTURES / "mini_report", report)
     model = None
@@ -302,8 +420,9 @@ def _run_review(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
         model = tmp_path / "Live.SemanticModel"
         shutil.copytree(FIXTURES / "mini_model", model)
     _unmix_typography(report)
+    _align_u6_layout(report)
     _ready(monkeypatch)
-    _stub_capture(monkeypatch)
+    _stub_capture(monkeypatch, calibrated_canvas=calibrated_canvas)
     return run_workflow(report_dir=str(report), model_dir=str(model) if model is not None else None,
                         mode="review",
                         scope="desktop", config=_desktop_config(),
