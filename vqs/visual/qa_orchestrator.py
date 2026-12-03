@@ -132,6 +132,73 @@ def _run_bundle_intersection_audit(
     }
 
 
+def _assess_bundle_runtime_freshness(
+    bundle_path: Path,
+    capture_plan: Mapping[str, Any],
+    *,
+    baseline_bundle: str | Path | None,
+    requested_viewport: str | None,
+    bundle_freshly_captured: bool,
+) -> tuple[str, list[str]]:
+    """Classify bundle runtime freshness: current vs. historical_bundle_only (R05)."""
+    manifest_path = bundle_path / "capture-manifest.json"
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return "historical_bundle_only", ["bundle_manifest_unreadable"]
+    if not isinstance(manifest, Mapping):
+        return "historical_bundle_only", ["bundle_manifest_malformed"]
+
+    fps = manifest.get("page_fingerprints")
+    cal = manifest.get("calibration")
+    plan_fps = capture_plan.get("fingerprints") if isinstance(capture_plan.get("fingerprints"), Mapping) else {}
+    mismatches: list[str] = []
+
+    if manifest.get("source_sha256") != capture_plan.get("source_sha256"):
+        mismatches.append("bundle_source_sha256_mismatch")
+
+    bundle_vp: str | None = None
+    if isinstance(fps, Mapping) and isinstance(fps.get("viewport"), str) and fps["viewport"].strip():
+        bundle_vp = fps["viewport"].strip()
+    elif isinstance(cal, Mapping) and isinstance(cal.get("viewport"), str) and cal["viewport"].strip():
+        bundle_vp = cal["viewport"].strip()
+
+    if bundle_freshly_captured:
+        if requested_viewport is not None and bundle_vp != requested_viewport.strip():
+            mismatches.append("bundle_viewport_mismatch")
+        if (capture_plan.get("data_snapshot_proven")
+                and isinstance(fps, Mapping)
+                and fps.get("data_snapshot_sha256") != plan_fps.get("data_snapshot_sha256")):
+            mismatches.append("bundle_data_snapshot_mismatch")
+        return ("historical_bundle_only", mismatches) if mismatches else ("current_runtime_fresh", [])
+
+    if not isinstance(fps, Mapping):
+        mismatches.append("bundle_missing_page_fingerprints")
+    else:
+        bundle_attested = fps.get("data_snapshot_attested") is True
+        if not bundle_attested or not capture_plan.get("data_snapshot_proven"):
+            mismatches.append("unattested_runtime_data_snapshot")
+        elif fps.get("data_snapshot_sha256") != plan_fps.get("data_snapshot_sha256"):
+            mismatches.append("bundle_data_snapshot_mismatch")
+
+        plan_vp = plan_fps.get("viewport")
+        plan_vp_clean = plan_vp.strip() if isinstance(plan_vp, str) and plan_vp.strip() else None
+        if plan_vp_clean is None or bundle_vp is None:
+            mismatches.append("unproven_runtime_viewport")
+        elif bundle_vp != plan_vp_clean:
+            mismatches.append("bundle_viewport_mismatch")
+
+        if fps.get("global_fingerprint") != plan_fps.get("global_fingerprint"):
+            mismatches.append("bundle_global_fingerprint_mismatch")
+        if fps.get("pages") != plan_fps.get("pages"):
+            mismatches.append("bundle_page_fingerprints_mismatch")
+
+    if baseline_bundle is not None and capture_plan.get("strategy") == "full_capture":
+        mismatches.append("capture_plan_requires_full_capture")
+
+    return ("historical_bundle_only", mismatches) if mismatches else ("current_runtime_attested", [])
+
+
 def run_visual_qa(
     report: str | Path,
     *,
@@ -147,17 +214,21 @@ def run_visual_qa(
     data_bounds: Mapping[tuple[str, str], Mapping[str, float]] | None = None,
     measure_formats: Mapping[str, str] | None = None,
     provider: Any = None,
+    page_reviewer: Any = None,
+    enable_muse_page_composition: bool = False,
     cache_path: str | Path | None = None,
     max_tasks: int = 12,
     scale: int = 2,
     state: str = "default",
     interactions: Sequence[str] | None = None,
     readiness: Mapping[str, Any] | None = None,
+    data_snapshot_attestation: Mapping[str, Any] | None = None,
     data_snapshot_sha256: str | None = None,
     desktop_version: str | None = None,
     bridge_version: Sequence[int] | None = None,
     viewport: str | None = None,
     allow_unresolved_model: bool = False,
+    bundle_freshly_captured: bool = False,
 ) -> dict[str, Any]:
     """Execute the coordinated intelligent Visual QA funnel in one call."""
     report_path = Path(report)
@@ -173,6 +244,7 @@ def run_visual_qa(
         state=state,
         interactions=interactions,
         readiness=readiness,
+        data_snapshot_attestation=data_snapshot_attestation,
         data_snapshot_sha256=data_snapshot_sha256,
         desktop_version=desktop_version,
         bridge_version=bridge_version,
@@ -194,7 +266,11 @@ def run_visual_qa(
     pixel_audit: dict[str, Any] | None = None
     intersection_audit: dict[str, Any] | None = None
     specialist_evidence: dict[str, Any] | None = None
+    specialist_observations: list[dict[str, Any]] | None = None
+    page_composition_observations: list[dict[str, Any]] | None = None
     cache_stats: dict[str, int] | None = None
+    bundle_evidence_mode = "none"
+    bundle_runtime_mismatches: list[str] = []
     temp_regions: tempfile.TemporaryDirectory[str] | None = None
     effective_regions_dir: Path | None = None
 
@@ -203,6 +279,18 @@ def run_visual_qa(
             bundle_path = Path(bundle_dir)
             try:
                 authority = verify_bundle(str(bundle_path), report=str(report_path))
+                bundle_evidence_mode, bundle_runtime_mismatches = _assess_bundle_runtime_freshness(
+                    bundle_path,
+                    capture_plan,
+                    baseline_bundle=baseline_bundle,
+                    requested_viewport=viewport,
+                    bundle_freshly_captured=bundle_freshly_captured,
+                )
+                if bundle_evidence_mode == "historical_bundle_only":
+                    blocked_stages.append({
+                        "stage": "bundle_runtime_freshness",
+                        "reason": "historical_bundle_only: " + "; ".join(bundle_runtime_mismatches),
+                    })
                 if regions_dir is not None:
                     effective_regions_dir = Path(regions_dir)
                 else:
@@ -261,6 +349,28 @@ def run_visual_qa(
         )
         executed_stages.append("suspect_routing")
 
+        # 6b. Whole-page composition review (MuseVisionReviewer mode='page_composition' or injected port).
+        effective_page_reviewer = page_reviewer
+        if effective_page_reviewer is None and enable_muse_page_composition:
+            from ..review.muse import MuseVisionReviewer
+
+            effective_page_reviewer = MuseVisionReviewer(mode="page_composition")
+        if effective_page_reviewer is not None and bundle_dir is not None and pixel_audit is not None:
+            try:
+                page_review_out = effective_page_reviewer.review(str(bundle_dir))
+                raw_page_obs = (
+                    page_review_out.get("observations")
+                    if isinstance(page_review_out, Mapping) else None
+                )
+                if not isinstance(raw_page_obs, list):
+                    raise ReviewError("page_composition reviewer returned malformed observations")
+                page_composition_observations = raw_page_obs
+                executed_stages.append("page_composition_review")
+            except (ReviewError, OSError, ValueError, TypeError) as exc:
+                blocked_stages.append({"stage": "page_composition_review", "reason": str(exc)})
+        else:
+            not_run_stages.append("page_composition_review")
+
         # 7. Targeted AI specialists with review cache deduplication (only when provider + regions available).
         if provider is not None and bundle_dir is not None and effective_regions_dir is not None:
             routed_tuples = [
@@ -277,8 +387,14 @@ def run_visual_qa(
                         routed_tasks=routed_tuples,
                         cache=cache,
                     )
-                    port.review(str(bundle_dir))
+                    review_out = port.review(str(bundle_dir))
                     specialist_evidence = port.last_specialist_evidence
+                    raw_spec_obs = (
+                        review_out.get("observations")
+                        if isinstance(review_out, Mapping) else None
+                    )
+                    if isinstance(raw_spec_obs, list):
+                        specialist_observations = raw_spec_obs
                     cache_stats = cache.stats()
                     executed_stages.append("targeted_specialists")
                 except (ReviewError, OSError, ValueError, TypeError) as exc:
@@ -291,13 +407,15 @@ def run_visual_qa(
         if temp_regions is not None:
             temp_regions.cleanup()
 
-    # 8. Unified finding deduplication.
+    # 8. Unified finding deduplication (propagates specialist observations + provider/budget blockers).
     unified = unify_findings(
         spacing_audit=spacing_audit,
         pixel_audit=pixel_audit,
         intersection_audit=intersection_audit,
         state_diff=state_diff,
         specialist_evidence=specialist_evidence,
+        specialist_observations=specialist_observations,
+        page_composition_observations=page_composition_observations,
     )
     executed_stages.append("unified_findings")
 
@@ -305,24 +423,85 @@ def run_visual_qa(
     repair_plan = build_spacing_plan(report_path, policy=spacing_policy)
     executed_stages.append("spacing_repair_plan")
 
+    # R01: Separate static-only status from overall visual acceptance.
+    static_findings = spacing_audit.get("findings", []) or []
+    static_status = (
+        "fail" if any(f.get("severity") == "fail" for f in static_findings)
+        else "blocked" if any(f.get("severity") == "blocked" for f in static_findings)
+        else "review_required" if static_findings
+        else "clean"
+    )
+
+    mandatory_missing: list[dict[str, str]] = []
+    if "pixel_quality" not in executed_stages:
+        mandatory_missing.append({
+            "stage": "pixel_quality",
+            "reason": "mandatory rendered pixel QA did not execute (verified bundle required)",
+        })
+    if "intersection_audit" not in executed_stages:
+        mandatory_missing.append({
+            "stage": "intersection_audit",
+            "reason": "mandatory rendered intersection occlusion audit did not execute",
+        })
+    if "page_composition_review" not in executed_stages:
+        mandatory_missing.append({
+            "stage": "page_composition_review",
+            "reason": "mandatory whole-page visual acceptance review did not execute",
+        })
+    if suspect_routing["tasks"] and "targeted_specialists" not in executed_stages:
+        mandatory_missing.append({
+            "stage": "targeted_specialists",
+            "reason": (
+                f"{len(suspect_routing['tasks'])} routed visual suspect(s) were not "
+                "reviewed by targeted specialists"
+            ),
+        })
+    fidelity_cov = spacing_audit.get("fidelity_coverage")
+    if isinstance(fidelity_cov, Mapping):
+        unchecked_total = fidelity_cov.get("incomplete_applicable_count", 0)
+        if isinstance(unchecked_total, int) and unchecked_total > 0:
+            mandatory_missing.append({
+                "stage": "source_fidelity_coverage",
+                "reason": (
+                    f"{unchecked_total} applicable visual(s) have unchecked axis or unit "
+                    "source-fidelity rules"
+                ),
+            })
+
+    has_blockers = bool(blocked_stages or mandatory_missing or unified["status"] == "blocked")
     if unified["status"] == "fail":
         overall = "fail"
-    elif blocked_stages or unified["status"] == "blocked":
+    elif has_blockers:
         overall = "blocked"
     elif unified["status"] == "review_required":
         overall = "review_required"
     else:
         overall = "clean"
 
+    if bundle_evidence_mode not in ("current_runtime_fresh", "current_runtime_attested"):
+        visual_acceptance = "blocked"
+    elif unified["status"] == "fail":
+        visual_acceptance = "fail"
+    elif has_blockers:
+        visual_acceptance = "blocked"
+    elif unified["status"] == "review_required":
+        visual_acceptance = "review_required"
+    else:
+        visual_acceptance = "pass"
+
     return {
         "schema": SCHEMA,
         "status": overall,
+        "static_status": static_status,
         "source_sha256": spacing_audit["source_sha256"],
         "coverage": {
             "executed_stages": executed_stages,
             "not_run_stages": not_run_stages,
             "blocked_stages": blocked_stages,
-            "visual_acceptance": "not_run",
+            "mandatory_missing": mandatory_missing,
+            "bundle_evidence_mode": bundle_evidence_mode,
+            "bundle_runtime_mismatches": bundle_runtime_mismatches,
+            "visual_acceptance": visual_acceptance,
         },
         "capture_plan": capture_plan,
         "spacing_audit": spacing_audit,
@@ -330,7 +509,9 @@ def run_visual_qa(
         "intersection_audit": intersection_audit,
         "state_diff": state_diff,
         "suspect_routing": suspect_routing,
+        "page_composition_observations": page_composition_observations,
         "specialist_evidence": specialist_evidence,
+        "specialist_observations": specialist_observations,
         "review_cache_stats": cache_stats,
         "unified_findings": unified,
         "spacing_repair_plan": repair_plan,

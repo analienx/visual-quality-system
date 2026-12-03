@@ -5,7 +5,13 @@ import io
 import json
 from pathlib import Path
 
-from tests.test_capture_plan import _SNAP_A, _SNAP_B, _make_pbip, _run_fake_capture
+from tests.test_capture_plan import (
+    _SNAP_A,
+    _SNAP_B,
+    _make_attestation,
+    _make_pbip,
+    _run_fake_capture,
+)
 from tests.test_pixel_quality_v2 import _canvas
 from tests.test_visual_regions import _scene_bundle
 from vqs.capture_plan import plan_capture
@@ -88,7 +94,7 @@ def test_spacing_repair_fixes_disposable_candidate_with_verified_net_improvement
             "rowcount": 120, "data_rows": 120,
             "scope_echo": {"model": "Sample.SemanticModel", "roles": [], "filters": None, "period": None},
         },
-        data_snapshot_sha256=_SNAP_A,
+        data_snapshot_attestation=_make_attestation(source_digest(candidate), snapshot_sha256=_SNAP_A),
         desktop_version="2.159.883.0",
         bridge_version=[1, 0, 0],
         viewport="640x480@1x",

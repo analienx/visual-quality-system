@@ -392,13 +392,23 @@ def _spacing_audit(args: argparse.Namespace) -> int:
 def _visual_qa(args: argparse.Namespace) -> int:
     """Run coordinated intelligent Visual QA (capture plan, spacing, pixels, occlusion, routing, unified findings)."""
     from vqs.pipeline import visual_qa_report
+    from vqs.review.port import ReviewError, resolve_reviewer
 
     try:
         spacing_policy = _load_optional_json(args.spacing_policy, "spacing policy")
         pixel_policy = _load_optional_json(args.pixel_policy, "pixel policy")
         data_bounds = _load_optional_json(args.data_bounds, "data bounds")
         measure_formats = _load_optional_json(args.measure_formats, "measure formats")
-    except ValueError as exc:
+        state_before = (
+            json.loads(args.state_before_crops.read_text(encoding="utf-8-sig"))
+            if args.state_before_crops is not None else None
+        )
+        state_after = (
+            json.loads(args.state_after_crops.read_text(encoding="utf-8-sig"))
+            if args.state_after_crops is not None else None
+        )
+        page_reviewer, _reviewer_id = resolve_reviewer(args.reviewer)
+    except (OSError, ValueError, ReviewError) as exc:
         print(json.dumps({"status": "blocked", "reason": str(exc)}))
         return 2
     envelope = visual_qa_report(
@@ -406,10 +416,16 @@ def _visual_qa(args: argparse.Namespace) -> int:
         bundle_dir=str(args.bundle) if args.bundle is not None else None,
         regions_dir=str(args.regions) if args.regions is not None else None,
         baseline_bundle=str(args.baseline_bundle) if args.baseline_bundle is not None else None,
+        state_before_crops=state_before,
+        state_after_crops=state_after,
+        state_source_visual_id=args.state_source_visual,
+        expected_filtered_targets=args.expected_filtered_target or (),
         spacing_policy=spacing_policy,
         pixel_policy=pixel_policy,
         data_bounds=data_bounds,
         measure_formats=measure_formats,
+        page_reviewer=page_reviewer,
+        enable_muse_page_composition=bool(args.enable_muse_page_composition),
         cache_path=str(args.cache) if args.cache is not None else None,
         scale=args.scale,
         desktop_version=args.desktop_version,
@@ -1315,7 +1331,18 @@ def main(argv: list[str] | None = None) -> int:
     vqa_cmd.add_argument("--pixel-policy", type=Path, default=None)
     vqa_cmd.add_argument("--data-bounds", type=Path, default=None)
     vqa_cmd.add_argument("--measure-formats", type=Path, default=None)
-    vqa_cmd.add_argument("--data-snapshot-sha256", default=None)
+    vqa_cmd.add_argument("--reviewer", default=None,
+                         help="Optional whole-page reviewer (e.g. muse:page_composition or module:attr)")
+    vqa_cmd.add_argument("--enable-muse-page-composition", action="store_true",
+                         help="Opt in to MuseVisionReviewer(mode='page_composition') (requires VQS_ALLOW_VISION_UPLOAD=1)")
+    vqa_cmd.add_argument("--state-before-crops", type=Path, default=None,
+                         help="Optional JSON list of before-interaction visual crops for state diff")
+    vqa_cmd.add_argument("--state-after-crops", type=Path, default=None,
+                         help="Optional JSON list of after-interaction visual crops for state diff")
+    vqa_cmd.add_argument("--state-source-visual", default=None)
+    vqa_cmd.add_argument("--expected-filtered-target", action="append", default=None)
+    vqa_cmd.add_argument("--data-snapshot-sha256", default=None,
+                         help="Optional 64-hex digest for validation only; never authorizes reuse without modeling-port attestation")
     vqa_cmd.add_argument("--viewport", default=None)
     vqa_cmd.add_argument("--desktop-version", default=None)
     vqa_cmd.add_argument("--scale", type=int, default=2)

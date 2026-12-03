@@ -2556,15 +2556,24 @@ def visual_qa_report(
     bundle_dir: str | None = None,
     regions_dir: str | None = None,
     baseline_bundle: str | None = None,
+    state_before_crops: list[dict[str, Any]] | None = None,
+    state_after_crops: list[dict[str, Any]] | None = None,
+    state_source_visual_id: str | None = None,
+    expected_filtered_targets: list[str] | tuple[str, ...] = (),
     spacing_policy: dict[str, Any] | None = None,
     pixel_policy: dict[str, Any] | None = None,
     data_bounds: dict[str, Any] | None = None,
     measure_formats: dict[str, str] | None = None,
+    provider: Any = None,
+    page_reviewer: Any = None,
+    enable_muse_page_composition: bool = False,
     cache_path: str | None = None,
     scale: int = 2,
     desktop_version: str | None = None,
     viewport: str | None = None,
+    data_snapshot_attestation: dict[str, Any] | None = None,
     data_snapshot_sha256: str | None = None,
+    bundle_freshly_captured: bool = False,
 ) -> dict[str, Any]:
     """Run the coordinated intelligent visual QA pipeline; never raise on bad input."""
     from .visual.qa_orchestrator import run_visual_qa
@@ -2587,37 +2596,58 @@ def visual_qa_report(
             bundle_dir=bundle_dir,
             regions_dir=regions_dir,
             baseline_bundle=baseline_bundle,
+            state_before_crops=state_before_crops,
+            state_after_crops=state_after_crops,
+            state_source_visual_id=state_source_visual_id,
+            expected_filtered_targets=expected_filtered_targets,
             spacing_policy=spacing_policy,
             pixel_policy=pixel_policy,
             data_bounds=parsed_bounds,
             measure_formats=measure_formats,
+            provider=provider,
+            page_reviewer=page_reviewer,
+            enable_muse_page_composition=enable_muse_page_composition,
             cache_path=cache_path,
             scale=scale,
             desktop_version=desktop_version,
             viewport=viewport,
+            data_snapshot_attestation=data_snapshot_attestation,
             data_snapshot_sha256=data_snapshot_sha256,
+            bundle_freshly_captured=bundle_freshly_captured,
         )
     except (OSError, ValueError, TypeError) as exc:
         return blocked_envelope("vqs.visual_qa", [f"{type(exc).__name__}: {exc}"])
 
+    # R01: Never map missing mandatory coverage or blocked status to 'pass'.
     verdict_map = {"clean": "pass", "review_required": "fail", "fail": "fail", "blocked": "blocked"}
     verdict = verdict_map.get(result["status"], "blocked")
+    if result["coverage"].get("visual_acceptance") != "pass" and verdict == "pass":
+        verdict = "blocked"
     blocked_reasons = [
         f"{b['stage']}: {b['reason']}" for b in result["coverage"]["blocked_stages"]
+    ] + [
+        f"{m['stage']}: {m['reason']}" for m in result["coverage"].get("mandatory_missing", [])
     ]
+    next_actions: list[str] = []
+    if "pixel_quality" in result["coverage"]["not_run_stages"]:
+        next_actions.append(
+            "Supply verified bundle_dir (or run through vqs run/fix) for pixel QA, "
+            "intersection occlusion, and visual acceptance review"
+        )
+    if "page_composition_review" in result["coverage"]["not_run_stages"]:
+        next_actions.append(
+            "Run independent whole-page visual acceptance review (e.g. Muse page_composition)"
+        )
     return {
         "tool": "vqs.visual_qa",
         "verdict": verdict,
         "outcome": result["status"],
+        "static_status": result["static_status"],
         "run_id": None,
         "run_dir": None,
         "candidate": None,
         "blocked_reasons": blocked_reasons,
-        "next_actions": (
-            ["Supply verified bundle_dir for pixel QA, intersection occlusion, and targeted specialist review"]
-            if "pixel_quality" in result["coverage"]["not_run_stages"]
-            else []
-        ),
+        "next_actions": next_actions,
         **result,
     }
 

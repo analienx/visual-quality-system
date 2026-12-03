@@ -11,17 +11,40 @@ import pytest
 from vqs import capture as capture_mod
 from vqs.capture_plan import (
     FINGERPRINT_SCHEMA,
+    SNAPSHOT_ATTESTATION_SCHEMA,
     compute_page_fingerprints,
     plan_capture,
     validate_page_provenance,
 )
 from vqs.capture_plan import SCHEMA as PLAN_SCHEMA
+from vqs.pbir import source_digest
 from vqs.review.bundle import pack as pack_bundle
 from vqs.review.bundle import verify as verify_bundle
 from vqs.review.cache import ReviewDeduplicationCache, review_cache_key
 
 _SNAP_A = "a" * 64
 _SNAP_B = "b" * 64
+
+
+def _make_attestation(
+    source_sha256: str,
+    *,
+    snapshot_sha256: str = _SNAP_A,
+    desktop_pid: int = 4242,
+    model: str = "Sample.SemanticModel",
+    method: str = "tabular-metadata-and-table-checksums",
+    observed_utc: str = "2026-12-03T12:00:00Z",
+) -> dict:
+    return {
+        "schema": SNAPSHOT_ATTESTATION_SCHEMA,
+        "snapshot_sha256": snapshot_sha256,
+        "method": method,
+        "model": model,
+        "desktop_pid": desktop_pid,
+        "source_sha256": source_sha256,
+        "observed_utc": observed_utc,
+        "attested_by": "modeling_port",
+    }
 
 
 def _png_bytes(width: int, height: int, *, seed: int = 0) -> bytes:
@@ -99,12 +122,21 @@ def _make_pbip(tmp_path: Path, *, pages: tuple[str, ...] = ("p1", "p2", "p3")) -
 
 
 class _FakeModeling:
-    def __init__(self, *, rowcount: int = 120, query_hash: str = "1" * 64) -> None:
+    def __init__(
+        self,
+        *,
+        rowcount: int = 120,
+        query_hash: str = "1" * 64,
+        attested_snapshot: str | None = _SNAP_A,
+        desktop_pid: int = 4242,
+    ) -> None:
         self.rowcount = rowcount
         self.query_hash = query_hash
+        self.attested_snapshot = attested_snapshot
+        self.desktop_pid = desktop_pid
 
     def readiness(self, scope) -> dict:
-        return {
+        doc = {
             "populated": True,
             "method": "modeling-mcp:repeat-query",
             "probe_table": "Sales",
@@ -119,6 +151,13 @@ class _FakeModeling:
                 "period": scope.period,
             },
         }
+        if self.attested_snapshot is not None:
+            doc["data_snapshot_attestation"] = _make_attestation(
+                scope.source_sha256,
+                snapshot_sha256=self.attested_snapshot,
+                desktop_pid=self.desktop_pid,
+            )
+        return doc
 
 
 def _run_fake_capture(
@@ -134,6 +173,7 @@ def _run_fake_capture(
     rowcount: int = 120,
     query_hash: str = "1" * 64,
     data_snapshot_sha256: str | None = _SNAP_A,
+    attested_snapshot: str | None = _SNAP_A,
     pass_viewport: bool = True,
 ) -> dict:
     recorded = calls if calls is not None else []
@@ -170,12 +210,23 @@ def _run_fake_capture(
         raise AssertionError(f"unexpected bridge args: {args}")
 
     monkeypatch.setattr(capture_mod, "_bridge", fake_bridge)
+    effective_attested = (
+        attested_snapshot
+        if attested_snapshot is not _SNAP_A or data_snapshot_sha256 is not None
+        else None
+    )
+    if attested_snapshot == _SNAP_A and data_snapshot_sha256 not in (None, _SNAP_A):
+        effective_attested = data_snapshot_sha256
     return capture_mod.capture(
         str(report),
         str(renders_dir),
         pid=4242,
         scale=scale,
-        modeling=_FakeModeling(rowcount=rowcount, query_hash=query_hash),
+        modeling=_FakeModeling(
+            rowcount=rowcount,
+            query_hash=query_hash,
+            attested_snapshot=effective_attested,
+        ),
         baseline_bundle=baseline_bundle,
         data_snapshot_sha256=data_snapshot_sha256,
         viewport=viewport if pass_viewport else None,
@@ -222,7 +273,7 @@ def test_single_page_edit_reuses_unchanged_pages_with_verified_data_snapshot(tmp
         baseline_bundle=bundle1,
         scale=1,
         readiness=_base_readiness(),
-        data_snapshot_sha256=_SNAP_A,
+        data_snapshot_attestation=_make_attestation(source_digest(report), snapshot_sha256=_SNAP_A),
         desktop_version="2.159.883.0",
         bridge_version=[1, 0, 0],
         viewport="640x480@1x",
@@ -306,7 +357,7 @@ def test_f11_viewport_theme_runtime_and_tampered_baseline_invalidate_all_pages(t
         baseline_bundle=bundle1,
         scale=1,
         readiness=_base_readiness(),
-        data_snapshot_sha256=_SNAP_A,
+        data_snapshot_attestation=_make_attestation(source_digest(report), snapshot_sha256=_SNAP_A),
         desktop_version="2.159.883.0",
         bridge_version=[1, 0, 0],
         viewport="1280x960@2x",
@@ -327,7 +378,7 @@ def test_f11_viewport_theme_runtime_and_tampered_baseline_invalidate_all_pages(t
             baseline_bundle=bundle1,
             scale=kwargs.get("scale", 1),
             readiness=kwargs.get("readiness", _base_readiness()),
-            data_snapshot_sha256=_SNAP_A,
+            data_snapshot_attestation=_make_attestation(source_digest(report), snapshot_sha256=_SNAP_A),
             desktop_version=kwargs.get("desktop_version", "2.159.883.0"),
             bridge_version=kwargs.get("bridge_version", [1, 0, 0]),
             interactions=kwargs.get("interactions"),
@@ -341,7 +392,8 @@ def test_f11_viewport_theme_runtime_and_tampered_baseline_invalidate_all_pages(t
     theme.write_text(json.dumps({"name": "Corp", "dataColors": ["#FF0000"]}), encoding="utf-8")
     plan_theme = plan_capture(
         report, baseline_bundle=bundle1, scale=1, readiness=_base_readiness(),
-        data_snapshot_sha256=_SNAP_A, desktop_version="2.159.883.0",
+        data_snapshot_attestation=_make_attestation(source_digest(report), snapshot_sha256=_SNAP_A),
+        desktop_version="2.159.883.0",
         bridge_version=[1, 0, 0], viewport="640x480@1x",
     )
     assert plan_theme["strategy"] == "full_capture"
@@ -351,7 +403,8 @@ def test_f11_viewport_theme_runtime_and_tampered_baseline_invalidate_all_pages(t
     (bundle1 / "p1.png").write_bytes(b"corrupted")
     plan_tampered = plan_capture(
         report, baseline_bundle=bundle1, scale=1, readiness=_base_readiness(),
-        data_snapshot_sha256=_SNAP_A, desktop_version="2.159.883.0",
+        data_snapshot_attestation=_make_attestation(source_digest(report), snapshot_sha256=_SNAP_A),
+        desktop_version="2.159.883.0",
         bridge_version=[1, 0, 0], viewport="640x480@1x",
     )
     assert plan_tampered["strategy"] == "full_capture"

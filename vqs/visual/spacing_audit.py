@@ -672,19 +672,38 @@ def _check_source_fidelity(
     rules: dict[str, Any],
     data_bounds: Mapping[tuple[str, str], Mapping[str, float]] | None,
     measure_formats: Mapping[str, str] | None,
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], dict[str, list[str]]]:
     findings: list[dict[str, Any]] = []
     bounds_map = data_bounds or {}
     formats_map = measure_formats or {}
+    applicable_axis: list[str] = []
+    checked_axis: list[str] = []
+    unchecked_axis: list[str] = []
+    applicable_unit: list[str] = []
+    checked_unit: list[str] = []
+    unchecked_unit: list[str] = []
 
     for it in items:
         vid = it["visual"]
-        # 1. Hardcoded axis bounds clipping live DAX data.
+        vkey = f"{page_id}:{vid}"
+        # 1. Hardcoded axis bounds clipping live DAX data (R06 exact per-visual coverage).
+        has_axis_start = it["value_axis_start"] is not None
+        has_axis_end = it["value_axis_end"] is not None
         bounds = bounds_map.get((page_id, vid))
+        if has_axis_start or has_axis_end:
+            applicable_axis.append(vkey)
+            dmin = bounds.get("min") if isinstance(bounds, Mapping) else None
+            dmax = bounds.get("max") if isinstance(bounds, Mapping) else None
+            end_checked = (not has_axis_end) or _finite(dmax)
+            start_checked = (not has_axis_start) or _finite(dmin)
+            if isinstance(bounds, Mapping) and end_checked and start_checked:
+                checked_axis.append(vkey)
+            else:
+                unchecked_axis.append(vkey)
         if isinstance(bounds, Mapping):
             dmin = bounds.get("min")
             dmax = bounds.get("max")
-            if it["value_axis_end"] is not None and _finite(dmax) and float(dmax) > it["value_axis_end"]:
+            if has_axis_end and _finite(dmax) and float(dmax) > it["value_axis_end"]:
                 findings.append(_finding(
                     page_id=page_id,
                     visual_id=vid,
@@ -702,7 +721,7 @@ def _check_source_fidelity(
                     },
                     remediation_hint="Remove hardcoded valueAxis.end or raise it above the live data maximum.",
                 ))
-            if it["value_axis_start"] is not None and _finite(dmin) and float(dmin) < it["value_axis_start"]:
+            if has_axis_start and _finite(dmin) and float(dmin) < it["value_axis_start"]:
                 findings.append(_finding(
                     page_id=page_id,
                     visual_id=vid,
@@ -726,14 +745,19 @@ def _check_source_fidelity(
             # 2. Title currency/unit contradiction against TMDL measure format string.
             title_units = _detect_tokens(title, _CURRENCY_PATTERNS)
             if title_units:
+                applicable_unit.append(vkey)
                 resolved_formats: list[tuple[str, str]] = []
                 for ref in it["field_refs"]:
                     fmt = formats_map.get(ref)
                     if isinstance(fmt, str) and fmt.strip():
                         resolved_formats.append((ref, fmt))
-                direct_fmt = formats_map.get(f"{page_id}:{vid}")
+                direct_fmt = formats_map.get(vkey)
                 if isinstance(direct_fmt, str) and direct_fmt.strip():
-                    resolved_formats.append((f"{page_id}:{vid}", direct_fmt))
+                    resolved_formats.append((vkey, direct_fmt))
+                if resolved_formats:
+                    checked_unit.append(vkey)
+                else:
+                    unchecked_unit.append(vkey)
                 for ref, fmt in resolved_formats:
                     fmt_units = _detect_tokens(fmt, _FORMAT_UNIT_PATTERNS)
                     if fmt_units and not (title_units & fmt_units):
@@ -777,7 +801,14 @@ def _check_source_fidelity(
                     remediation_hint="Update hardcoded year in title or replace with a dynamic title measure.",
                 ))
 
-    return findings
+    return findings, {
+        "applicable_axis_visuals": applicable_axis,
+        "checked_axis_visuals": checked_axis,
+        "unchecked_axis_visuals": unchecked_axis,
+        "applicable_unit_visuals": applicable_unit,
+        "checked_unit_visuals": checked_unit,
+        "unchecked_unit_visuals": unchecked_unit,
+    }
 
 
 def audit_spacing(
@@ -796,6 +827,12 @@ def audit_spacing(
     all_findings: list[dict[str, Any]] = []
     page_summaries: list[dict[str, Any]] = []
     unknown_pages: list[str] = []
+    applicable_axis: list[str] = []
+    checked_axis: list[str] = []
+    unchecked_axis: list[str] = []
+    applicable_unit: list[str] = []
+    checked_unit: list[str] = []
+    unchecked_unit: list[str] = []
 
     for page in pages:
         if not isinstance(page, Mapping):
@@ -857,9 +894,15 @@ def audit_spacing(
         )
         pad_findings = _check_internal_padding(page_id, parsed_items, rules)
         drift_findings = _check_design_system_drift(page_id, parsed_items, rules)
-        fidelity_findings = _check_source_fidelity(
+        fidelity_findings, page_fidelity = _check_source_fidelity(
             page_id, parsed_items, rules, data_bounds, measure_formats,
         )
+        applicable_axis.extend(page_fidelity["applicable_axis_visuals"])
+        checked_axis.extend(page_fidelity["checked_axis_visuals"])
+        unchecked_axis.extend(page_fidelity["unchecked_axis_visuals"])
+        applicable_unit.extend(page_fidelity["applicable_unit_visuals"])
+        checked_unit.extend(page_fidelity["checked_unit_visuals"])
+        unchecked_unit.extend(page_fidelity["unchecked_unit_visuals"])
         page_findings = outer_findings + pad_findings + drift_findings + fidelity_findings
         all_findings.extend(page_findings)
         page_status = (
@@ -883,10 +926,11 @@ def audit_spacing(
         else "clean"
     )
     unchecked_fidelity: list[str] = []
-    if not data_bounds:
+    if unchecked_axis or not data_bounds:
         unchecked_fidelity.append("axis_range_clips_data")
-    if not measure_formats:
+    if unchecked_unit or not measure_formats:
         unchecked_fidelity.append("title_format_unit_mismatch")
+    incomplete_applicable_count = len(unchecked_axis) + len(unchecked_unit)
     return {
         "schema": SCHEMA,
         "source_sha256": source_sha256,
@@ -895,9 +939,19 @@ def audit_spacing(
         "finding_count": len(all_findings),
         "fidelity_coverage": {
             "data_bounds_supplied": bool(data_bounds),
-            "data_bounds_checked_visuals": len(data_bounds or {}),
+            "data_bounds_provenance": "caller_supplied_unbound" if data_bounds else "not_supplied",
+            "data_bounds_checked_visuals": len(checked_axis),
+            "applicable_axis_visuals": sorted(applicable_axis),
+            "checked_axis_visuals": sorted(checked_axis),
+            "unchecked_axis_visuals": sorted(unchecked_axis),
             "measure_formats_supplied": bool(measure_formats),
+            "measure_formats_provenance": "caller_supplied_unbound" if measure_formats else "not_supplied",
             "measure_formats_count": len(measure_formats or {}),
+            "measure_formats_checked_visuals": len(checked_unit),
+            "applicable_unit_visuals": sorted(applicable_unit),
+            "checked_unit_visuals": sorted(checked_unit),
+            "unchecked_unit_visuals": sorted(unchecked_unit),
+            "incomplete_applicable_count": incomplete_applicable_count,
             "unchecked_fidelity_rules": unchecked_fidelity,
         },
         "pages": page_summaries,
@@ -980,4 +1034,6 @@ def audit_report_spacing(
         measure_formats=effective_formats or None,
     )
     result["fidelity_coverage"]["measure_formats_source"] = formats_source
+    if formats_source == "tmdl_local_model":
+        result["fidelity_coverage"]["measure_formats_provenance"] = "tmdl_local_source_bound"
     return result

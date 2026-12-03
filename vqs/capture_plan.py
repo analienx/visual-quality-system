@@ -2,17 +2,19 @@
 
 Computes deterministic global and per-page fingerprints from PBIR source,
 static resources/themes, referenced semantic model, and runtime capture state
-(scale, viewport, Desktop/Bridge version, interaction state, readiness, and
-cryptographically bound data-snapshot identity).
+(scale, measured viewport, Desktop/Bridge version, interaction state,
+readiness, and an independently attested data-snapshot identity).
 
-A cached page render may be reused ONLY when:
-1. The baseline review bundle passes full cryptographic verification.
-2. Both current and baseline carry a valid 64-hex ``data_snapshot_sha256``
-   proving underlying rendered data identity (a ``COUNTROWS`` readiness probe
-   alone NEVER authorizes reuse).
-3. Both ``global_fingerprint`` (including runtime ``viewport`` and
-   ``data_snapshot_sha256``) and that page's ``page_fingerprint`` match
-   identically.
+A cached page render may be reused across revisions ONLY when:
+1. The baseline review bundle passes full cryptographic verification, including
+   recomputed fingerprint-chain integrity.
+2. Both current and baseline carry an independently attested
+   ``data_snapshot_attestation`` (schema ``vqs.data-snapshot-attestation/1``)
+   emitted by the modeling port and verified both pre- and post-capture.
+   Bare caller-supplied 64-hex strings and ``COUNTROWS`` readiness probes
+   NEVER authorize cross-revision screenshot reuse.
+3. Both current and baseline carry a non-empty measured runtime ``viewport``
+   and matching ``global_fingerprint`` and ``page_fingerprint``.
 4. The baseline PNG on disk matches its sealed SHA-256 digest.
 
 Perceptual/pixel hashes may label duplicate pixels for telemetry, NEVER
@@ -25,6 +27,7 @@ import json
 import os
 import stat
 from collections.abc import Mapping, Sequence
+from datetime import datetime
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
@@ -33,7 +36,25 @@ from .pbir import IMAGE_EXTENSIONS, SOURCE_EXTENSIONS, _resolve_model_dir, repor
 
 SCHEMA = "vqs.capture-plan/1"
 FINGERPRINT_SCHEMA = "vqs.page-fingerprints/1"
+SNAPSHOT_ATTESTATION_SCHEMA = "vqs.data-snapshot-attestation/1"
 _HEX64 = frozenset("0123456789abcdef")
+_DISALLOWED_SNAPSHOT_METHODS = frozenset({
+    "countrows",
+    "countrows-only",
+    "rowcount",
+    "rowcount-only",
+    "caller-supplied",
+    "unattested",
+})
+_ATTESTATION_CORE_FIELDS = (
+    "schema",
+    "snapshot_sha256",
+    "method",
+    "model",
+    "desktop_pid",
+    "source_sha256",
+    "attested_by",
+)
 
 
 def is_link_or_junction(path: Path) -> bool:
@@ -54,6 +75,19 @@ def _is_hex64(value: object) -> bool:
     return isinstance(value, str) and len(value) == 64 and all(c in _HEX64 for c in value)
 
 
+def _is_valid_utc_timestamp(value: object) -> bool:
+    if not isinstance(value, str) or not value.strip():
+        return False
+    raw = value.strip()
+    if not raw.endswith(("Z", "+00:00", "-00:00")):
+        return False
+    try:
+        datetime.fromisoformat(raw)
+    except ValueError:
+        return False
+    return True
+
+
 def _canonical_sha256(payload: Any) -> str:
     encoded = json.dumps(
         payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
@@ -61,24 +95,111 @@ def _canonical_sha256(payload: Any) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
-def _resolve_data_snapshot(
+def validate_snapshot_attestation(
+    value: Any,
+    *,
+    expected_pid: int | None = None,
+    expected_source_sha256: str | None = None,
+    expected_model: str | None = None,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Validate an independently attested modeling-port data snapshot record."""
+    if not isinstance(value, Mapping):
+        return None, "data_snapshot_attestation must be a JSON object"
+    if value.get("schema") != SNAPSHOT_ATTESTATION_SCHEMA:
+        return None, f"data_snapshot_attestation schema must be {SNAPSHOT_ATTESTATION_SCHEMA!r}"
+    snap = value.get("snapshot_sha256")
+    if not _is_hex64(snap):
+        return None, "data_snapshot_attestation snapshot_sha256 must be a 64-hex digest"
+    method = value.get("method")
+    if not isinstance(method, str) or not method.strip():
+        return None, "data_snapshot_attestation method must be a non-empty string"
+    if method.strip().lower() in _DISALLOWED_SNAPSHOT_METHODS:
+        return None, f"data_snapshot_attestation method {method!r} does not prove data equality"
+    model = value.get("model")
+    if not isinstance(model, str) or not model.strip():
+        return None, "data_snapshot_attestation model must be a non-empty string"
+    desktop_pid = value.get("desktop_pid")
+    if type(desktop_pid) is not int or desktop_pid <= 0:
+        return None, "data_snapshot_attestation desktop_pid must be a positive integer"
+    source_sha = value.get("source_sha256")
+    if not _is_hex64(source_sha):
+        return None, "data_snapshot_attestation source_sha256 must be a 64-hex digest"
+    observed_utc = value.get("observed_utc")
+    if not _is_valid_utc_timestamp(observed_utc):
+        return None, "data_snapshot_attestation observed_utc must be a valid UTC ISO-8601 timestamp"
+    if value.get("attested_by") != "modeling_port":
+        return None, "data_snapshot_attestation attested_by must be 'modeling_port'"
+    if expected_pid is not None and desktop_pid != expected_pid:
+        return None, "data_snapshot_attestation desktop_pid contradicts target Desktop PID"
+    if expected_source_sha256 is not None and source_sha != expected_source_sha256:
+        return None, "data_snapshot_attestation source_sha256 contradicts report source"
+    if expected_model is not None and model.strip() != expected_model.strip():
+        return None, "data_snapshot_attestation model contradicts readiness scope model"
+    return {
+        "schema": SNAPSHOT_ATTESTATION_SCHEMA,
+        "snapshot_sha256": str(snap),
+        "method": method.strip(),
+        "model": model.strip(),
+        "desktop_pid": desktop_pid,
+        "source_sha256": str(source_sha),
+        "observed_utc": str(observed_utc).strip(),
+        "attested_by": "modeling_port",
+    }, None
+
+
+def _resolve_attested_snapshot(
+    data_snapshot_attestation: Mapping[str, Any] | None,
     data_snapshot_sha256: str | None,
     readiness: Mapping[str, Any] | None,
-) -> str | None:
-    """Resolve and validate optional 64-hex data snapshot digest; fail closed on mismatch."""
-    from_readiness: str | None = None
-    if isinstance(readiness, Mapping) and readiness.get("data_snapshot_sha256") is not None:
-        raw = readiness.get("data_snapshot_sha256")
-        if not _is_hex64(raw):
-            raise ValueError("readiness data_snapshot_sha256 must be a 64-hex digest")
-        from_readiness = str(raw)
-    if data_snapshot_sha256 is not None:
-        if not _is_hex64(data_snapshot_sha256):
-            raise ValueError("data_snapshot_sha256 must be a 64-hex digest")
-        if from_readiness is not None and from_readiness != data_snapshot_sha256:
-            raise ValueError("conflicting data_snapshot_sha256 values between argument and readiness")
-        return data_snapshot_sha256
-    return from_readiness
+    *,
+    expected_source_sha256: str,
+    expected_model: str | None,
+) -> tuple[dict[str, Any] | None, str | None, bool]:
+    """Resolve independently attested data snapshot; never trust bare caller strings."""
+    if data_snapshot_sha256 is not None and not _is_hex64(data_snapshot_sha256):
+        raise ValueError("data_snapshot_sha256 must be a 64-hex digest")
+
+    from_readiness_raw = (
+        readiness.get("data_snapshot_attestation")
+        if isinstance(readiness, Mapping)
+        else None
+    )
+    validated_readiness: dict[str, Any] | None = None
+    if from_readiness_raw is not None:
+        validated_readiness, err = validate_snapshot_attestation(
+            from_readiness_raw,
+            expected_source_sha256=expected_source_sha256,
+            expected_model=expected_model,
+        )
+        if err is not None:
+            raise ValueError(f"invalid readiness {err}")
+
+    validated_arg: dict[str, Any] | None = None
+    if data_snapshot_attestation is not None:
+        validated_arg, err = validate_snapshot_attestation(
+            data_snapshot_attestation,
+            expected_source_sha256=expected_source_sha256,
+            expected_model=expected_model,
+        )
+        if err is not None:
+            raise ValueError(f"invalid {err}")
+
+    if validated_arg is not None and validated_readiness is not None:
+        if any(validated_arg[k] != validated_readiness[k] for k in _ATTESTATION_CORE_FIELDS):
+            raise ValueError("conflicting data_snapshot_attestation between argument and readiness")
+        attested = validated_arg
+    else:
+        attested = validated_arg or validated_readiness
+
+    if attested is None:
+        # Bare caller-supplied data_snapshot_sha256 without modeling-port attestation
+        # is never accepted as proven data identity (R02).
+        return None, None, data_snapshot_sha256 is not None
+
+    resolved_sha = attested["snapshot_sha256"]
+    if data_snapshot_sha256 is not None and data_snapshot_sha256 != resolved_sha:
+        raise ValueError("conflicting data_snapshot_sha256 and data_snapshot_attestation")
+    return attested, resolved_sha, False
 
 
 def _normalize_readiness(readiness: Mapping[str, Any] | None) -> dict[str, Any] | None:
@@ -136,6 +257,7 @@ def compute_page_fingerprints(
     state: str = "default",
     interactions: Sequence[str] | None = None,
     readiness: Mapping[str, Any] | None = None,
+    data_snapshot_attestation: Mapping[str, Any] | None = None,
     data_snapshot_sha256: str | None = None,
     desktop_version: str | None = None,
     bridge_version: Sequence[int] | None = None,
@@ -162,7 +284,6 @@ def compute_page_fingerprints(
             norm_bridge.append(item)
 
     norm_readiness = _normalize_readiness(readiness)
-    resolved_snapshot = _resolve_data_snapshot(data_snapshot_sha256, readiness)
 
     report_path = Path(report)
     if not report_path.is_dir() or is_link_or_junction(report_path):
@@ -171,6 +292,20 @@ def compute_page_fingerprints(
     expected_pages = [page["id"] for page in info["pages"]]
     if not expected_pages:
         raise ValueError("report declares no pages")
+
+    expected_model: str | None = None
+    if norm_readiness and isinstance(norm_readiness.get("scope_echo"), Mapping):
+        raw_model = norm_readiness["scope_echo"].get("model")
+        if isinstance(raw_model, str) and raw_model.strip():
+            expected_model = raw_model.strip()
+
+    attested_snapshot, resolved_snapshot, unattested_caller_ignored = _resolve_attested_snapshot(
+        data_snapshot_attestation,
+        data_snapshot_sha256,
+        readiness,
+        expected_source_sha256=info["source_sha256"],
+        expected_model=expected_model,
+    )
 
     global_hasher = hashlib.sha256()
     page_hashers: dict[str, Any] = {pid: hashlib.sha256() for pid in expected_pages}
@@ -248,6 +383,8 @@ def compute_page_fingerprints(
         "interactions": _normalize_interactions(interactions),
         "readiness": norm_readiness,
         "data_snapshot_sha256": resolved_snapshot,
+        "data_snapshot_method": attested_snapshot["method"] if attested_snapshot else None,
+        "data_snapshot_model": attested_snapshot["model"] if attested_snapshot else None,
         "desktop_version": desktop_version,
         "bridge_version": norm_bridge,
         "viewport": viewport,
@@ -274,14 +411,118 @@ def compute_page_fingerprints(
         "schema": FINGERPRINT_SCHEMA,
         "source_sha256": info["source_sha256"],
         "global_source_sha256": global_source_sha256,
+        "runtime_context": runtime_context,
         "runtime_context_sha256": runtime_context_sha256,
         "global_fingerprint": global_fingerprint,
         "data_snapshot_sha256": resolved_snapshot,
+        "data_snapshot_attested": attested_snapshot is not None,
+        "data_snapshot_attestation": attested_snapshot,
+        "unattested_caller_snapshot_ignored": unattested_caller_ignored,
         "viewport": viewport,
         "page_order": expected_pages,
         "page_local_sha256": page_local,
         "pages": pages,
     }
+
+
+def _validate_fingerprint_chain(
+    page_fingerprints: Any,
+    *,
+    expected_pages: Sequence[str],
+    manifest_source_sha256: str | None = None,
+) -> tuple[list[str], Mapping[str, Any] | None, str | None, bool, str | None]:
+    """Recompute and verify ``page_fingerprints`` hash chain and snapshot attestation."""
+    problems: list[str] = []
+    expected_set = set(expected_pages)
+    if not isinstance(page_fingerprints, Mapping):
+        return ["page_fingerprints malformed alongside page_provenance"], None, None, False, None
+    if page_fingerprints.get("schema") != FINGERPRINT_SCHEMA:
+        problems.append("page_fingerprints schema mismatch")
+    global_fp = page_fingerprints.get("global_fingerprint")
+    global_src = page_fingerprints.get("global_source_sha256")
+    runtime_sha = page_fingerprints.get("runtime_context_sha256")
+    fp_pages = page_fingerprints.get("pages")
+    fp_local = page_fingerprints.get("page_local_sha256")
+    if (not _is_hex64(global_fp)
+            or not _is_hex64(global_src)
+            or not _is_hex64(runtime_sha)
+            or not isinstance(fp_pages, Mapping)):
+        problems.append("page_fingerprints malformed alongside page_provenance")
+        return problems, None, None, False, None
+
+    if (manifest_source_sha256 is not None
+            and page_fingerprints.get("source_sha256") != manifest_source_sha256):
+        problems.append("page_fingerprints source_sha256 contradicts manifest source")
+
+    # R08: recompute global_fingerprint from global_source_sha256 + runtime_context_sha256.
+    recomputed_global = _canonical_sha256({
+        "schema": FINGERPRINT_SCHEMA,
+        "global_source_sha256": global_src,
+        "runtime_context_sha256": runtime_sha,
+    })
+    if recomputed_global != global_fp:
+        problems.append("page_fingerprints global_fingerprint hash chain mismatch")
+
+    runtime_ctx = page_fingerprints.get("runtime_context")
+    if runtime_ctx is not None:
+        if not isinstance(runtime_ctx, Mapping):
+            problems.append("page_fingerprints runtime_context malformed")
+        else:
+            if _canonical_sha256(runtime_ctx) != runtime_sha:
+                problems.append("page_fingerprints runtime_context_sha256 hash chain mismatch")
+            if runtime_ctx.get("data_snapshot_sha256") != page_fingerprints.get("data_snapshot_sha256"):
+                problems.append("page_fingerprints runtime_context data_snapshot_sha256 mismatch")
+            if runtime_ctx.get("viewport") != page_fingerprints.get("viewport"):
+                problems.append("page_fingerprints runtime_context viewport mismatch")
+
+    if set(fp_pages) != expected_set:
+        problems.append("page_fingerprints pages differ from report pages")
+
+    # R08: recompute every page_fingerprint from global_fingerprint + page_id + page_local_sha256.
+    if not isinstance(fp_local, Mapping) or set(fp_local) != expected_set:
+        problems.append("page_fingerprints page_local_sha256 missing or differs from report pages")
+    else:
+        for pid in expected_set:
+            local_hex = fp_local.get(pid)
+            if not _is_hex64(local_hex):
+                problems.append(f"page_fingerprints page_local_sha256 invalid for {pid}")
+                continue
+            recomputed_page = _canonical_sha256({
+                "global_fingerprint": global_fp,
+                "page_id": pid,
+                "page_local_sha256": local_hex,
+            })
+            if fp_pages.get(pid) != recomputed_page:
+                problems.append(f"page_fingerprints page_fingerprint hash chain mismatch for {pid}")
+
+    fp_snapshot: str | None = None
+    fp_snapshot_attested = False
+    raw_snap = page_fingerprints.get("data_snapshot_sha256")
+    raw_attest = page_fingerprints.get("data_snapshot_attestation")
+    if raw_snap is not None:
+        if not _is_hex64(raw_snap):
+            problems.append("page_fingerprints data_snapshot_sha256 malformed")
+        else:
+            fp_snapshot = str(raw_snap)
+    if raw_attest is not None:
+        validated_attest, att_err = validate_snapshot_attestation(
+            raw_attest,
+            expected_source_sha256=manifest_source_sha256 or page_fingerprints.get("source_sha256"),
+        )
+        if att_err is not None or validated_attest is None:
+            problems.append(f"page_fingerprints {att_err or 'attestation invalid'}")
+        elif fp_snapshot != validated_attest["snapshot_sha256"]:
+            problems.append("page_fingerprints data_snapshot_sha256 contradicts data_snapshot_attestation")
+        elif page_fingerprints.get("data_snapshot_attested") is not True:
+            problems.append("page_fingerprints data_snapshot_attested flag must be true when attested")
+        else:
+            fp_snapshot_attested = True
+    elif fp_snapshot is not None or page_fingerprints.get("data_snapshot_attested") is True:
+        problems.append("page_fingerprints claims data_snapshot without modeling-port attestation")
+
+    raw_vp = page_fingerprints.get("viewport")
+    fp_viewport = raw_vp.strip() if isinstance(raw_vp, str) and raw_vp.strip() else None
+    return problems, fp_pages, fp_snapshot, fp_snapshot_attested, fp_viewport
 
 
 def _load_verified_baseline(baseline_bundle: str | Path) -> tuple[dict[str, Any] | None, str | None]:
@@ -305,18 +546,24 @@ def _load_verified_baseline(baseline_bundle: str | Path) -> tuple[dict[str, Any]
     fps = manifest.get("page_fingerprints")
     if not isinstance(fps, dict) or fps.get("schema") != FINGERPRINT_SCHEMA:
         return None, "baseline_missing_fingerprints"
-    global_fp = fps.get("global_fingerprint")
-    pages_fp = fps.get("pages")
-    if not _is_hex64(global_fp) or not isinstance(pages_fp, dict):
-        return None, "baseline_fingerprints_malformed"
+    chain_problems, pages_fp, fp_snapshot, fp_attested, fp_viewport = _validate_fingerprint_chain(
+        fps,
+        expected_pages=authority["pages"],
+        manifest_source_sha256=authority["source_sha256"],
+    )
+    if chain_problems or pages_fp is None:
+        return None, "baseline_fingerprints_invalid"
+    global_fp = fps["global_fingerprint"]
     page_images = manifest.get("page_images")
     files = manifest.get("files")
     if not isinstance(page_images, dict) or not isinstance(files, dict):
         return None, "baseline_manifest_malformed"
     cal = manifest.get("calibration")
-    baseline_viewport = fps.get("viewport")
-    if baseline_viewport is None and isinstance(cal, dict) and isinstance(cal.get("viewport"), str):
-        baseline_viewport = cal["viewport"]
+    baseline_viewport = fp_viewport
+    if baseline_viewport is None and isinstance(cal, dict):
+        cal_vp = cal.get("viewport")
+        if isinstance(cal_vp, str) and cal_vp.strip():
+            baseline_viewport = cal_vp.strip()
     return {
         "bundle_dir": str(root.resolve()),
         "bundle_sha256": authority["bundle_sha256"],
@@ -324,7 +571,9 @@ def _load_verified_baseline(baseline_bundle: str | Path) -> tuple[dict[str, Any]
         "global_fingerprint": global_fp,
         "global_source_sha256": fps.get("global_source_sha256"),
         "runtime_context_sha256": fps.get("runtime_context_sha256"),
-        "data_snapshot_sha256": fps.get("data_snapshot_sha256"),
+        "data_snapshot_sha256": fp_snapshot,
+        "data_snapshot_attested": fp_attested,
+        "data_snapshot_attestation": fps.get("data_snapshot_attestation"),
         "viewport": baseline_viewport,
         "pages": pages_fp,
         "page_images": page_images,
@@ -341,6 +590,7 @@ def plan_capture(
     state: str = "default",
     interactions: Sequence[str] | None = None,
     readiness: Mapping[str, Any] | None = None,
+    data_snapshot_attestation: Mapping[str, Any] | None = None,
     data_snapshot_sha256: str | None = None,
     desktop_version: str | None = None,
     bridge_version: Sequence[int] | None = None,
@@ -350,9 +600,11 @@ def plan_capture(
     """Classify every report page as ``capture_required`` or ``reusable_verified``.
 
     Fail-closed guarantee:
-    - Never reuses a page unless BOTH current and baseline carry a valid 64-hex
-      ``data_snapshot_sha256`` (a ``COUNTROWS`` readiness probe alone never
-      proves rendered data equality).
+    - Never reuses a page unless BOTH current and baseline carry an independently
+      attested ``data_snapshot_attestation`` emitted by the modeling port
+      (bare caller-supplied 64-hex tokens and ``COUNTROWS`` probes NEVER qualify).
+    - Never reuses when either baseline or current lacks a non-empty proven
+      runtime ``viewport`` (``None == None`` never authorizes reuse).
     - Never reuses across changed source, theme, model, viewport, scale,
       interaction state, Desktop/Bridge version, or tampered baseline bundles.
     """
@@ -362,6 +614,7 @@ def plan_capture(
         state=state,
         interactions=interactions,
         readiness=readiness,
+        data_snapshot_attestation=data_snapshot_attestation,
         data_snapshot_sha256=data_snapshot_sha256,
         desktop_version=desktop_version,
         bridge_version=bridge_version,
@@ -378,7 +631,13 @@ def plan_capture(
     pages_reusable: list[str] = []
 
     current_snapshot = current["data_snapshot_sha256"]
+    current_attested = bool(current["data_snapshot_attested"])
     baseline_snapshot = baseline.get("data_snapshot_sha256") if baseline else None
+    baseline_attested = bool(baseline.get("data_snapshot_attested")) if baseline else False
+    raw_cur_vp = current.get("viewport")
+    current_viewport = raw_cur_vp.strip() if isinstance(raw_cur_vp, str) and raw_cur_vp.strip() else None
+    raw_base_vp = baseline.get("viewport") if baseline else None
+    baseline_viewport = raw_base_vp.strip() if isinstance(raw_base_vp, str) and raw_base_vp.strip() else None
 
     for page_id in current["page_order"]:
         fp = current["pages"][page_id]
@@ -398,10 +657,11 @@ def plan_capture(
             }
             pages_to_capture.append(page_id)
             continue
-        if not _is_hex64(current_snapshot) or not _is_hex64(baseline_snapshot):
+        if (not current_attested or not baseline_attested
+                or not _is_hex64(current_snapshot) or not _is_hex64(baseline_snapshot)):
             decisions[page_id] = {
                 "action": "capture_required",
-                "reason": "unproven_data_snapshot_identity",
+                "reason": "unattested_data_snapshot",
                 "page_fingerprint": fp,
             }
             pages_to_capture.append(page_id)
@@ -414,7 +674,16 @@ def plan_capture(
             }
             pages_to_capture.append(page_id)
             continue
-        if baseline.get("viewport") != current.get("viewport"):
+        # R09: Never allow None == None viewport reuse; both sides must prove viewport.
+        if current_viewport is None or baseline_viewport is None:
+            decisions[page_id] = {
+                "action": "capture_required",
+                "reason": "unproven_runtime_viewport",
+                "page_fingerprint": fp,
+            }
+            pages_to_capture.append(page_id)
+            continue
+        if baseline_viewport != current_viewport:
             decisions[page_id] = {
                 "action": "capture_required",
                 "reason": "runtime_viewport_changed",
@@ -515,7 +784,9 @@ def plan_capture(
         "reused_count": len(pages_reusable),
         "pages_to_capture": pages_to_capture,
         "pages_reusable": pages_reusable,
-        "data_snapshot_proven": _is_hex64(current_snapshot),
+        "data_snapshot_proven": current_attested and _is_hex64(current_snapshot),
+        "cross_revision_reuse_enabled": current_attested and current_viewport is not None,
+        "unattested_caller_snapshot_ignored": bool(current["unattested_caller_snapshot_ignored"]),
         "fingerprints": current,
         "baseline_bundle_sha256": baseline["bundle_sha256"] if baseline else None,
         "baseline_calibration": baseline["calibration"] if baseline else None,
@@ -533,8 +804,9 @@ def validate_page_provenance(
     page_fingerprints: Any = None,
     manifest_source_sha256: str | None = None,
     bundle_sha256: str | None = None,
+    parent_bundle_dirs: Sequence[str | Path] | None = None,
 ) -> list[str]:
-    """Validate optional manifest ``page_provenance`` + fingerprint lineage fail-closed."""
+    """Validate manifest ``page_provenance`` + recomputed fingerprint chain fail-closed."""
     problems: list[str] = []
     if not isinstance(provenance, Mapping):
         return ["page_provenance is not an object"]
@@ -544,27 +816,24 @@ def validate_page_provenance(
 
     fp_pages: Mapping[str, Any] | None = None
     fp_snapshot: str | None = None
+    fp_snapshot_attested = False
+    fp_viewport: str | None = None
     if page_fingerprints is not None:
-        if (not isinstance(page_fingerprints, Mapping)
-                or page_fingerprints.get("schema") != FINGERPRINT_SCHEMA
-                or not _is_hex64(page_fingerprints.get("global_fingerprint"))
-                or not _is_hex64(page_fingerprints.get("global_source_sha256"))
-                or not _is_hex64(page_fingerprints.get("runtime_context_sha256"))
-                or not isinstance(page_fingerprints.get("pages"), Mapping)):
-            problems.append("page_fingerprints malformed alongside page_provenance")
-        else:
-            if (manifest_source_sha256 is not None
-                    and page_fingerprints.get("source_sha256") != manifest_source_sha256):
-                problems.append("page_fingerprints source_sha256 contradicts manifest source")
-            fp_pages = page_fingerprints["pages"]
-            if set(fp_pages) != expected_set:
-                problems.append("page_fingerprints pages differ from report pages")
-            raw_snap = page_fingerprints.get("data_snapshot_sha256")
-            if raw_snap is not None:
-                if not _is_hex64(raw_snap):
-                    problems.append("page_fingerprints data_snapshot_sha256 malformed")
-                else:
-                    fp_snapshot = str(raw_snap)
+        chain_probs, fp_pages, fp_snapshot, fp_snapshot_attested, fp_viewport = _validate_fingerprint_chain(
+            page_fingerprints,
+            expected_pages=expected_pages,
+            manifest_source_sha256=manifest_source_sha256,
+        )
+        problems.extend(chain_probs)
+
+    verified_parents: dict[str, dict[str, Any]] = {}
+    if parent_bundle_dirs is not None:
+        for parent_dir in parent_bundle_dirs:
+            loaded, err = _load_verified_baseline(parent_dir)
+            if loaded is not None:
+                verified_parents[loaded["bundle_sha256"]] = loaded
+            else:
+                problems.append(f"parent bundle verification failed ({parent_dir}): {err}")
 
     for page_id, entry in provenance.items():
         if not isinstance(page_id, str) or page_id not in expected_set:
@@ -597,10 +866,32 @@ def validate_page_provenance(
             if not _is_hex64(carried_fp) or carried_fp != page_fp:
                 problems.append(f"carried page_provenance lineage fingerprint mismatch: {page_id}")
             snap = entry.get("data_snapshot_sha256")
+            # R08: Both carried entry AND page_fingerprints MUST carry matching attested snapshot.
             if not _is_hex64(snap):
                 problems.append(f"carried page_provenance missing verified data_snapshot_sha256: {page_id}")
-            elif fp_snapshot is not None and snap != fp_snapshot:
-                problems.append(f"carried page_provenance data_snapshot_sha256 contradicts manifest: {page_id}")
             elif page_fingerprints is None:
                 problems.append(f"carried page_provenance lacks page_fingerprints binding: {page_id}")
+            elif not fp_snapshot_attested or not _is_hex64(fp_snapshot):
+                problems.append(f"carried page_provenance lacks attested manifest data_snapshot_sha256: {page_id}")
+            elif snap != fp_snapshot:
+                problems.append(f"carried page_provenance data_snapshot_sha256 contradicts manifest: {page_id}")
+            # R09: Carried page requires proven non-empty runtime viewport.
+            if page_fingerprints is not None and fp_viewport is None:
+                problems.append(f"carried page_provenance lacks proven runtime viewport: {page_id}")
+            # R08: Verify parent bundle linkage whenever parent_bundle_dirs is provided.
+            if parent_bundle_dirs is not None and _is_hex64(carried_bundle):
+                parent = verified_parents.get(str(carried_bundle))
+                if parent is None:
+                    problems.append(f"carried page_provenance parent bundle not found: {page_id}")
+                else:
+                    if parent["source_sha256"] != entry.get("original_source_sha256"):
+                        problems.append(f"carried page_provenance parent source mismatch: {page_id}")
+                    if parent["pages"].get(page_id) != carried_fp:
+                        problems.append(f"carried page_provenance parent fingerprint mismatch: {page_id}")
+                    if parent.get("data_snapshot_sha256") != snap:
+                        problems.append(f"carried page_provenance parent snapshot mismatch: {page_id}")
+                    p_img = parent["page_images"].get(page_id)
+                    p_sha = parent["files"].get(p_img) if isinstance(p_img, str) else None
+                    if p_sha != entry.get("sha256"):
+                        problems.append(f"carried page_provenance parent render digest mismatch: {page_id}")
     return problems

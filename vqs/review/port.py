@@ -71,12 +71,24 @@ def resolve_reviewer(spec: Any) -> tuple[Any | None, str | None]:
     """Resolve a reviewer spec to (port, reviewer_id); None stays None.
 
     Objects are duck-checked (callable ``review`` + non-empty
-    ``reviewer_id``); strings resolve as dotted paths. Anything else
-    raises ReviewError instead of degrading into manual review.
+    ``reviewer_id``); built-in shorthands ``muse``, ``muse:legacy``, and
+    ``muse:page_composition`` instantiate ``MuseVisionReviewer``; other
+    strings resolve as dotted paths. Anything else raises ReviewError
+    instead of degrading into manual review.
     """
     if spec is None:
         return None, None
-    port = _dotted(spec) if isinstance(spec, str) else spec
+    if isinstance(spec, str):
+        norm = spec.strip()
+        if norm in ("muse", "muse:legacy", "muse:page_composition"):
+            from .muse import MuseVisionReviewer
+
+            mode = "page_composition" if norm == "muse:page_composition" else "legacy"
+            port: Any = MuseVisionReviewer(mode=mode)
+        else:
+            port = _dotted(spec)
+    else:
+        port = spec
     reviewer_id = getattr(port, "reviewer_id", None)
     review = getattr(port, "review", None)
     if (not isinstance(reviewer_id, str) or not reviewer_id.strip()

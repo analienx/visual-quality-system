@@ -194,6 +194,8 @@ def run_workflow(*, report_dir: str | None = None,
                  dax_questions: list | None = None,
                  modeling: Any = None,
                  reviewer: Any = None,
+                 specialist_provider: Any = None,
+                 baseline_bundle: str | None = None,
                  decisions: dict | None = None) -> dict[str, Any]:
     """Run the orchestrated Power BI workflow; never raises on bad input.
 
@@ -322,7 +324,9 @@ def run_workflow(*, report_dir: str | None = None,
                 run_dir, rid, params, digest, start, adopted, answers, facts, config,
                 {"runtime": runtime, "run_root": run_root, "renders_dir": renders_dir, "pid": pid,
                  "live_answers": live_answers, "dax_questions": dax_questions,
-                 "modeling": modeling, "reviewer": reviewer},
+                 "modeling": modeling, "reviewer": reviewer,
+                 "specialist_provider": specialist_provider,
+                 "baseline_bundle": baseline_bundle},
                 verified_repair_id=verified_repair_id, prior_plan=prior_plan)
         finally:
             release_artifact(lease, rid, owner)
@@ -424,6 +428,10 @@ def _execute_run(run_dir: Path, rid: str, params: dict, digest: dict, start: dic
                                    if isinstance(evidence, dict) else None)
         state["review_findings"] = (evidence.get("findings")
                                     if isinstance(evidence, dict) else None)
+    # -- G0 intelligent visual QA static audit & capture plan (R03) ------
+    if report_dir is not None:
+        state["visual_qa_static"] = _static_visual_qa(
+            report_dir, baseline_bundle=runtime_args.get("baseline_bundle"))
     # -- readiness (runtime scopes only) --------------------------------
     if not runtime:
         record(_stage("readiness", "not_run",
@@ -460,9 +468,44 @@ def _execute_run(run_dir: Path, rid: str, params: dict, digest: dict, start: dic
                              {**params, **runtime_args, "config": config})
 
 
+def _static_visual_qa(report_dir: str, *, baseline_bundle: str | None = None) -> dict[str, Any]:
+    """Run G0 deterministic spacing/fidelity audit and change-impact capture plan (R03)."""
+    from vqs.capture_plan import plan_capture
+    from vqs.visual.spacing_audit import audit_report_spacing
+
+    out: dict[str, Any] = {}
+    try:
+        spacing = audit_report_spacing(report_dir)
+        out["spacing_status"] = spacing["status"]
+        out["spacing_finding_count"] = spacing["finding_count"]
+        out["fidelity_coverage"] = spacing.get("fidelity_coverage")
+    except (OSError, ValueError, TypeError) as exc:
+        out["spacing_status"] = "blocked"
+        out["spacing_error"] = str(exc)
+    try:
+        plan = plan_capture(
+            report_dir,
+            baseline_bundle=baseline_bundle,
+            allow_unresolved_model=True,
+        )
+        out["capture_plan"] = {
+            "strategy": plan["strategy"],
+            "total_pages": plan["total_pages"],
+            "capture_count": plan["capture_count"],
+            "reused_count": plan["reused_count"],
+            "data_snapshot_proven": plan["data_snapshot_proven"],
+            "cross_revision_reuse_enabled": plan["cross_revision_reuse_enabled"],
+        }
+    except (OSError, ValueError, TypeError) as exc:
+        out["capture_plan"] = {"status": "blocked", "reason": str(exc)}
+    return out
+
+
 def _capture_stage(name: str, report: str, renders: str, pid: int | None,
                    record: Any, adopted: dict, ctx: dict,
-                   owned_candidate: bool = False) -> dict:
+                   owned_candidate: bool = False,
+                   baseline_bundle: str | None = None,
+                   affected_pages: list[str] | None = None) -> dict:
     """Attempt a real Bridge capture; BLOCKED with the exact refusal.
 
     ``owned_candidate`` is True only for a run-opened disposable
@@ -475,18 +518,27 @@ def _capture_stage(name: str, report: str, renders: str, pid: int | None,
     prior = adopted.get(name)
     if prior is not None and _adoptable(name, prior, ctx):
         return record(prior)
+    kwargs: dict[str, Any] = {"pid": pid, "owned_candidate": owned_candidate}
+    if baseline_bundle is not None:
+        kwargs["baseline_bundle"] = baseline_bundle
     try:
-        manifest = capture(report, renders, pid=pid,
-                           owned_candidate=owned_candidate)
+        manifest = capture(report, renders, **kwargs)
     except (OSError, LookupError, ValueError, TypeError) as exc:
         return record(_stage(name, "blocked",
                              f"{type(exc).__name__}: {exc}"))
-    return record(_stage(name, "pass", run_dir=None,
-                         evidence={"renders": renders,
-                                   "source_sha256": manifest.get(
-                                       "source_sha256"),
-                                   "pages": sorted((manifest.get(
-                                       "page_images") or {}).keys())}))
+    fps = manifest.get("page_fingerprints")
+    ev: dict[str, Any] = {
+        "renders": renders,
+        "source_sha256": manifest.get("source_sha256"),
+        "pages": sorted((manifest.get("page_images") or {}).keys()),
+    }
+    if isinstance(manifest.get("capture_strategy"), str):
+        ev["capture_strategy"] = manifest["capture_strategy"]
+    if isinstance(fps, dict):
+        ev["data_snapshot_attested"] = bool(fps.get("data_snapshot_attested", False))
+    if affected_pages is not None:
+        ev["affected_pages"] = sorted(set(affected_pages))
+    return record(_stage(name, "pass", run_dir=None, evidence=ev))
 
 
 def _connect_modeling(params: dict) -> tuple[Any, bool, Any]:
@@ -607,8 +659,11 @@ def _runtime_sequence(run_dir: Any, rid: str, stages: list,
     else:
         renders = params["renders_dir"] or str(run_dir / "renders-baseline")
         state["baseline_renders"] = renders
+        cap_kwargs: dict[str, Any] = {}
+        if params.get("baseline_bundle") is not None:
+            cap_kwargs["baseline_bundle"] = params["baseline_bundle"]
         _capture_stage("baseline_capture", report_dir, renders,
-                       params["pid"], record, adopted, ctx)
+                       params["pid"], record, adopted, ctx, **cap_kwargs)
     # -- answers baseline (propose/repair modes) ------------------------
     if mode == "review":
         record(_stage("answers_baseline", "not_run",
@@ -1084,10 +1139,26 @@ def _verify_sequence(run_dir: Any, rid: str, stages: list,
     else:
         renders = str(run_dir / "renders-candidate")
         state["candidate_renders"] = renders
+        repair_stage = next(
+            (e for e in stages if isinstance(e, dict) and e.get("stage") == "repair"),
+            {},
+        )
+        repair_ev = repair_stage.get("evidence") if isinstance(repair_stage, dict) else None
+        affected_pages = (
+            list(repair_ev.get("affected_pages", []))
+            if isinstance(repair_ev, dict) and isinstance(repair_ev.get("affected_pages"), list)
+            else None
+        )
+        recap_kwargs: dict[str, Any] = {
+            "owned_candidate": bool(state.get("candidate_owned", False)),
+        }
+        if params.get("baseline_bundle") is not None:
+            recap_kwargs["baseline_bundle"] = params["baseline_bundle"]
+        if affected_pages is not None:
+            recap_kwargs["affected_pages"] = affected_pages
         _capture_stage("recapture", state["candidate"], renders,
                        _candidate_reload_pid(stages), record, adopted, ctx,
-                       owned_candidate=bool(
-                           state.get("candidate_owned", False)))
+                       **recap_kwargs)
     # -- visual review handoff -------------------------------------------
     if not runtime:
         record(_stage("handoff", "not_run",
@@ -1123,6 +1194,7 @@ def _verify_sequence(run_dir: Any, rid: str, stages: list,
                 run_id=_child_id(rid, "remeasure"), _result_bind_subject=True)
             state["quality_after"] = again["verdict"]
             state["remeasure_findings"] = again.get("findings", [])
+            state["visual_qa_after"] = _static_visual_qa(state["candidate"])
             if again["verdict"] == "blocked":
                 record(_stage("remeasure", "blocked",
                               "; ".join(again["blocked_reasons"])
@@ -1213,6 +1285,80 @@ def _handoff_stage(params: dict, state: dict, renders: str,
                       reason=f"cannot persist reviewer evidence: {exc}",
                       evidence={"bundle": out, "manifest": bundle,
                                 "reviewer": reviewer_id})
+
+    # R03: Execute coordinated intelligent Visual QA (Pixel QA v2, intersection
+    # occlusion, suspect routing, targeted specialists + review cache, unified
+    # findings) over the freshly verified handoff bundle and seal visual-qa.json.
+    visual_qa_summary: dict[str, Any] = {}
+    effective_visual = record_doc["visual"]
+    qa_block_reason: str | None = None
+    try:
+        from vqs.visual.qa_orchestrator import run_visual_qa
+
+        class _PrecomputedPageReviewer:
+            def __init__(self, observations: list[dict[str, Any]]) -> None:
+                self._observations = observations
+
+            def review(self, _bundle_dir: str) -> dict[str, Any]:
+                return {"observations": list(self._observations)}
+
+        qa_result = run_visual_qa(
+            source,
+            bundle_dir=out,
+            baseline_bundle=params.get("baseline_bundle"),
+            provider=params.get("specialist_provider"),
+            page_reviewer=_PrecomputedPageReviewer(record_doc["observations"]),
+            cache_path=str(Path(run_dir) / "review-cache.json"),
+            bundle_freshly_captured=True,
+            allow_unresolved_model=True,
+        )
+        qa_path = Path(run_dir) / "visual-qa.json"
+        qa_bytes = json.dumps(
+            qa_result, indent=2, ensure_ascii=False, default=str,
+        ).encode("utf-8")
+        qa_path.write_bytes(qa_bytes)
+        qa_sha = hashlib.sha256(qa_bytes).hexdigest()
+        unified = qa_result.get("unified_findings") or {}
+        cov = qa_result.get("coverage") or {}
+        visual_qa_summary = {
+            "visual_qa_evidence": "visual-qa.json",
+            "visual_qa_sha256": qa_sha,
+            "status": qa_result.get("status"),
+            "static_status": qa_result.get("static_status"),
+            "unified_status": unified.get("status"),
+            "unified_finding_count": unified.get("deduplicated_count", 0),
+            "suspect_count": len((qa_result.get("suspect_routing") or {}).get("tasks", [])),
+            "executed_stages": cov.get("executed_stages", []),
+            "blocked_stages": cov.get("blocked_stages", []),
+            "bundle_evidence_mode": cov.get("bundle_evidence_mode"),
+            "visual_acceptance": cov.get("visual_acceptance"),
+            "review_cache_stats": qa_result.get("review_cache_stats"),
+        }
+        state["visual_qa_runtime"] = visual_qa_summary
+        if unified.get("status") == "fail":
+            effective_visual = "fail"
+        if (params.get("specialist_provider") is not None
+                and (unified.get("status") == "blocked"
+                     or any(b.get("stage") == "targeted_specialists"
+                            for b in cov.get("blocked_stages", []))
+                     or ((qa_result.get("specialist_evidence") or {}).get("blocked_tasks", 0) > 0)
+                     or ((qa_result.get("specialist_evidence") or {}).get("skipped_by_budget", 0) > 0))):
+            qa_block_reason = (
+                "intelligent visual QA specialist review blocked or incomplete; "
+                "see visual-qa.json"
+            )
+    except (OSError, ValueError, TypeError) as exc:
+        visual_qa_summary = {"status": "blocked", "reason": str(exc)}
+        state["visual_qa_runtime"] = visual_qa_summary
+
+    if qa_block_reason is not None:
+        return _stage("handoff", "blocked",
+                      reason=qa_block_reason,
+                      evidence={"bundle": out, "manifest": bundle,
+                                "reviewer": reviewer_id,
+                                "reviewer_evidence": "reviewer.json",
+                                "reviewer_sha256": reviewer_sha,
+                                "visual_qa": visual_qa_summary})
     return _stage("handoff", "pass", evidence={
         "bundle": out, "manifest": bundle, "reviewer": reviewer_id,
         "reviewer_evidence": "reviewer.json",
@@ -1220,7 +1366,8 @@ def _handoff_stage(params: dict, state: dict, renders: str,
         "observations": record_doc["observations"],
         "geometry_calibration": record_doc.get("geometry_calibration",
                                                "unknown"),
-        "visual_acceptance": record_doc["visual"]})
+        "visual_acceptance": effective_visual,
+        "visual_qa": visual_qa_summary})
 
 
 def _answer_regression(params: dict, state: dict, run_dir: Any) -> dict:
@@ -1690,6 +1837,11 @@ def _finish(run_dir: Any, rid: str, stages: list, state: dict,
                        "owner-explicit via vqs.promote after independent "
                        "acceptance")},
         "visual_acceptance": visual_acceptance,
+        "visual_qa": {
+            "static": state.get("visual_qa_static"),
+            "runtime": state.get("visual_qa_runtime"),
+            "after_repair": state.get("visual_qa_after"),
+        },
         "reviewer_authority": reviewer_authority,
         "blocked_stages": [entry["stage"] for entry in stages
                            if entry["status"] == "blocked"],

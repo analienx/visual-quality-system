@@ -13,7 +13,7 @@ and never loses a higher-severity fail when merging.
 """
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 SCHEMA = "vqs.unified-findings/1"
@@ -57,6 +57,8 @@ def unify_findings(
     intersection_audit: Mapping[str, Any] | None = None,
     state_diff: Mapping[str, Any] | None = None,
     specialist_evidence: Mapping[str, Any] | None = None,
+    specialist_observations: Sequence[Mapping[str, Any]] | None = None,
+    page_composition_observations: Sequence[Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Deduplicate and correlate findings across all VQS review passes."""
     merged: dict[str, dict[str, Any]] = {}
@@ -233,13 +235,36 @@ def unify_findings(
             )
 
     if isinstance(specialist_evidence, Mapping):
+        blocked_provider_emitted = 0
         for rev in specialist_evidence.get("reviews", []) or []:
-            if not isinstance(rev, Mapping) or rev.get("status") == "blocked_provider":
+            if not isinstance(rev, Mapping):
                 continue
             pid = rev.get("page_id")
             vid = rev.get("visual_id")
             spec = str(rev.get("specialist") or "specialist")
             crop_sha = rev.get("crop_sha256") if isinstance(rev.get("crop_sha256"), str) else None
+            if rev.get("status") == "blocked_provider":
+                blocked_provider_emitted += 1
+                _upsert(
+                    page_id=pid if isinstance(pid, str) and pid else "*",
+                    visual_id=vid if isinstance(vid, str) else None,
+                    category=spec,
+                    subtype="specialist_provider_blocked",
+                    severity="blocked",
+                    evidence_basis="vision_specialist_observation",
+                    source_engine=f"specialist:{spec}",
+                    detail=(
+                        f"Specialist {spec} was blocked by provider execution for "
+                        f"{pid or '*'}/{vid or '*'}."
+                    ),
+                    measured_discrepancy={
+                        "task_id": rev.get("task_id"),
+                        "status": "blocked_provider",
+                    },
+                    crop_sha256=crop_sha,
+                    remediation_hint="Re-run specialist review with an available attested vision provider.",
+                )
+                continue
             response = rev.get("response")
             if not isinstance(pid, str) or not isinstance(response, Mapping):
                 continue
@@ -247,6 +272,12 @@ def unify_findings(
                 if not isinstance(decision, Mapping):
                     continue
                 verdict = str(decision.get("verdict") or "blocked")
+                # Mirror AdaptiveVisualReviewPort downgrade: image-only pass on
+                # scroll_access or row_total_visibility never certifies PASS.
+                if (spec == "table_matrix_overflow"
+                        and str(check_name) in ("scroll_access", "row_total_visibility")
+                        and verdict == "pass"):
+                    verdict = "blocked"
                 if verdict == "pass":
                     continue
                 sev = "fail" if verdict == "fail" else "blocked"
@@ -258,7 +289,7 @@ def unify_findings(
                     severity=sev,
                     evidence_basis="vision_specialist_observation",
                     source_engine=f"specialist:{spec}",
-                    detail=str(decision.get("observation") or ""),
+                    detail=str(decision.get("observation") or f"{spec}.{check_name}={verdict}"),
                     measured_discrepancy={
                         "visible_evidence": decision.get("visible_evidence"),
                         "location_hint": decision.get("location_hint"),
@@ -270,6 +301,132 @@ def unify_findings(
                         if isinstance(decision.get("repair_hypothesis"), str) else None
                     ),
                 )
+        raw_skipped = specialist_evidence.get("skipped_by_budget", 0)
+        if type(raw_skipped) is int and raw_skipped > 0:
+            _upsert(
+                page_id="*",
+                visual_id=None,
+                category="specialist_coverage",
+                subtype="specialist_budget_exhausted",
+                severity="blocked",
+                evidence_basis="vision_specialist_observation",
+                source_engine="specialist:budget",
+                detail=f"{raw_skipped} routed specialist task(s) were skipped due to call budget.",
+                measured_discrepancy={"skipped_by_budget": raw_skipped},
+                remediation_hint="Increase max_tasks budget or inspect remaining suspect visuals.",
+            )
+        raw_blocked_tasks = specialist_evidence.get("blocked_tasks", 0)
+        if type(raw_blocked_tasks) is int and raw_blocked_tasks > blocked_provider_emitted:
+            _upsert(
+                page_id="*",
+                visual_id=None,
+                category="specialist_coverage",
+                subtype="specialist_tasks_blocked",
+                severity="blocked",
+                evidence_basis="vision_specialist_observation",
+                source_engine="specialist:provider",
+                detail=f"{raw_blocked_tasks} specialist task(s) blocked during provider execution.",
+                measured_discrepancy={"blocked_tasks": raw_blocked_tasks},
+                remediation_hint="Resolve provider errors and re-run blocked specialist tasks.",
+            )
+
+    if specialist_observations is not None:
+        for obs in specialist_observations:
+            if not isinstance(obs, Mapping):
+                continue
+            verdict = str(obs.get("verdict") or "blocked")
+            if verdict == "pass":
+                continue
+            pid = obs.get("page_id")
+            page_id = pid if isinstance(pid, str) and pid else "*"
+            check = str(obs.get("check") or "specialist_observation")
+            detail_obj = obs.get("detail") if isinstance(obs.get("detail"), Mapping) else {}
+            vid = detail_obj.get("visual_id") if isinstance(detail_obj.get("visual_id"), str) else None
+            spec = "specialist_coverage"
+            subtype = check
+            if check.startswith("specialist."):
+                parts = check.split(".")
+                if len(parts) >= 2 and parts[1]:
+                    spec = parts[1]
+                if len(parts) >= 4:
+                    if vid is None and parts[2]:
+                        vid = parts[2]
+                    subtype = parts[-1]
+                elif len(parts) >= 3:
+                    subtype = parts[-1]
+            sev = (
+                "fail" if verdict == "fail"
+                else "blocked" if verdict in ("blocked", "unknown")
+                else "review"
+            )
+            detail_text = (
+                str(detail_obj.get("reason") or detail_obj.get("status") or check)
+                if detail_obj else check
+            )
+            if isinstance(detail_obj.get("evidence"), Mapping):
+                ev_obs = detail_obj["evidence"].get("observation")
+                if isinstance(ev_obs, str) and ev_obs.strip():
+                    detail_text = ev_obs.strip()
+            crop_sha = (
+                detail_obj.get("crop_sha256")
+                if isinstance(detail_obj.get("crop_sha256"), str) else None
+            )
+            _upsert(
+                page_id=page_id,
+                visual_id=vid,
+                category=spec,
+                subtype=subtype,
+                severity=sev,
+                evidence_basis="vision_specialist_observation",
+                source_engine=f"specialist_observation:{spec}",
+                detail=detail_text,
+                measured_discrepancy={
+                    k: v for k, v in detail_obj.items()
+                    if k in (
+                        "status",
+                        "interactive_scroll_test",
+                        "row_visibility_confirmation",
+                        "task_id",
+                        "executed_tasks",
+                    )
+                },
+                crop_sha256=crop_sha,
+            )
+
+    if page_composition_observations is not None:
+        for obs in page_composition_observations:
+            if not isinstance(obs, Mapping):
+                continue
+            verdict = str(obs.get("verdict") or "blocked")
+            if verdict == "pass":
+                continue
+            pid = obs.get("page_id")
+            page_id = pid if isinstance(pid, str) and pid else "*"
+            check = str(obs.get("check") or "page_composition")
+            detail_obj = obs.get("detail") if isinstance(obs.get("detail"), Mapping) else {}
+            sev = (
+                "fail" if verdict == "fail"
+                else "blocked" if verdict in ("blocked", "unknown")
+                else "review"
+            )
+            detail_text = (
+                str(detail_obj.get("location_and_reason") or detail_obj.get("reason") or check)
+                if detail_obj else check
+            )
+            _upsert(
+                page_id=page_id,
+                visual_id=None,
+                category="page_composition",
+                subtype=check,
+                severity=sev,
+                evidence_basis="vision_specialist_observation",
+                source_engine="page_composition_review",
+                detail=detail_text,
+                measured_discrepancy={
+                    k: v for k, v in detail_obj.items()
+                    if k in ("image_sha256", "image_basis", "review_method")
+                },
+            )
 
     ordered = sorted(
         merged.values(),
