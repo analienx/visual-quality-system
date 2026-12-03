@@ -299,20 +299,67 @@ def _cycles(model: Path) -> int:
 
 
 def _capture(report: Path, renders: Path, pid: int | None, scale: int,
-             wait_seconds: int, live_data: bool = False) -> int:
-    """Capture every page via Bridge; exit 2 with reason when blocked."""
+             wait_seconds: int, live_data: bool = False,
+             baseline_bundle: Path | None = None) -> int:
+    """Capture every required page via Bridge; exit 2 with reason when blocked."""
     from vqs.capture import capture
 
     try:
         manifest = capture(str(report), str(renders), pid=pid,
                            scale=scale, wait_seconds=wait_seconds,
-                           live_data=live_data)
+                           live_data=live_data,
+                           baseline_bundle=(str(baseline_bundle)
+                                            if baseline_bundle is not None
+                                            else None))
     except (OSError, LookupError, ValueError, TypeError) as exc:
         print(json.dumps({"status": "blocked",
                           "reason": f"{type(exc).__name__}: {exc}"}))
         return 2
     print(json.dumps(manifest, indent=2, ensure_ascii=False))
     return 0
+
+
+def _plan_capture(args: argparse.Namespace) -> int:
+    """Emit a deterministic change-impact capture plan (read-only, no Desktop needed)."""
+    from vqs.capture_plan import plan_capture
+
+    try:
+        plan = plan_capture(
+            args.report,
+            baseline_bundle=args.baseline_bundle,
+            scale=args.scale,
+            desktop_version=args.desktop_version,
+        )
+    except (OSError, ValueError, TypeError) as exc:
+        print(json.dumps({"status": "blocked", "reason": f"{type(exc).__name__}: {exc}"}))
+        return 2
+    print(json.dumps(plan, indent=2, ensure_ascii=False))
+    return 0
+
+
+def _spacing_audit(args: argparse.Namespace) -> int:
+    """Run deterministic G0 spacing, grid, design-system, and source-fidelity audit."""
+    from vqs.visual.spacing_audit import audit_report_spacing
+
+    policy = None
+    if args.policy is not None:
+        try:
+            policy = json.loads(args.policy.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError) as exc:
+            print(json.dumps({"status": "blocked", "reason": f"{type(exc).__name__}: {exc}"}))
+            return 2
+    try:
+        result = audit_report_spacing(args.report, policy=policy)
+    except (OSError, ValueError, TypeError) as exc:
+        print(json.dumps({"status": "blocked", "reason": f"{type(exc).__name__}: {exc}"}))
+        return 2
+    rendered = json.dumps(result, indent=2, ensure_ascii=False)
+    if args.out is not None:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(rendered + "\n", encoding="utf-8")
+    else:
+        print(rendered)
+    return {"clean": 0, "review_required": 1, "fail": 1, "unknown": 2}.get(result["status"], 2)
 
 
 def _verdict_exit(envelope: dict) -> int:
@@ -1163,6 +1210,23 @@ def main(argv: list[str] | None = None) -> int:
                              help="Prove populated Microsoft Modeling MCP data "
                                   "on exact Desktop PID (run-owned clones "
                                   "get a transient warm-up render)")
+    capture_cmd.add_argument("--baseline-bundle", type=Path, default=None,
+                             help="Verified baseline review bundle for incremental "
+                                  "per-page capture reuse")
+    plan_cap_cmd = commands.add_parser(
+        "plan-capture", help="Plan minimal verified page captures from PBIR fingerprints")
+    plan_cap_cmd.add_argument("report", type=Path, help="Enhanced-format *.Report folder")
+    plan_cap_cmd.add_argument("--baseline-bundle", type=Path, default=None,
+                              help="Optional verified baseline bundle to reuse unchanged pages from")
+    plan_cap_cmd.add_argument("--scale", type=int, default=2)
+    plan_cap_cmd.add_argument("--desktop-version", default=None)
+    spacing_cmd = commands.add_parser(
+        "spacing-audit", help="Run deterministic G0 spacing, grid, style-drift, and fidelity audit")
+    spacing_cmd.add_argument("report", type=Path, help="Enhanced-format *.Report folder")
+    spacing_cmd.add_argument("--policy", type=Path, default=None,
+                             help="Optional source-bound vqs.spacing-policy/1 JSON")
+    spacing_cmd.add_argument("--out", type=Path, default=None,
+                             help="Write audit JSON to file instead of stdout")
     bundle_cmd = commands.add_parser("bundle", help="Portable review evidence bundles")
     bundle_actions = bundle_cmd.add_subparsers(dest="bundle_action", required=True)
     pack_cmd = bundle_actions.add_parser("pack", help="Assemble a verified bundle")
@@ -1516,7 +1580,12 @@ def main(argv: list[str] | None = None) -> int:
         return _compare_authoring(args)
     if args.command == "capture":
         return _capture(args.report, args.renders, args.pid, args.scale,
-                        args.wait_seconds, args.live_data)
+                        args.wait_seconds, args.live_data,
+                        args.baseline_bundle)
+    if args.command == "plan-capture":
+        return _plan_capture(args)
+    if args.command == "spacing-audit":
+        return _spacing_audit(args)
     if args.command == "bundle":
         return _bundle(args.bundle_action, args)
     if args.command == "review-images":
