@@ -1,42 +1,31 @@
 # Visual Quality System `v0.4.0` — Draft Release Notes
 
-> **Status:** Draft prepared alongside `work/v04-intelligent-visual-qa` (`WP-51`–`WP-55`). Final release tagging and publishing require independent verification and owner approval; static/synthetic benchmark proof does not substitute for live Desktop G2/G4/G6 acceptance.
+> **Status:** Draft prepared on `work/v04-intelligent-visual-qa` (`WP-51`–`WP-55`). Final release tagging and publishing require independent code review approval, live Power BI Desktop verification on at least two unrelated reports (G0–G4 + G6), and explicit owner authorization. Synthetic/offline benchmark results do not replace live Desktop acceptance.
 
 ## Highlights: Capture Once, Analyze Intelligently
 
-`v0.4.0` redesigns VQS's visual-quality pipeline around a three-stage funnel over a single verified capture:
+`v0.4.0` introduces a coordinated three-stage visual-quality funnel accessible from Python (`run_visual_qa`), CLI (`vqs visual-qa`), and MCP (`vqs_visual_qa`):
 
-1. **Change-impact capture planning & review deduplication (`vqs/capture_plan.py`, `vqs/review/cache.py`):**
-   - Computes deterministic `global_fingerprint` (report config, theme/`StaticResources`, semantic model, scale, viewport, Desktop/Bridge version, interaction state, and data readiness) plus per-page `page_fingerprint` (`vqs.page-fingerprints/1`).
-   - New `vqs plan-capture <report> [--baseline-bundle <dir>]` CLI command and `--baseline-bundle` flag on `vqs capture`:
-     - Single-page PBIR edits re-capture **only** affected pages via `powerbi-desktop screenshot <page_id>` and carry forward cryptographically verified unchanged pages with explicit `page_provenance` (`carried_from_bundle_sha256`, `page_fingerprint`, `sha256`).
-     - Any global change (theme, semantic model, data readiness, scale, Desktop/Bridge version, or interaction state) or tampered/unverified baseline fails closed and forces a full capture—stale captures are never silently reused.
-   - `ReviewDeduplicationCache` (`vqs.review-cache/1`) deduplicates specialist vision calls by exact `(image_sha256, crop_sha256, specialist, prompt_version, model_id, effort)` with tamper-checked persistence.
+1. **Coordinated Visual QA orchestrator (`vqs/visual/qa_orchestrator.py`, `vqs/pipeline.py`, `vqs/cli.py`, `vqs/mcp/`):**
+   - Single-call execution (`vqs visual-qa` CLI / `vqs_visual_qa` MCP tool) wiring capture planning, G0 spacing/fidelity, verified-crop Pixel QA v2, intersection occlusion, state-diff regression checking, suspect routing, actual-model-keyed review caching, targeted specialists, unified finding deduplication, and objectively verified spacing repair planning.
+   - Explicit stage `coverage` reporting (`executed_stages`, `not_run_stages`, `blocked_stages`); missing or uncalibrated evidence is never classified as clean visual acceptance.
 
-2. **First-class deterministic spacing, grid, design-system & source-fidelity audit (`vqs/visual/spacing_audit.py`, `vqs/visual/composition.py`):**
-   - New `vqs spacing-audit <report> [--policy <json>]` CLI command (`vqs.spacing-audit/1`):
-     - **Outer layout (exact rational geometry):** page outer margins & symmetry, near-miss edge alignment drift (`1..8px`), horizontal row gutter consistency & tight gaps (`< 6px`), peer card/panel sizing consistency, and `visualGroup` sibling spacing.
-     - **Internal declared padding:** peer container padding consistency and zero-padding warnings on bordered/filled frames.
-     - **Design-system drift:** modal style profiler per visual role (title font family/size, border/radius/drop-shadow, label display units & precision).
-     - **Source-to-data fidelity:** hardcoded `valueAxis.start`/`end` clipping live DAX bounds (`fail`), title-vs-measure currency/unit contradictions (`fail`), and title-vs-filter stale hardcoded years.
-   - **Policy vs. review discipline:** Explicit source-bound `vqs.spacing-policy/1` rules emit `severity: "fail"` (`source_policy_violation`); without a policy, layout/style signals emit `severity: "review"` (`measured_source_signal`) so centered KPIs and intentional asymmetric layouts produce **0% false auto-fails**.
+2. **Fail-closed change-impact capture planner & actual-model review cache (`vqs/capture_plan.py`, `vqs/capture.py`, `vqs/review/bundle.py`, `vqs/review/cache.py`):**
+   - Computes `global_fingerprint` + per-page `page_fingerprint` (`vqs.page-fingerprints/1`) binding PBIR source, themes/`StaticResources`, semantic model, scale, runtime `viewport`, Desktop/Bridge versions, interaction state, readiness, and a required 64-hex `data_snapshot_sha256`.
+   - **Strict freshness guarantee:** A `COUNTROWS` readiness probe alone never authorizes screenshot reuse. Missing or changed `data_snapshot_sha256` (even with identical row counts), changed `viewport`, theme/model edits, or tampered baselines fail closed to full capture.
+   - `bundle.verify()` validates `page_provenance` against `page_fingerprints`, rejects self-referential bundle lineage, and requires verified `data_snapshot_sha256` on carried pages.
+   - `ReviewDeduplicationCache` (`vqs.review-cache/2`) binds exact `(image_sha256, crop_sha256, specialist, prompt_version, prompt_sha256, task context, actual_model, effort)` so fallback models can never pollute a different requested model's cache slot.
 
-3. **Pixel QA v2, intersection occlusion & slicer/bookmark state diffing (`vqs/visual/pixel_quality.py`, `vqs/visual/state_diff.py`):**
-   - Single-pass measurements over already-decoded PBIR target crops (zero third-party runtime dependencies):
-     - Header/title-to-body gap & body-only margin profiles (`title_to_body_gap_fraction`, `body_*_margin_fraction`, `declared_vs_rendered_padding_px`).
-     - Visual-type-aware default padding skew thresholds (`0.22` for cartesian charts/tables vs. forgiving centered card/KPI handling).
-     - **Edge clipping perimeter scan** (`edge_clipping_review`) detecting foreground strokes touching visual boundaries while ignoring full 4-sided container borders.
-     - **Composed local rendered contrast** (`low_rendered_contrast_review`) measuring WCAG luminance directly against each stroke's local pixel halo (covers transparent cards, gradients, inside-bar labels, and conditional formatting).
-     - **Broken-visual / error-banner / `(Blank)` detector** (`broken_or_placeholder_visual_review`) catching non-blank error boxes that escape all-white checks.
-     - **Table/matrix scrollbar & trailing dead-column detection** (`table_scrollbar_detected_review`, `table_trailing_dead_space_review`).
-   - `audit_intersections()` (`vqs.intersection-occlusion-audit/1`) inspects only `layout_graph` overlap boxes to separate benign decorative background cards from genuine colliding content.
-   - `diff_visual_states()` (`vqs.visual-state-diff/1`) compares per-visual crops across slicer/bookmark states to flag unexpectedly frozen visuals and newly introduced blank/clipped regressions.
+3. **Deterministic spacing, grid, design-system & source-fidelity audit (`vqs/visual/spacing_audit.py`, `vqs/visual/composition.py`):**
+   - `vqs spacing-audit` checks page margins, `1..8px` edge drift, **horizontal row AND vertical column** gutters, peer sizing, `visualGroup` spacing, declared container padding, modal design-system drift, hardcoded `valueAxis` clipping live bounds, title-vs-format currency/unit contradictions, and positive-inclusion filter-year mismatches (skipping `Not` / excluded filters).
+   - Automatically reads sibling TMDL `formatString` declarations and explicitly reports `fidelity_coverage` (`unchecked_fidelity_rules`) when live DAX bounds are not supplied.
 
-4. **Targeted multi-pass specialists & unified finding deduplication (`vqs/review/specialists/`, `vqs/visual/risk.py`, `vqs/review/adaptive_port.py`, `vqs/review/muse.py`, `vqs/review/findings.py`):**
-   - Added 6 narrow target-crop specialists (`chart_plot_occupancy`, `padding_asymmetry`, `text_clipping`, `legibility_contrast`, `occlusion_conflict`, `broken_visual_state`) alongside `kpi_clipping` and `table_matrix_overflow`, all wired through `MuseHighSpecialist`.
-   - `route_suspects()` routes **only** deterministically flagged visuals to specialists; `MuseVisionReviewer(mode="page_composition")` offers a slim 3-check whole-page sweep (`page_hierarchy`, `cross_visual_balance`, `global_glitches`).
-   - `unify_findings()` (`vqs.unified-findings/1`) merges overlapping detections per `(page_id, visual_id, category, subtype)` with explicit `evidence_basis` (`source_policy_violation`, `corroborated_source_and_pixel`, `measured_source_signal`, `measured_pixel_signal`, `vision_specialist_observation`).
+4. **Pixel QA v2, z-order occlusion & fail-closed state diffing (`vqs/visual/pixel_quality.py`, `vqs/visual/state_diff.py`):**
+   - Single-pass measurements over verified PBIR crops: header-to-body gap & body margins, type-aware padding skew (`0.22` for charts/tables), edge-clipping perimeter scan, composed local WCAG contrast, error-banner/`(Blank)` detection, and table scrollbar / trailing dead-column detection.
+   - `audit_intersections()` uses z-order, transparency, containment, visual roles, and overlap pixels so opaque foreground shapes covering a chart (even with zero pixel transitions) are flagged as `rendered_occlusion_suspect`.
+   - `diff_visual_states()` fails closed as `blocked` on empty crops or missing expected cross-filter targets (never `clean`).
 
-5. **Constrained spacing repair & accuracy benchmark (`vqs/repair/spacing_repair.py`, `tests/test_visual_qa_benchmark.py`):**
-   - `build_spacing_plan()` emits preconditioned, allowlisted `vqs.repair-plan/1` scalar edits (`spacing.adjust`, `chart.resize`) for disposable candidates only, enforcing strict in-canvas and non-increasing-overlap invariants (holding unsafe adjustments instead of damaging neighbors).
-   - Seeded corpus benchmark verifies **0% auto-fail false positives** across clean executive, centered KPI, asymmetric hero, and dark-theme layouts, **100% recall** across 10 seeded defect categories, **>= 66.7% screenshot reduction** on single-page edits, and **0% stale-capture reuse**.
+5. **Targeted specialists, unified findings & objectively verified spacing repairs (`vqs/review/specialists/`, `vqs/visual/risk.py`, `vqs/review/findings.py`, `vqs/repair/spacing_repair.py`):**
+   - 9 narrow target-crop specialists (`kpi_clipping`, `table_matrix_overflow`, `chart_plot_occupancy`, `padding_asymmetry`, `text_clipping`, `legibility_contrast`, `occlusion_conflict`, `broken_visual_state`, `interaction_response`), with unexpectedly frozen visuals routed directly to `interaction_response`.
+   - `solve_spacing_repairs()` handles both horizontal and vertical gutter equalization, preserves right/bottom anchors, enforces in-canvas & non-increasing-overlap invariants, and re-audits candidate geometry in memory to reject any edit that worsens or fails to strictly reduce layout findings.
+   - Synthetic benchmark (`tests/test_visual_qa_benchmark.py`) records actual Bridge CLI screenshot call counts alongside precision/recall controls on the seeded synthetic corpus.

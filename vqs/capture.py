@@ -699,7 +699,9 @@ def capture(report: str, renders: str, pid: int | None = None,
             lease_dir: str | None = None,
             owned_candidate: bool = False,
             live_data: bool = False,
-            baseline_bundle: str | None = None) -> dict:
+            baseline_bundle: str | None = None,
+            data_snapshot_sha256: str | None = None,
+            viewport: str | None = None) -> dict:
     """Capture every page and write the manifest; raise on any gap.
 
     New gates (all default-safe for existing callers): proven Bridge
@@ -795,6 +797,21 @@ def capture(report: str, renders: str, pid: int | None = None,
         desktop_version, version_source = _desktop_version(instance)
         from .capture_plan import plan_capture
 
+        effective_viewport = (
+            viewport
+            if viewport is not None
+            else (instance.get("viewport") if isinstance(instance.get("viewport"), str) else None)
+        )
+        effective_snapshot = (
+            data_snapshot_sha256
+            if data_snapshot_sha256 is not None
+            else (
+                readiness_before.get("data_snapshot_sha256")
+                if isinstance(readiness_before, dict)
+                and isinstance(readiness_before.get("data_snapshot_sha256"), str)
+                else None
+            )
+        )
         plan = plan_capture(
             report_path,
             baseline_bundle=baseline_bundle,
@@ -802,8 +819,10 @@ def capture(report: str, renders: str, pid: int | None = None,
             state=state,
             interactions=interactions,
             readiness=readiness_before,
+            data_snapshot_sha256=effective_snapshot,
             desktop_version=desktop_version,
             bridge_version=bridge_version,
+            viewport=effective_viewport,
         )
 
         def verify_identity() -> None:
@@ -957,27 +976,52 @@ def capture(report: str, renders: str, pid: int | None = None,
                 canvas_width=canvas_width, canvas_height=canvas_height,
                 scale=scale, ordered_pages=expected,
                 pixels_by_page=pixels, viewports_by_page=shot_viewports)
+        final_fingerprints = plan["fingerprints"]
+        measured_viewport = (
+            calibration.get("viewport")
+            if isinstance(calibration, dict) and isinstance(calibration.get("viewport"), str)
+            else None
+        )
+        if (plan["strategy"] == "full_capture"
+                and effective_viewport is None
+                and measured_viewport is not None):
+            from .capture_plan import compute_page_fingerprints
+
+            final_fingerprints = compute_page_fingerprints(
+                report_path,
+                scale=scale,
+                state=state,
+                interactions=interactions,
+                readiness=readiness_before,
+                data_snapshot_sha256=effective_snapshot,
+                desktop_version=desktop_version,
+                bridge_version=bridge_version,
+                viewport=measured_viewport,
+            )
         page_provenance: dict[str, Any] = {}
         for page_id in expected:
             decision = plan["decisions"][page_id]
+            origin = (
+                "carried_verified"
+                if decision["action"] == "reusable_verified"
+                else "fresh_capture"
+            )
             entry: dict[str, Any] = {
-                "origin": (
-                    "carried_verified"
-                    if decision["action"] == "reusable_verified"
-                    else "fresh_capture"
-                ),
-                "page_fingerprint": decision["page_fingerprint"],
+                "origin": origin,
+                "page_fingerprint": final_fingerprints["pages"][page_id],
                 "sha256": files[page_images[page_id]],
             }
-            if entry["origin"] == "carried_verified":
+            if origin == "carried_verified":
                 entry["carried_from_bundle_sha256"] = decision["carried_from_bundle_sha256"]
                 entry["original_source_sha256"] = decision["original_source_sha256"]
+                entry["carried_from_page_fingerprint"] = decision["carried_from_page_fingerprint"]
+                entry["data_snapshot_sha256"] = decision["data_snapshot_sha256"]
             page_provenance[page_id] = entry
         manifest: dict[str, Any] = {
             "source_sha256": source_after,
             "page_images": page_images,
             "files": files,
-            "page_fingerprints": plan["fingerprints"],
+            "page_fingerprints": final_fingerprints,
             "page_provenance": page_provenance,
             "capture_strategy": plan["strategy"],
             "desktop": {"pid": instance["pid"],

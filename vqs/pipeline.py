@@ -2549,3 +2549,76 @@ def render_report(envelope: dict[str, Any]) -> str:
     except (TypeError, ValueError, AttributeError) as exc:
         return f"# VQS report unavailable: {exc}\n"
 
+
+def visual_qa_report(
+    report_dir: str,
+    *,
+    bundle_dir: str | None = None,
+    regions_dir: str | None = None,
+    baseline_bundle: str | None = None,
+    spacing_policy: dict[str, Any] | None = None,
+    pixel_policy: dict[str, Any] | None = None,
+    data_bounds: dict[str, Any] | None = None,
+    measure_formats: dict[str, str] | None = None,
+    cache_path: str | None = None,
+    scale: int = 2,
+    desktop_version: str | None = None,
+    viewport: str | None = None,
+    data_snapshot_sha256: str | None = None,
+) -> dict[str, Any]:
+    """Run the coordinated intelligent visual QA pipeline; never raise on bad input."""
+    from .visual.qa_orchestrator import run_visual_qa
+
+    if not isinstance(report_dir, str) or not report_dir.strip():
+        return blocked_envelope("vqs.visual_qa", ["report_dir is required"])
+    parsed_bounds: dict[tuple[str, str], dict[str, float]] | None = None
+    if data_bounds is not None:
+        if not isinstance(data_bounds, dict):
+            return blocked_envelope("vqs.visual_qa", ["data_bounds must be an object keyed by 'page:visual'"])
+        parsed_bounds = {}
+        for key, val in data_bounds.items():
+            if not isinstance(key, str) or ":" not in key or not isinstance(val, dict):
+                return blocked_envelope("vqs.visual_qa", [f"invalid data_bounds entry: {key!r}"])
+            pid, vid = key.split(":", 1)
+            parsed_bounds[(pid, vid)] = val
+    try:
+        result = run_visual_qa(
+            report_dir,
+            bundle_dir=bundle_dir,
+            regions_dir=regions_dir,
+            baseline_bundle=baseline_bundle,
+            spacing_policy=spacing_policy,
+            pixel_policy=pixel_policy,
+            data_bounds=parsed_bounds,
+            measure_formats=measure_formats,
+            cache_path=cache_path,
+            scale=scale,
+            desktop_version=desktop_version,
+            viewport=viewport,
+            data_snapshot_sha256=data_snapshot_sha256,
+        )
+    except (OSError, ValueError, TypeError) as exc:
+        return blocked_envelope("vqs.visual_qa", [f"{type(exc).__name__}: {exc}"])
+
+    verdict_map = {"clean": "pass", "review_required": "fail", "fail": "fail", "blocked": "blocked"}
+    verdict = verdict_map.get(result["status"], "blocked")
+    blocked_reasons = [
+        f"{b['stage']}: {b['reason']}" for b in result["coverage"]["blocked_stages"]
+    ]
+    return {
+        "tool": "vqs.visual_qa",
+        "verdict": verdict,
+        "outcome": result["status"],
+        "run_id": None,
+        "run_dir": None,
+        "candidate": None,
+        "blocked_reasons": blocked_reasons,
+        "next_actions": (
+            ["Supply verified bundle_dir for pixel QA, intersection occlusion, and targeted specialist review"]
+            if "pixel_quality" in result["coverage"]["not_run_stages"]
+            else []
+        ),
+        **result,
+    }
+
+

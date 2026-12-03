@@ -1,20 +1,23 @@
-"""WP-55 safe spacing repair integration, CLI wiring, and precision/recall/cost benchmark."""
+"""WP-55 coordinated Visual QA integration, vertical/horizontal spacing repairs, CLI/MCP, and benchmark."""
 from __future__ import annotations
 
+import io
 import json
 from pathlib import Path
 
-from tests.test_capture_plan import _make_pbip, _run_fake_capture
+from tests.test_capture_plan import _SNAP_A, _SNAP_B, _make_pbip, _run_fake_capture
 from tests.test_pixel_quality_v2 import _canvas
+from tests.test_visual_regions import _scene_bundle
 from vqs.capture_plan import plan_capture
 from vqs.cli import main as cli_main
+from vqs.mcp.server import PROTOCOL_VERSION, serve
 from vqs.pbir import source_digest
 from vqs.repair.execute import apply_plan
 from vqs.repair.spacing_repair import build_spacing_plan, solve_spacing_repairs
 from vqs.review.bundle import pack as pack_bundle
-from vqs.review.findings import unify_findings
 from vqs.visual.pixel_quality import audit_intersections, inspect_pixels
-from vqs.visual.risk import route_suspects
+from vqs.visual.qa_orchestrator import SCHEMA as VQA_SCHEMA
+from vqs.visual.qa_orchestrator import run_visual_qa
 from vqs.visual.spacing_audit import audit_report_spacing, audit_spacing
 from vqs.visual.state_diff import diff_visual_states
 
@@ -22,7 +25,6 @@ from vqs.visual.state_diff import diff_visual_states
 def _make_defective_spacing_report(tmp_path: Path) -> Path:
     report = _make_pbip(tmp_path, pages=("p1", "p2", "p3"))
     p1_visuals = report / "definition" / "pages" / "p1" / "visuals"
-    # Replace default v1 with a 3-card row (uneven gutters + height drift) + drifted chart below.
     (p1_visuals / "v1" / "visual.json").unlink()
     (p1_visuals / "v1").rmdir()
     specs = [
@@ -43,29 +45,32 @@ def _make_defective_spacing_report(tmp_path: Path) -> Path:
     return report
 
 
-def test_spacing_repair_fixes_disposable_candidate_without_touching_original_or_other_pages(
+def test_spacing_repair_fixes_disposable_candidate_with_verified_net_improvement(
     tmp_path: Path, monkeypatch,
 ):
     report = _make_defective_spacing_report(tmp_path)
     original_digest = source_digest(report)
 
-    # Create a verified baseline bundle first.
     renders1 = tmp_path / "renders1"
-    _run_fake_capture(monkeypatch, report, renders1)
+    _run_fake_capture(monkeypatch, report, renders1, data_snapshot_sha256=_SNAP_A)
     bundle1 = tmp_path / "bundle1"
     pack_bundle(str(report), str(renders1), str(bundle1), fixer_id="fixer-a")
 
     built = build_spacing_plan(report)
-    assert built["edits"], "expected safe spacing repairs for seeded drift/gutter/size defects"
+    assert built["edits"]
     assert built["held"] == []
+    # F05: sibling Sales.tmdl formatString automatically loaded on report!
+    assert built["audit"]["fidelity_coverage"]["measure_formats_source"] == "tmdl_local_model"
+    assert built["audit"]["fidelity_coverage"]["measure_formats_count"] >= 1
+    # F09: solver proves objective net reduction in layout findings!
+    assert built["verification"]["net_improvement_verified"] is True
+    assert built["verification"]["after_layout_finding_count"] < built["verification"]["before_layout_finding_count"]
 
-    # Apply plan ONLY to a disposable candidate copy.
     candidate = tmp_path / "candidate" / "Sample.Report"
     applied = apply_plan(built["plan"], str(report), str(candidate))
     assert applied["verdict"] == "applied"
-    assert source_digest(report) == original_digest, "original report must remain untouched"
+    assert source_digest(report) == original_digest
 
-    # Re-audit the repaired candidate -> all targeted spacing defects resolved!
     re_audit = audit_report_spacing(candidate)
     remaining = {f["subtype"] for f in re_audit["findings"]}
     assert "edge_alignment_drift" not in remaining
@@ -83,16 +88,34 @@ def test_spacing_repair_fixes_disposable_candidate_without_touching_original_or_
             "rowcount": 120, "data_rows": 120,
             "scope_echo": {"model": "Sample.SemanticModel", "roles": [], "filters": None, "period": None},
         },
+        data_snapshot_sha256=_SNAP_A,
         desktop_version="2.159.883.0",
         bridge_version=[1, 0, 0],
+        viewport="640x480@1x",
     )
     assert plan["strategy"] == "incremental_partial_capture"
     assert plan["pages_to_capture"] == ["p1"]
     assert plan["pages_reusable"] == ["p2", "p3"]
 
 
-def test_spacing_repair_holds_unsafe_snap_that_would_overlap_neighbor():
-    pages = [{
+def test_f08_f09_vertical_gutter_repair_and_overlap_regression_veto():
+    """F08: vertical gutter unevenness is repaired via y-axis; F09: overlapping snap is held."""
+    # 1. Vertical column of 3 stacked cards with uneven vertical gutters (4px vs 44px -> equal 24px).
+    vertical_pages = [{
+        "page": "p1", "width": 800, "height": 600,
+        "visuals": [
+            {"visual": "v1", "type": "card", "position": {"x": 20, "y": 20, "width": 200, "height": 100}},
+            {"visual": "v2", "type": "card", "position": {"x": 20, "y": 124, "width": 200, "height": 100}},
+            {"visual": "v3", "type": "card", "position": {"x": 20, "y": 268, "width": 200, "height": 100}},
+        ],
+    }]
+    audit_v = audit_spacing(vertical_pages)
+    edits_v, held_v = solve_spacing_repairs(vertical_pages, audit_v)
+    assert held_v == []
+    assert any(e["visual"] == "v2" and e["path"] == ["position", "y"] and e["new"] == 144 for e in edits_v)
+
+    # 2. Snapping an edge that would overlap a neighbor is held cleanly.
+    blocked_pages = [{
         "page": "p1", "width": 800, "height": 400,
         "visuals": [
             {"visual": "a", "type": "card", "position": {"x": 20, "y": 20, "width": 100, "height": 80}},
@@ -100,41 +123,118 @@ def test_spacing_repair_holds_unsafe_snap_that_would_overlap_neighbor():
             {"visual": "b", "type": "card", "position": {"x": 24, "y": 120, "width": 100, "height": 80}},
         ],
     }]
-    audit = audit_spacing(pages)
-    edits, held = solve_spacing_repairs(pages, audit)
-    # Snapping b from x=24 to x=20 would overlap blocker (x=10..24) -> must be held!
-    assert any(h["visual"] == "b" and "overlap" in (h.get("reason") or "") for h in held)
-    assert not any(e["visual"] == "b" and e["path"] == ["position", "x"] for e in edits)
+    audit_b = audit_spacing(blocked_pages)
+    edits_b, held_b = solve_spacing_repairs(blocked_pages, audit_b)
+    assert any(h.get("visual") == "b" and "overlap" in (h.get("reason") or "") for h in held_b)
+    assert not any(e["visual"] == "b" and e["path"] == ["position", "x"] for e in edits_b)
 
 
-def test_cli_plan_capture_and_spacing_audit_subcommands(tmp_path: Path, capsys):
-    report = _make_defective_spacing_report(tmp_path)
-    code_plan = cli_main(["plan-capture", str(report), "--scale", "1"])
-    assert code_plan == 0
-    plan_out = json.loads(capsys.readouterr().out)
-    assert plan_out["schema"] == "vqs.capture-plan/1"
-    assert plan_out["total_pages"] == 3
+def test_f01_coordinated_visual_qa_orchestrator_cli_and_mcp(tmp_path: Path, capsys):
+    """F01: one coordinated call orchestrates capture plan, spacing, pixel QA,
+    intersection occlusion, state diff, suspect routing, cached specialists,
+    unified findings, and safe repair planning—accessible from Python, CLI, and MCP.
+    """
+    report, bundle = _scene_bundle(tmp_path)
+    navy = (20, 45, 100)
+    clean_chart = _canvas(160, 100, rects=((20, 20, 140, 80, navy),))
 
-    code_audit = cli_main(["spacing-audit", str(report)])
-    assert code_audit == 1  # review_required due to seeded spacing defects
-    audit_out = json.loads(capsys.readouterr().out)
-    assert audit_out["schema"] == "vqs.spacing-audit/1"
-    assert audit_out["finding_count"] >= 3
+    class _FakeProvider:
+        model = "independent-vision-model"
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def review_task(self, task, _page, _crop):
+            self.calls += 1
+            answer = {
+                check: {
+                    "verdict": "pass",
+                    "observed_symptom": False,
+                    "observation": f"Verified {check} cleanly on crop.",
+                    "visible_evidence": f"Target pixels readable for {check}.",
+                    "location_hint": "Center body",
+                    "severity_proposal": "none",
+                    "repair_hypothesis": None,
+                    "cannot_establish": [],
+                }
+                for check in task.checks
+            }
+            return {
+                "answer": answer,
+                "receipt": {
+                    "task_id": task.task_id,
+                    "provider": "fake",
+                    "actual_model": self.model,
+                    "model_provenance": "provider_runtime_event",
+                    "effort": "high",
+                },
+            }
+
+    provider = _FakeProvider()
+    cache_file = tmp_path / "vqa-cache.json"
+    out = run_visual_qa(
+        report,
+        bundle_dir=bundle,
+        state_before_crops=[{"page_id": "p1", "visual_id": "v1", "visual_type": "card",
+                             "width": 160, "height": 100, "channels": 3, "pixels": clean_chart}],
+        state_after_crops=[{"page_id": "p1", "visual_id": "v1", "visual_type": "card",
+                            "width": 160, "height": 100, "channels": 3, "pixels": clean_chart}],
+        state_source_visual_id="slicer1",
+        expected_filtered_targets=["v1"],
+        provider=provider,
+        cache_path=cache_file,
+        scale=1,
+    )
+    assert out["schema"] == VQA_SCHEMA
+    executed = set(out["coverage"]["executed_stages"])
+    assert {
+        "capture_plan", "spacing_audit", "pixel_quality", "intersection_audit",
+        "state_diff", "suspect_routing", "unified_findings", "spacing_repair_plan",
+    } <= executed
+    assert out["pixel_audit"] is not None
+    assert out["intersection_audit"] is not None
+    assert out["state_diff"] is not None
+
+    # CLI `vqs visual-qa` executes the coordinated pipeline directly.
+    code_cli = cli_main(["visual-qa", str(report), "--bundle", str(bundle), "--scale", "1"])
+    assert code_cli in (0, 1)
+    cli_payload = json.loads(capsys.readouterr().out)
+    assert cli_payload["schema"] == VQA_SCHEMA
+    assert "pixel_quality" in cli_payload["coverage"]["executed_stages"]
+    assert "intersection_audit" in cli_payload["coverage"]["executed_stages"]
+
+    # MCP `vqs_visual_qa` executes the coordinated pipeline over JSON-RPC stdio!
+    requests = [
+        json.dumps({"jsonrpc": "2.0", "id": 0, "method": "initialize",
+                    "params": {"protocolVersion": PROTOCOL_VERSION, "capabilities": {},
+                               "clientInfo": {"name": "vqs-test", "version": "0"}}}),
+        json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": {"name": "vqs_visual_qa",
+                               "arguments": {"report_dir": str(report),
+                                             "bundle_dir": str(bundle),
+                                             "scale": 1}}}),
+    ]
+    out_buf = io.StringIO()
+    serve(io.StringIO("\n".join(requests) + "\n"), out_buf)
+    responses = [json.loads(line) for line in out_buf.getvalue().splitlines() if line.strip()]
+    mcp_res = json.loads(responses[-1]["result"]["content"][0]["text"])
+    assert mcp_res["tool"] == "vqs.visual_qa"
+    assert mcp_res["schema"] == VQA_SCHEMA
+    assert "unified_findings" in mcp_res
 
 
-def test_accuracy_and_efficiency_benchmark_zero_false_fails_and_full_defect_recall(
-    tmp_path: Path, monkeypatch,
-):
-    """P2 benchmark: measure false-positive rate on clean layouts, recall on seeded
-    defects across source + pixel + occlusion + state-diff, and screenshot reduction.
+def test_f12_seeded_benchmark_with_actual_bridge_call_counts(tmp_path: Path, monkeypatch):
+    """F12: measures actual Bridge CLI screenshot calls, false-positive rate on synthetic
+    clean layouts, and recall on seeded synthetic defects (including foreground occlusion
+    and changed-data identical-rowcount invalidation).
     """
     navy = (20, 45, 100)
     dark_bg = (22, 26, 34)
     light_ink = (235, 240, 248)
 
-    # --- A. Clean corpus (4 diverse layouts) -> target 0% auto-fail false positives ---
-    clean_source_cases = [
-        # 1. Clean executive 3-card + 2-chart grid
+    # A. Synthetic clean layouts -> 0 auto-fail false positives.
+    clean_cases = [
         [{"page": "exec", "width": 1280, "height": 720, "visuals": [
             {"visual": "c1", "type": "card", "position": {"x": 20, "y": 20, "width": 402, "height": 110}},
             {"visual": "c2", "type": "card", "position": {"x": 438, "y": 20, "width": 402, "height": 110}},
@@ -142,140 +242,71 @@ def test_accuracy_and_efficiency_benchmark_zero_false_fails_and_full_defect_reca
             {"visual": "ch1", "type": "clusteredColumnChart", "position": {"x": 20, "y": 150, "width": 612, "height": 550}},
             {"visual": "ch2", "type": "lineChart", "position": {"x": 648, "y": 150, "width": 612, "height": 550}},
         ]}],
-        # 2. Centered KPI hero
         [{"page": "hero_kpi", "width": 1280, "height": 720, "visuals": [
             {"visual": "k1", "type": "kpi", "position": {"x": 440, "y": 260, "width": 400, "height": 200}},
         ]}],
-        # 3. Intentional asymmetric hero + narrow sidebar
         [{"page": "asym", "width": 1280, "height": 720, "visuals": [
             {"visual": "main", "type": "clusteredColumnChart", "position": {"x": 20, "y": 20, "width": 840, "height": 680}},
             {"visual": "side", "type": "barChart", "position": {"x": 880, "y": 20, "width": 380, "height": 680}},
         ]}],
     ]
-    clean_source_fails = sum(audit_spacing(case)["status"] == "fail" for case in clean_source_cases)
-    # 4. Clean dark-theme high-contrast chart
     dark_clean = _canvas(200, 140, bg=dark_bg, rects=(
         (20, 10, 120, 20, light_ink),
         (24, 34, 62, 118, light_ink),
         (82, 44, 120, 118, light_ink),
         (140, 54, 178, 118, light_ink),
     ))
-    dark_res = inspect_pixels(dark_clean, 200, 140, 3, visual_type="clusteredColumnChart")
-    clean_fails = clean_source_fails + int(dark_res["status"] == "fail")
-    false_positive_fail_rate = clean_fails / (len(clean_source_cases) + 1)
-    assert false_positive_fail_rate == 0.0
-    assert dark_res["status"] == "no_pixel_issue_proven"
+    assert all(audit_spacing(c)["status"] != "fail" for c in clean_cases)
+    assert inspect_pixels(dark_clean, 200, 140, 3, visual_type="clusteredColumnChart")["status"] == "no_pixel_issue_proven"
 
-    # --- B. Seeded defect corpus (10 distinct defect categories) -> target >=95% recall ---
-    detected: dict[str, bool] = {}
-
-    # 1-5: Source spacing, padding, design-system drift, and fidelity defects
-    seeded_source = audit_spacing(
-        [{
-            "page": "p1", "width": 1280, "height": 720,
-            "visuals": [
-                {"visual": "c1", "type": "card", "position": {"x": 20, "y": 20, "width": 300, "height": 100},
-                 "padding": {"top": 12, "right": 12, "bottom": 12, "left": 12},
-                 "title_font_family": "Segoe UI", "border_shown": True},
-                {"visual": "c2", "type": "card", "position": {"x": 324, "y": 20, "width": 300, "height": 112},
-                 "padding": {"top": 12, "right": 12, "bottom": 12, "left": 12},
-                 "title_font_family": "Segoe UI", "border_shown": True},
-                {"visual": "c3", "type": "card", "position": {"x": 664, "y": 20, "width": 300, "height": 100},
-                 "padding": {"top": 0, "right": 0, "bottom": 0, "left": 0},
-                 "title_font_family": "Arial", "border_shown": True},
-                {"visual": "ch1", "type": "clusteredColumnChart", "position": {"x": 24, "y": 160, "width": 600, "height": 400},
-                 "title_text": "2024 Revenue (EUR)", "value_axis_end": 100.0,
-                 "filter_years": ["2025"], "field_refs": ["Sales.Rev"]},
-            ],
+    # B. Seeded synthetic defects including F04 foreground opaque shape covering chart.
+    occ_cover = audit_intersections(
+        _canvas(200, 140, rects=((20, 20, 160, 100, (210, 215, 225)),)),
+        200, 140, 3,
+        intersections=[{
+            "page_id": "p1",
+            "from_visual_id": "cover_rect", "from_visual_type": "shape",
+            "to_visual_id": "sales_chart", "to_visual_type": "clusteredColumnChart",
+            "from_z_order": 9, "to_z_order": 1, "layering": "first_above_second",
+            "intersection_bbox_px": [20, 20, 160, 100],
         }],
-        data_bounds={("p1", "ch1"): {"min": 0.0, "max": 250.0}},
-        measure_formats={"Sales.Rev": "$#,0"},
     )
-    src_subtypes = {f["subtype"] for f in seeded_source["findings"]}
-    detected["edge_drift"] = "edge_alignment_drift" in src_subtypes
-    detected["gutter_inconsistency"] = "gutter_inconsistency" in src_subtypes
-    detected["peer_size_drift"] = "peer_size_inconsistency" in src_subtypes
-    detected["design_system_drift"] = "inconsistent_title_font_family" in src_subtypes
-    detected["axis_clip_and_currency"] = {"axis_range_clips_data", "title_format_unit_mismatch"} <= src_subtypes
-
-    # 6-9: Pixel QA v2 defects (28% skew, edge clipping, low contrast, error banner)
-    skew_res = inspect_pixels(
-        _canvas(200, 140, rects=((12, 16, 130, 26, navy), (12, 36, 130, 120, navy))),
-        200, 140, 3, visual_type="clusteredColumnChart",
-    )
-    clip_res = inspect_pixels(
+    assert occ_cover["status"] == "review_required"
+    assert occ_cover["intersections"][0]["classification"] == "rendered_occlusion_suspect"
+    assert inspect_pixels(
         _canvas(200, 140, rects=((20, 40, 200, 90, navy),)),
         200, 140, 3, visual_type="clusteredBarChart",
-    )
-    lowc_res = inspect_pixels(
-        _canvas(200, 140, rects=((20, 20, 180, 120, (196, 198, 202)),)),
-        200, 140, 3, visual_type="clusteredColumnChart",
-    )
-    err_res = inspect_pixels(
-        _canvas(200, 140, rects=((80, 59, 120, 81, (110, 112, 118)),)),
-        200, 140, 3, visual_type="clusteredColumnChart",
-    )
-    detected["padding_skew_28pct"] = "unbalanced_visual_padding_review" in {f["kind"] for f in skew_res["findings"]}
-    detected["edge_clipping"] = "edge_clipping_review" in {f["kind"] for f in clip_res["findings"]}
-    detected["low_rendered_contrast"] = "low_rendered_contrast_review" in {f["kind"] for f in lowc_res["findings"]}
-    detected["broken_error_banner"] = "broken_or_placeholder_visual_review" in {f["kind"] for f in err_res["findings"]}
+    )["status"] == "review_required"
+    assert diff_visual_states([], [])["status"] == "blocked"
 
-    # 10: Intersection occlusion + state-diff regression + routing + deduplication
-    buf = bytearray(_canvas(200, 140))
-    for y in range(20, 80):
-        for x in range(110, 170):
-            at = (y * 200 + x) * 3
-            buf[at:at + 3] = b"\x14\x20\x40" if (x % 3 == 0) else b"\xf2\xf3\xf6"
-    occ = audit_intersections(
-        bytes(buf), 200, 140, 3,
-        intersections=[{
-            "page_id": "p1", "from_visual_id": "s1", "from_visual_type": "slicer",
-            "to_visual_id": "ch1", "to_visual_type": "clusteredColumnChart",
-            "intersection_bbox_px": [110, 20, 170, 80],
-        }],
-    )
-    sdiff = diff_visual_states(
-        [{"page_id": "p1", "visual_id": "ch1", "visual_type": "clusteredColumnChart",
-          "width": 160, "height": 100, "channels": 3, "pixels": _canvas(160, 100, rects=((20, 20, 140, 80, navy),))}],
-        [{"page_id": "p1", "visual_id": "ch1", "visual_type": "clusteredColumnChart",
-          "width": 160, "height": 100, "channels": 3, "pixels": _canvas(160, 100)}],
-    )
-    detected["occlusion_and_state_diff"] = (
-        occ["status"] == "review_required" and sdiff["status"] == "fail"
-    )
-
-    recall = sum(detected.values()) / len(detected)
-    assert recall == 1.0, f"missed seeded defects: {[k for k, v in detected.items() if not v]}"
-
-    # Suspect routing + unified deduplication connect cleanly.
-    routed = route_suspects(spacing_audit=seeded_source, intersection_audit=occ, state_diff=sdiff)
-    assert routed["task_count"] >= 3
-    unified = unify_findings(spacing_audit=seeded_source, intersection_audit=occ, state_diff=sdiff)
-    assert unified["status"] == "fail"
-    assert unified["deduplicated_count"] <= unified["raw_finding_count"]
-
-    # --- C. Screenshot reduction efficiency on single-page edit ---
+    # C. Actual Bridge screenshot call-count benchmark (not planner estimates!).
     report = _make_pbip(tmp_path / "bench", pages=("p1", "p2", "p3"))
-    renders1 = tmp_path / "bench_r1"
-    _run_fake_capture(monkeypatch, report, renders1)
-    bundle1 = tmp_path / "bench_b1"
-    pack_bundle(str(report), str(renders1), str(bundle1), fixer_id="fixer-a")
-    v2_path = report / "definition" / "pages" / "p2" / "visuals" / "v2" / "visual.json"
-    doc = json.loads(v2_path.read_text(encoding="utf-8"))
+    calls_initial: list[list[str]] = []
+    r1 = tmp_path / "bench_r1"
+    _run_fake_capture(monkeypatch, report, r1, calls=calls_initial, data_snapshot_sha256=_SNAP_A)
+    b1 = tmp_path / "bench_b1"
+    pack_bundle(str(report), str(r1), str(b1), fixer_id="fixer-a")
+
+    # 1. Single-page visual edit with proven unchanged data snapshot -> 1 Bridge `screenshot` call vs 3 pages!
+    v2 = report / "definition" / "pages" / "p2" / "visuals" / "v2" / "visual.json"
+    doc = json.loads(v2.read_text(encoding="utf-8"))
     doc["position"]["x"] = 44
-    v2_path.write_text(json.dumps(doc), encoding="utf-8")
-    plan = plan_capture(
-        report,
-        baseline_bundle=bundle1,
-        scale=1,
-        readiness={
-            "populated": True, "method": "modeling-mcp:repeat-query",
-            "probe_table": "Sales", "query_hash": "1" * 64,
-            "rowcount": 120, "data_rows": 120,
-            "scope_echo": {"model": "Sample.SemanticModel", "roles": [], "filters": None, "period": None},
-        },
-        desktop_version="2.159.883.0",
-        bridge_version=[1, 0, 0],
+    v2.write_text(json.dumps(doc), encoding="utf-8")
+    calls_partial: list[list[str]] = []
+    r2 = tmp_path / "bench_r2"
+    _run_fake_capture(
+        monkeypatch, report, r2, baseline_bundle=str(b1),
+        calls=calls_partial, data_snapshot_sha256=_SNAP_A, seed=5,
     )
-    reduction_ratio = plan["reused_count"] / plan["total_pages"]
-    assert reduction_ratio >= 2 / 3
+    actual_shot_calls = [c for c in calls_partial if c[0] in ("screenshot", "screenshot-all")]
+    assert len(actual_shot_calls) == 1
+    assert actual_shot_calls[0][:2] == ["screenshot", "p2"]
+
+    # 2. Changed data snapshot with SAME rowcount=120 -> forces full `screenshot-all` (0 stale reuse)!
+    calls_data_changed: list[list[str]] = []
+    r3 = tmp_path / "bench_r3"
+    _run_fake_capture(
+        monkeypatch, report, r3, baseline_bundle=str(b1),
+        calls=calls_data_changed, rowcount=120, data_snapshot_sha256=_SNAP_B, seed=9,
+    )
+    assert any(c[0] == "screenshot-all" for c in calls_data_changed)

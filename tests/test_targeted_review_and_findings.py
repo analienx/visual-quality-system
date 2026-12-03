@@ -14,10 +14,10 @@ from vqs.visual.regions import build_regions
 from vqs.visual.risk import SUSPECT_ROUTING_VERSION, route_suspects
 
 
-def test_all_eight_specialists_registered_with_unique_codes_and_checks():
-    assert len(ALL_SPECIALISTS) == 8
+def test_all_nine_specialists_registered_with_unique_codes_and_checks():
+    assert len(ALL_SPECIALISTS) == 9
     codes = [s.code for s in ALL_SPECIALISTS]
-    assert len(set(codes)) == 8
+    assert len(set(codes)) == 9
     for expected in (
         "kpi_clipping",
         "table_matrix_overflow",
@@ -27,6 +27,7 @@ def test_all_eight_specialists_registered_with_unique_codes_and_checks():
         "legibility_contrast",
         "occlusion_conflict",
         "broken_visual_state",
+        "interaction_response",
     ):
         spec = specialist_by_code(expected)
         assert spec is not None
@@ -63,6 +64,11 @@ def test_route_suspects_sends_only_flagged_visuals_and_skips_benign_layering():
                  "classification": "rendered_occlusion_suspect", "severity": "review"},
             ],
         },
+        state_diff={
+            "findings": [
+                {"page_id": "p1", "visual_id": "v_frozen", "subtype": "unexpectedly_frozen_visual", "severity": "review"},
+            ],
+        },
     )
     assert routing["schema"] == SUSPECT_ROUTING_VERSION
     pairs = {(t["visual_id"], t["specialist"]) for t in routing["tasks"]}
@@ -76,6 +82,7 @@ def test_route_suspects_sends_only_flagged_visuals_and_skips_benign_layering():
         ("v_err", "broken_visual_state"),
         ("v_tbl", "table_matrix_overflow"),
         ("chart1", "occlusion_conflict"),
+        ("v_frozen", "interaction_response"),
     } == pairs
     # Highest-severity fail task comes first.
     assert routing["tasks"][0]["visual_id"] == "v_axis"
@@ -141,6 +148,80 @@ def test_adaptive_port_executes_routed_tasks_and_deduplicates_via_cache(tmp_path
     assert provider.calls == 1
     assert port2.last_specialist_evidence["reviews"][0]["cached"] is True
     assert cache.stats()["hits"] == 1
+
+
+def test_f03_review_cache_never_reuses_fallback_model_b_answer_for_requested_model_a(tmp_path):
+    """F03 exact reproduction: first call requests Model A, provider falls back to Model B.
+    Second call requests Model A -> MUST NOT reuse Model B's cached answer!
+    """
+    _report, bundle = _scene_bundle(tmp_path)
+    regions_dir = tmp_path / "regions"
+    build_regions(str(bundle), str(regions_dir))
+    manifest = json.loads((regions_dir / "regions.json").read_text(encoding="utf-8"))
+    first = manifest["regions"][0]
+    routed = [(first["page_id"], first["visual_id"], "padding_asymmetry")]
+
+    class _FallbackThenPrimaryProvider:
+        model = "model-a"
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def review_task(self, task, _page, _crop):
+            self.calls += 1
+            actual = "model-b" if self.calls == 1 else "model-a"
+            answer = {
+                check: {
+                    "verdict": "pass",
+                    "observed_symptom": False,
+                    "observation": f"Review from {actual} for {check}.",
+                    "visible_evidence": f"Evidence observed by {actual}.",
+                    "location_hint": "Center plot",
+                    "severity_proposal": "none",
+                    "repair_hypothesis": None,
+                    "cannot_establish": [],
+                }
+                for check in task.checks
+            }
+            return {
+                "answer": answer,
+                "receipt": {
+                    "task_id": task.task_id,
+                    "provider": "fake",
+                    "actual_model": actual,
+                    "model_provenance": "provider_runtime_event",
+                    "effort": "high",
+                },
+            }
+
+    provider = _FallbackThenPrimaryProvider()
+    cache = ReviewDeduplicationCache(tmp_path / "cache-f03.json")
+
+    port1 = AdaptiveVisualReviewPort(
+        regions_dir=str(regions_dir), provider=provider, routed_tasks=routed, cache=cache,
+    )
+    port1.review(str(bundle))
+    assert provider.calls == 1
+    assert port1.last_specialist_evidence["reviews"][0]["receipt"]["actual_model"] == "model-b"
+    assert port1.last_specialist_evidence["reviews"][0]["model_mismatch_fallback"] is True
+
+    # Second call still requests model-a: MUST miss cache and call provider again!
+    port2 = AdaptiveVisualReviewPort(
+        regions_dir=str(regions_dir), provider=provider, routed_tasks=routed, cache=cache,
+    )
+    port2.review(str(bundle))
+    assert provider.calls == 2
+    assert port2.last_specialist_evidence["reviews"][0]["receipt"]["actual_model"] == "model-a"
+    assert port2.last_specialist_evidence["reviews"][0].get("cached") is not True
+
+    # Third call requesting model-a now hits model-a's own cached entry cleanly!
+    port3 = AdaptiveVisualReviewPort(
+        regions_dir=str(regions_dir), provider=provider, routed_tasks=routed, cache=cache,
+    )
+    port3.review(str(bundle))
+    assert provider.calls == 2
+    assert port3.last_specialist_evidence["reviews"][0]["cached"] is True
+    assert port3.last_specialist_evidence["reviews"][0]["receipt"]["actual_model"] == "model-a"
 
 
 def test_muse_page_composition_slim_mode_validates_three_checks():

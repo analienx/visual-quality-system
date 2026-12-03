@@ -66,9 +66,50 @@ def diff_visual_states(
         raise ValueError("before_crops and after_crops have mismatched visual sets")
 
     expected_set = set(expected_filtered_targets)
+    present_visual_ids = {vid for _, vid in before_map}
+    missing_expected = sorted(
+        vid for vid in expected_set if vid != source_visual_id and vid not in present_visual_ids
+    )
+    if not before_map:
+        return {
+            "schema": SCHEMA,
+            "status": "blocked",
+            "reason": "no visual crops supplied for state comparison",
+            "source_visual_id": source_visual_id,
+            "visual_count": 0,
+            "changed_count": 0,
+            "unchanged_count": 0,
+            "missing_expected_targets": missing_expected,
+            "changed_targets": [],
+            "visuals": [],
+            "findings": [{
+                "page_id": "*",
+                "visual_id": None,
+                "category": "state_regression",
+                "subtype": "missing_state_diff_evidence",
+                "severity": "blocked",
+                "evidence_basis": "measured_pixel_signal",
+                "detail": "State diff received zero visual crops; missing evidence cannot be classified as clean.",
+                "measured_discrepancy": {"missing_expected_targets": missing_expected},
+                "remediation_hint": "Capture verified before/after visual crops before certifying interaction state.",
+            }],
+        }
+
     results: list[dict[str, Any]] = []
     findings: list[dict[str, Any]] = []
     changed_targets: list[dict[str, str]] = []
+    for missing_vid in missing_expected:
+        findings.append({
+            "page_id": "*",
+            "visual_id": missing_vid,
+            "category": "state_regression",
+            "subtype": "missing_expected_state_target",
+            "severity": "blocked",
+            "evidence_basis": "measured_pixel_signal",
+            "detail": f"Expected cross-filter target {missing_vid} is absent from state-diff crops.",
+            "measured_discrepancy": {"missing_target": missing_vid},
+            "remediation_hint": "Include all expected cross-filter targets in before/after crop evidence.",
+        })
 
     for key in sorted(before_map):
         page_id, visual_id = key
@@ -147,6 +188,7 @@ def diff_visual_states(
 
     status = (
         "fail" if any(f["severity"] == "fail" for f in findings)
+        else "blocked" if any(f["severity"] == "blocked" for f in findings)
         else "review_required" if findings
         else "clean"
     )
@@ -157,6 +199,7 @@ def diff_visual_states(
         "visual_count": len(results),
         "changed_count": len(changed_targets),
         "unchanged_count": len(results) - len(changed_targets),
+        "missing_expected_targets": missing_expected,
         "changed_targets": changed_targets,
         "visuals": results,
         "findings": findings,

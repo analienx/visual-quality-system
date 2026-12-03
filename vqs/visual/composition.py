@@ -92,19 +92,36 @@ def _extract_padding(vco: Any) -> dict[str, float | None]:
 
 
 def _extract_filter_years(filter_config: Any) -> list[str]:
+    """Extract 4-digit years ONLY from positive inclusion filters (skip Not/Exclude/non-equality)."""
     years: set[str] = set()
 
     def walk(node: Any, depth: int) -> None:
         if depth > 14:
             return
         if isinstance(node, dict):
+            # Skip inverted/exclusion filter entries and negated AST subtrees.
+            if node.get("isInvertedSelectionMode") is True:
+                return
+            if str(node.get("type", "")).casefold() == "exclude":
+                return
+            if "Not" in node:
+                return
+            if "Comparison" in node and isinstance(node["Comparison"], dict):
+                comp = node["Comparison"]
+                # ComparisonKind 0 == Equal; skip GreaterThan/LessThan/NotEqual ranges.
+                if comp.get("ComparisonKind") not in (0, None):
+                    return
+                walk(comp.get("Right"), depth + 1)
+                return
             lit = node.get("Literal")
             if isinstance(lit, dict) and isinstance(lit.get("Value"), str):
                 text = lit["Value"].strip().strip("'")
                 for match in _YEAR_RE.findall(text):
                     years.add(match)
                 return
-            for child in node.values():
+            for key, child in node.items():
+                if key == "Not":
+                    continue
                 walk(child, depth + 1)
         elif isinstance(node, list):
             for child in node:

@@ -443,6 +443,84 @@ def _check_outer_layout(
                     ))
 
     metrics["row_gutters"] = row_gutter_records
+
+    # 3b. Vertical column-band gutters (F08: support both horizontal AND vertical gutters).
+    col_gutter_records: list[dict[str, Any]] = []
+    for group_name, members in by_group.items():
+        sorted_x = sorted(members, key=lambda it: (it["rect"]["x"], it["rect"]["y"]))
+        col_bands: list[list[dict[str, Any]]] = []
+        for it in sorted_x:
+            placed = False
+            for cband in col_bands:
+                ref = cband[0]["rect"]
+                ov = _overlap_1d(ref["x"], ref["right"], it["rect"]["x"], it["rect"]["right"])
+                min_w = min(ref["width"], it["rect"]["width"])
+                if min_w > 0 and ov * 2 >= min_w:
+                    cband.append(it)
+                    placed = True
+                    break
+            if not placed:
+                col_bands.append([it])
+
+        for cband in col_bands:
+            cband.sort(key=lambda it: it["rect"]["y"])
+            vgaps: list[tuple[str, str, float]] = []
+            for top_it, bot_it in pairwise(cband):
+                if _boxes_overlap(top_it["rect"], bot_it["rect"]):
+                    continue
+                gap = float(bot_it["rect"]["y"] - top_it["rect"]["bottom"])
+                if gap < 0:
+                    continue
+                vgaps.append((top_it["visual"], bot_it["visual"], gap))
+                if gap < min_gutter - 1e-6:
+                    findings.append(_finding(
+                        page_id=page_id,
+                        visual_id=bot_it["visual"],
+                        related_visuals=[top_it["visual"]],
+                        category="outer_layout",
+                        subtype="tight_visual_gutter",
+                        severity=gutter_min_sev,
+                        evidence_basis=gutter_min_basis,
+                        detail=(
+                            f"Vertical gutter between {top_it['visual']} and {bot_it['visual']} "
+                            f"is only {gap:.1f}px (< {min_gutter:.1f}px)."
+                        ),
+                        measured={"axis": "vertical", "gap_px": round(gap, 2), "min_gutter_px": min_gutter},
+                        remediation_hint="Increase vertical gutter between stacked visuals.",
+                    ))
+            if len(vgaps) >= 2:
+                vals = [g[2] for g in vgaps]
+                spread = max(vals) - min(vals)
+                col_gutter_records.append({
+                    "group": group_name,
+                    "visuals": [it["visual"] for it in cband],
+                    "gaps_px": [round(v, 2) for v in vals],
+                })
+                if spread > max_gutter_var + 1e-6:
+                    subtype = "visual_group_gutter_inconsistency" if group_name else "gutter_inconsistency"
+                    findings.append(_finding(
+                        page_id=page_id,
+                        visual_id=cband[0]["visual"],
+                        related_visuals=[it["visual"] for it in cband[1:]],
+                        category="outer_layout",
+                        subtype=subtype,
+                        severity=gutter_var_sev,
+                        evidence_basis=gutter_var_basis,
+                        detail=(
+                            f"Column vertical gutters vary by {spread:.1f}px across {len(cband)} visuals "
+                            f"({[round(v, 1) for v in vals]})."
+                        ),
+                        measured={
+                            "axis": "vertical",
+                            "group": group_name,
+                            "gaps_px": [round(v, 2) for v in vals],
+                            "spread_px": round(spread, 2),
+                            "max_variance_px": max_gutter_var,
+                        },
+                        remediation_hint="Distribute stacked visuals evenly across the column band.",
+                    ))
+
+    metrics["column_gutters"] = col_gutter_records
     return findings, metrics
 
 
@@ -804,15 +882,67 @@ def audit_spacing(
         else "review_required" if all_findings
         else "clean"
     )
+    unchecked_fidelity: list[str] = []
+    if not data_bounds:
+        unchecked_fidelity.append("axis_range_clips_data")
+    if not measure_formats:
+        unchecked_fidelity.append("title_format_unit_mismatch")
     return {
         "schema": SCHEMA,
         "source_sha256": source_sha256,
         "status": overall,
         "policy_enforced": bool(rules),
         "finding_count": len(all_findings),
+        "fidelity_coverage": {
+            "data_bounds_supplied": bool(data_bounds),
+            "data_bounds_checked_visuals": len(data_bounds or {}),
+            "measure_formats_supplied": bool(measure_formats),
+            "measure_formats_count": len(measure_formats or {}),
+            "unchecked_fidelity_rules": unchecked_fidelity,
+        },
         "pages": page_summaries,
         "findings": all_findings,
     }
+
+
+def _load_tmdl_measure_formats(report_path: Path) -> dict[str, str]:
+    """Extract Table.Measure / Table.Column formatString declarations from local TMDL."""
+    from ..pbir import _resolve_model_dir
+
+    model_dir, _rule, _detail = _resolve_model_dir(report_path)
+    if model_dir is None:
+        return {}
+    tables_dir = model_dir / "tables"
+    if not tables_dir.is_dir():
+        tables_dir = model_dir / "definition" / "tables"
+    if not tables_dir.is_dir():
+        return {}
+    formats: dict[str, str] = {}
+    for tmdl in sorted(tables_dir.glob("*.tmdl")):
+        try:
+            text = tmdl.read_text(encoding="utf-8-sig")
+        except OSError:
+            continue
+        table_name: str | None = None
+        current_member: str | None = None
+        for raw_line in text.splitlines():
+            stripped = raw_line.strip()
+            if not stripped or stripped.startswith("///"):
+                continue
+            if not raw_line.startswith(("\t", " ")):
+                if stripped.startswith("table "):
+                    table_name = stripped[6:].strip().strip("'")
+                    current_member = None
+                continue
+            if stripped.startswith(("measure ", "column ")):
+                rest = stripped.split(" ", 1)[1]
+                name_part = rest.split("=", 1)[0].strip().strip("'")
+                current_member = name_part or None
+            elif stripped.startswith("formatString:") and table_name and current_member:
+                fmt = stripped.split(":", 1)[1].strip().strip('"').strip("'")
+                if fmt:
+                    formats[f"{table_name}.{current_member}"] = fmt
+    return formats
 
 
 def audit_report_spacing(
@@ -822,7 +952,13 @@ def audit_report_spacing(
     data_bounds: Mapping[tuple[str, str], Mapping[str, float]] | None = None,
     measure_formats: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Read PBIR report files and run the full deterministic G0 spacing/fidelity audit."""
+    """Read PBIR report files and run the full deterministic G0 spacing/fidelity audit.
+
+    Automatically loads TMDL measure format strings from the declared sibling
+    semantic model when ``measure_formats`` is not explicitly supplied, and
+    reports explicit ``fidelity_coverage`` so unchecked DAX bounds are never
+    silently omitted.
+    """
     from ..pbir import read_report_files, source_digest
     from .composition import composition_facts
 
@@ -830,10 +966,18 @@ def audit_report_spacing(
     found = read_report_files(report_path)
     digest = source_digest(report_path)
     pages = composition_facts(found)
-    return audit_spacing(
+    if measure_formats is not None:
+        effective_formats = dict(measure_formats)
+        formats_source = "explicit"
+    else:
+        effective_formats = _load_tmdl_measure_formats(report_path)
+        formats_source = "tmdl_local_model" if effective_formats else "not_supplied"
+    result = audit_spacing(
         pages,
         source_sha256=digest,
         policy=policy,
         data_bounds=data_bounds,
-        measure_formats=measure_formats,
+        measure_formats=effective_formats or None,
     )
+    result["fidelity_coverage"]["measure_formats_source"] = formats_source
+    return result

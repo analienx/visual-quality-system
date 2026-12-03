@@ -15,7 +15,7 @@ from typing import Any
 
 from ..visual.regions import RegionError, verify_regions
 from .bundle import verify as verify_bundle
-from .cache import ReviewDeduplicationCache, review_cache_key
+from .cache import ReviewDeduplicationCache, review_cache_key, specialist_prompt_sha256
 from .contracts import SpecialistTask, validate_answer
 from .port import ReviewError, review_bundle
 from .specialists import specialist_by_code, specialist_for_type
@@ -97,18 +97,29 @@ class AdaptiveVisualReviewPort:
                     or crop.resolve().parent != region_root):
                 raise ReviewError("specialist image path escapes sealed evidence")
             cached_hit: dict[str, Any] | None = None
-            cache_key: str | None = None
-            provider_model = getattr(self.provider, "model", None)
-            if self.cache is not None and isinstance(provider_model, str) and provider_model.strip():
-                cache_key = review_cache_key(
+            requested_model = getattr(self.provider, "model", None)
+            spec_obj = specialist_by_code(task.specialist)
+            prompt_sha = (
+                specialist_prompt_sha256(spec_obj.prompt, spec_obj.checks)
+                if spec_obj is not None else None
+            )
+            if (self.cache is not None
+                    and isinstance(requested_model, str)
+                    and requested_model.strip()):
+                lookup_key = review_cache_key(
                     image_sha256=task.page_image_sha256,
                     crop_sha256=task.crop_image_sha256,
                     specialist=task.specialist,
                     prompt_version=task.prompt_version,
-                    model_id=provider_model,
+                    prompt_sha256=prompt_sha,
+                    source_sha256=task.source_sha256,
+                    page_id=task.page_id,
+                    visual_id=task.visual_id,
+                    visual_type=task.visual_type,
+                    model_id=requested_model.strip(),
                     effort="high",
                 )
-                cached_hit = self.cache.get(cache_key)
+                cached_hit = self.cache.get(lookup_key, expected_model=requested_model.strip())
             if cached_hit is not None:
                 delivered = cached_hit["payload"]
             else:
@@ -138,18 +149,27 @@ class AdaptiveVisualReviewPort:
                     or (cached_hit is None and receipt.get("task_id") != task.task_id)
                     or receipt.get("model_provenance") != "provider_runtime_event"
                     or receipt.get("effort") != "high"
-                    or not isinstance(receipt.get("actual_model"), str)):
+                    or not isinstance(receipt.get("actual_model"), str)
+                    or not receipt["actual_model"].strip()):
                 raise ReviewError("specialist actual model/effort identity not attested")
+            actual_model = receipt["actual_model"].strip()
             if cached_hit is None and self.cache is not None:
-                put_key = cache_key or review_cache_key(
+                # Always key stored cache entries by the ACTUAL attested model,
+                # never by a different requested model when the provider fell back.
+                actual_key = review_cache_key(
                     image_sha256=task.page_image_sha256,
                     crop_sha256=task.crop_image_sha256,
                     specialist=task.specialist,
                     prompt_version=task.prompt_version,
-                    model_id=receipt["actual_model"],
+                    prompt_sha256=prompt_sha,
+                    source_sha256=task.source_sha256,
+                    page_id=task.page_id,
+                    visual_id=task.visual_id,
+                    visual_type=task.visual_type,
+                    model_id=actual_model,
                     effort="high",
                 )
-                self.cache.put(put_key, {"answer": delivered["answer"], "receipt": receipt})
+                self.cache.put(actual_key, {"answer": delivered["answer"], "receipt": receipt})
             evidence_entry = {
                 "task_id": task.task_id, "page_id": task.page_id,
                 "visual_id": task.visual_id, "source_sha256": task.source_sha256,
@@ -158,6 +178,9 @@ class AdaptiveVisualReviewPort:
                 "specialist": task.specialist, "prompt_version": task.prompt_version,
                 "response": answer, "receipt": receipt,
             }
+            if (isinstance(requested_model, str) and requested_model.strip()
+                    and actual_model != requested_model.strip()):
+                evidence_entry["model_mismatch_fallback"] = True
             if cached_hit is not None:
                 evidence_entry["cached"] = True
                 evidence_entry["cached_from_payload_sha256"] = cached_hit["cached_from_payload_sha256"]

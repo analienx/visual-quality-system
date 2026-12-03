@@ -195,6 +195,8 @@ def route_suspects(
                 _add(pid, vid, "legibility_contrast", sev, f"state_diff:{subtype}")
             elif "scrollbar" in subtype:
                 _add(pid, vid, "table_matrix_overflow", sev, f"state_diff:{subtype}")
+            elif subtype == "unexpectedly_frozen_visual":
+                _add(pid, vid, "interaction_response", sev, f"state_diff:{subtype}")
 
     ordered = sorted(
         tasks_by_key.values(),

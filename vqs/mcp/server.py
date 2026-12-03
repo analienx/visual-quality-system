@@ -172,6 +172,25 @@ def _dispatch(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             except ValueError as exc:
                 return pipeline.blocked_envelope("vqs.run", [str(exc)])
         return run_workflow(config=config, **run_params)
+    if name == "vqs_visual_qa":
+        from vqs.source_paths import resolve_project_input
+
+        report = arguments["report_dir"]
+        if Path(report).exists():
+            try:
+                report, _ = resolve_project_input(report, None)
+            except ValueError as exc:
+                return pipeline.blocked_envelope("vqs.visual_qa", [str(exc)])
+        vqa_params = {
+            k: v for k, v in arguments.items()
+            if k in (
+                "bundle_dir", "regions_dir", "baseline_bundle",
+                "spacing_policy", "pixel_policy", "data_bounds",
+                "measure_formats", "cache_path", "scale",
+                "desktop_version", "viewport", "data_snapshot_sha256",
+            ) and v is not None
+        }
+        return pipeline.visual_qa_report(report, **vqa_params)
     return pipeline.run_status_report(arguments["run_root"],
                                       arguments["run_id"])
 

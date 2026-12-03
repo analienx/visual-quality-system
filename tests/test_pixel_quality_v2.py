@@ -129,40 +129,77 @@ def test_table_scrollbar_and_trailing_dead_column_detected():
     assert "table_trailing_dead_space_review" in {f["kind"] for f in res_dead["findings"]}
 
 
-def test_intersection_audit_separates_benign_background_card_from_data_occlusion():
-    # Page canvas 200x140: flat pastel background card under a KPI vs dense striped collision.
+def test_f04_intersection_audit_catches_foreground_opaque_shape_covering_chart():
+    """F04 exact reproduction: an opaque decorative shape with HIGHER z-order covering a
+    chart has transition_rate == 0.0 and MUST be flagged rendered_occlusion_suspect,
+    while a decorative card strictly BEHIND a KPI remains decorative_layering_benign.
+    """
     canvas = _canvas(200, 140, rects=(
-        (10, 10, 90, 60, (225, 232, 245)),  # flat decorative card surface
+        (10, 10, 90, 60, (225, 232, 245)),   # flat decorative background behind KPI
+        (110, 20, 180, 90, (200, 210, 225)), # opaque foreground shape covering chart -> 0 transitions!
     ))
-    # Paint dense alternating vertical strokes in second intersection (110..170, 20..80).
-    buf = bytearray(canvas)
-    for y in range(20, 80):
-        for x in range(110, 170):
-            color = b"\x14\x20\x40" if (x % 3 == 0) else b"\xf2\xf3\xf6"
-            at = (y * 200 + x) * 3
-            buf[at:at + 3] = color
     res = audit_intersections(
-        bytes(buf), 200, 140, 3,
+        canvas, 200, 140, 3,
         intersections=[
+            # 1. Legitimate background card strictly behind KPI (from_z=1 < to_z=5, contains KPI).
             {
                 "page_id": "p1",
                 "from_visual_id": "bg_shape", "from_visual_type": "shape",
                 "to_visual_id": "kpi1", "to_visual_type": "card",
+                "from_z_order": 1, "to_z_order": 5,
+                "layering": "second_above_first",
+                "from_bbox_px": [10, 10, 90, 60],
+                "to_bbox_px": [15, 15, 85, 55],
                 "intersection_bbox_px": [15, 15, 85, 55],
             },
+            # 2. Opaque foreground shape ON TOP of chart (from_z=10 > to_z=1), transition_rate == 0.0!
             {
                 "page_id": "p1",
-                "from_visual_id": "slicer1", "from_visual_type": "slicer",
+                "from_visual_id": "cover_shape", "from_visual_type": "shape",
                 "to_visual_id": "chart1", "to_visual_type": "clusteredColumnChart",
-                "intersection_bbox_px": [110, 20, 170, 80],
+                "from_z_order": 10, "to_z_order": 1,
+                "layering": "first_above_second",
+                "from_bbox_px": [110, 20, 180, 90],
+                "to_bbox_px": [110, 20, 180, 90],
+                "intersection_bbox_px": [110, 20, 180, 90],
+            },
+            # 3. Unknown z-order overlap -> must fail closed as suspect, never benign pass!
+            {
+                "page_id": "p1",
+                "from_visual_id": "mystery_shape", "from_visual_type": "shape",
+                "to_visual_id": "chart2", "to_visual_type": "barChart",
+                "layering": "z_order_unknown",
+                "intersection_bbox_px": [110, 20, 180, 90],
             },
         ],
     )
     assert res["schema"] == INTERSECTION_SCHEMA
     assert res["status"] == "review_required"
-    by_pair = {(r["from_visual_id"], r["to_visual_id"]): r["classification"] for r in res["intersections"]}
-    assert by_pair[("bg_shape", "kpi1")] == "decorative_layering_benign"
-    assert by_pair[("slicer1", "chart1")] == "rendered_occlusion_suspect"
+    by_pair = {(r["from_visual_id"], r["to_visual_id"]): r for r in res["intersections"]}
+    assert by_pair[("bg_shape", "kpi1")]["classification"] == "decorative_layering_benign"
+    assert by_pair[("cover_shape", "chart1")]["transition_rate"] == 0.0
+    assert by_pair[("cover_shape", "chart1")]["classification"] == "rendered_occlusion_suspect"
+    assert by_pair[("cover_shape", "chart1")]["reason"] == "foreground_decorative_covers_data_visual"
+    assert by_pair[("mystery_shape", "chart2")]["classification"] == "rendered_occlusion_suspect"
+    assert by_pair[("mystery_shape", "chart2")]["reason"] == "z_order_unknown_or_tied"
+
+
+def test_f06_empty_state_diff_and_missing_expected_targets_block_never_clean():
+    """F06 exact reproduction: empty crops or missing expected targets must return blocked."""
+    empty_res = diff_visual_states([], [], expected_filtered_targets=["ch1"])
+    assert empty_res["status"] == "blocked"
+    assert empty_res["missing_expected_targets"] == ["ch1"]
+
+    navy = (20, 45, 100)
+    clean_chart = _canvas(160, 100, rects=((20, 20, 140, 80, navy),))
+    partial = [{"page_id": "p1", "visual_id": "slicer1", "visual_type": "slicer",
+                "width": 160, "height": 100, "channels": 3, "pixels": clean_chart}]
+    missing_res = diff_visual_states(
+        partial, partial, source_visual_id="slicer1", expected_filtered_targets=["missing_chart"],
+    )
+    assert missing_res["status"] == "blocked"
+    assert missing_res["missing_expected_targets"] == ["missing_chart"]
+    assert any(f["subtype"] == "missing_expected_state_target" for f in missing_res["findings"])
 
 
 def test_state_diff_detects_unexpectedly_frozen_visual_and_interaction_blank_regression():

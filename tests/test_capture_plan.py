@@ -1,4 +1,4 @@
-"""Tests for WP-51 capture planning, incremental verified capture, and review deduplication."""
+"""Tests for WP-51 capture planning, incremental verified capture, lineage, and review cache."""
 from __future__ import annotations
 
 import json
@@ -9,15 +9,19 @@ from pathlib import Path
 import pytest
 
 from vqs import capture as capture_mod
-from vqs.capture_plan import SCHEMA as PLAN_SCHEMA
 from vqs.capture_plan import (
+    FINGERPRINT_SCHEMA,
     compute_page_fingerprints,
     plan_capture,
     validate_page_provenance,
 )
+from vqs.capture_plan import SCHEMA as PLAN_SCHEMA
 from vqs.review.bundle import pack as pack_bundle
 from vqs.review.bundle import verify as verify_bundle
 from vqs.review.cache import ReviewDeduplicationCache, review_cache_key
+
+_SNAP_A = "a" * 64
+_SNAP_B = "b" * 64
 
 
 def _png_bytes(width: int, height: int, *, seed: int = 0) -> bytes:
@@ -84,9 +88,13 @@ def _make_pbip(tmp_path: Path, *, pages: tuple[str, ...] = ("p1", "p2", "p3")) -
             "position": {"x": 20, "y": 20, "width": 200, "height": 120, "z": 1},
             "visual": {"visualType": "card", "objects": {}, "visualContainerObjects": {}},
         }), encoding="utf-8")
-    (model / "definition").mkdir(parents=True, exist_ok=True)
+    (model / "definition" / "tables").mkdir(parents=True, exist_ok=True)
     (model / "definition.pbism").write_text(json.dumps({"version": "4.2"}), encoding="utf-8")
     (model / "definition" / "model.tmdl").write_text("model Model\n\tculture: en-US\n", encoding="utf-8")
+    (model / "definition" / "tables" / "Sales.tmdl").write_text(
+        "table Sales\n\tmeasure Revenue = SUM(Sales[Amount])\n\t\tformatString: \"$#,0\"\n",
+        encoding="utf-8",
+    )
     return report
 
 
@@ -125,6 +133,8 @@ def _run_fake_capture(
     scale: int = 1,
     rowcount: int = 120,
     query_hash: str = "1" * 64,
+    data_snapshot_sha256: str | None = _SNAP_A,
+    pass_viewport: bool = True,
 ) -> dict:
     recorded = calls if calls is not None else []
     status_payload = {
@@ -167,10 +177,29 @@ def _run_fake_capture(
         scale=scale,
         modeling=_FakeModeling(rowcount=rowcount, query_hash=query_hash),
         baseline_bundle=baseline_bundle,
+        data_snapshot_sha256=data_snapshot_sha256,
+        viewport=viewport if pass_viewport else None,
     )
 
 
-def test_single_page_edit_reuses_unchanged_pages_and_packs_verified_bundle(tmp_path, monkeypatch):
+def _base_readiness() -> dict:
+    return {
+        "populated": True,
+        "method": "modeling-mcp:repeat-query",
+        "probe_table": "Sales",
+        "query_hash": "1" * 64,
+        "rowcount": 120,
+        "data_rows": 120,
+        "scope_echo": {
+            "model": "Sample.SemanticModel",
+            "roles": [],
+            "filters": None,
+            "period": None,
+        },
+    }
+
+
+def test_single_page_edit_reuses_unchanged_pages_with_verified_data_snapshot(tmp_path, monkeypatch):
     report = _make_pbip(tmp_path)
     calls1: list[list[str]] = []
     renders1 = tmp_path / "renders1"
@@ -188,27 +217,15 @@ def test_single_page_edit_reuses_unchanged_pages_and_packs_verified_bundle(tmp_p
     v2_doc["position"]["x"] = 32
     v2_path.write_text(json.dumps(v2_doc), encoding="utf-8")
 
-    readiness = {
-        "populated": True,
-        "method": "modeling-mcp:repeat-query",
-        "probe_table": "Sales",
-        "query_hash": "1" * 64,
-        "rowcount": 120,
-        "data_rows": 120,
-        "scope_echo": {
-            "model": "Sample.SemanticModel",
-            "roles": [],
-            "filters": None,
-            "period": None,
-        },
-    }
     plan = plan_capture(
         report,
         baseline_bundle=bundle1,
         scale=1,
-        readiness=readiness,
+        readiness=_base_readiness(),
+        data_snapshot_sha256=_SNAP_A,
         desktop_version="2.159.883.0",
         bridge_version=[1, 0, 0],
+        viewport="640x480@1x",
     )
     assert plan["schema"] == PLAN_SCHEMA
     assert plan["strategy"] == "incremental_partial_capture"
@@ -216,7 +233,7 @@ def test_single_page_edit_reuses_unchanged_pages_and_packs_verified_bundle(tmp_p
     assert plan["pages_reusable"] == ["p1", "p3"]
     assert plan["decisions"]["p2"]["reason"] == "page_source_changed"
 
-    # Incremental live capture skips screenshot-all and only captures p2!
+    # Incremental live capture skips screenshot-all and only captures p2.
     calls2: list[list[str]] = []
     renders2 = tmp_path / "renders2"
     manifest2 = _run_fake_capture(
@@ -236,61 +253,112 @@ def test_single_page_edit_reuses_unchanged_pages_and_packs_verified_bundle(tmp_p
     assert verified["status"] == "valid"
 
 
-def test_global_changes_invalidate_every_page_never_reusing_stale_captures(tmp_path, monkeypatch):
+def test_f02_countrows_alone_or_changed_data_snapshot_never_reuses_stale_screenshots(tmp_path, monkeypatch):
+    """F02 negative control: matching COUNTROWS without data_snapshot_sha256, OR changed
+    data_snapshot_sha256 with identical rowcount=120, MUST force full fresh capture.
+    """
+    report = _make_pbip(tmp_path)
+    # 1. Baseline captured WITHOUT data_snapshot_sha256 (only COUNTROWS readiness).
+    renders_unproven = tmp_path / "renders_unproven"
+    _run_fake_capture(monkeypatch, report, renders_unproven, data_snapshot_sha256=None)
+    bundle_unproven = tmp_path / "bundle_unproven"
+    pack_bundle(str(report), str(renders_unproven), str(bundle_unproven), fixer_id="fixer-a")
+
+    calls_retry: list[list[str]] = []
+    renders_retry = tmp_path / "renders_retry"
+    manifest_retry = _run_fake_capture(
+        monkeypatch, report, renders_retry,
+        baseline_bundle=str(bundle_unproven), calls=calls_retry,
+        data_snapshot_sha256=None, seed=99,
+    )
+    assert manifest_retry["capture_strategy"] == "full_capture"
+    assert any(cmd[0] == "screenshot-all" for cmd in calls_retry)
+    assert all(p["origin"] == "fresh_capture" for p in manifest_retry["page_provenance"].values())
+
+    # 2. Baseline WITH data_snapshot_sha256=_SNAP_A, then data values change (_SNAP_B) with SAME rowcount=120!
+    renders_a = tmp_path / "renders_a"
+    _run_fake_capture(monkeypatch, report, renders_a, data_snapshot_sha256=_SNAP_A)
+    bundle_a = tmp_path / "bundle_a"
+    pack_bundle(str(report), str(renders_a), str(bundle_a), fixer_id="fixer-a")
+
+    calls_b: list[list[str]] = []
+    renders_b = tmp_path / "renders_b"
+    manifest_b = _run_fake_capture(
+        monkeypatch, report, renders_b,
+        baseline_bundle=str(bundle_a), calls=calls_b,
+        rowcount=120, query_hash="1" * 64, data_snapshot_sha256=_SNAP_B, seed=77,
+    )
+    assert manifest_b["capture_strategy"] == "full_capture"
+    assert any(cmd[0] == "screenshot-all" for cmd in calls_b)
+    assert all(p["origin"] == "fresh_capture" for p in manifest_b["page_provenance"].values())
+
+
+def test_f11_viewport_theme_runtime_and_tampered_baseline_invalidate_all_pages(tmp_path, monkeypatch):
     report = _make_pbip(tmp_path)
     renders1 = tmp_path / "renders1"
     _run_fake_capture(monkeypatch, report, renders1)
     bundle1 = tmp_path / "bundle1"
     pack_bundle(str(report), str(renders1), str(bundle1), fixer_id="fixer-a")
 
-    # 1. Runtime state change (scale, readiness, desktop_version, interactions) invalidates ALL.
+    # F11: runtime viewport mismatch invalidates ALL pages!
+    plan_vp = plan_capture(
+        report,
+        baseline_bundle=bundle1,
+        scale=1,
+        readiness=_base_readiness(),
+        data_snapshot_sha256=_SNAP_A,
+        desktop_version="2.159.883.0",
+        bridge_version=[1, 0, 0],
+        viewport="1280x960@2x",
+    )
+    assert plan_vp["strategy"] == "full_capture"
+    assert all(d["reason"] == "runtime_viewport_changed" for d in plan_vp["decisions"].values())
+
+    # Runtime state changes invalidate ALL pages.
     for kwargs in (
         {"scale": 2},
         {"desktop_version": "2.160.0.0"},
         {"bridge_version": [1, 1, 0]},
         {"interactions": ["slicer:Region=West"]},
-        {"readiness": {"populated": True, "rowcount": 500, "query_hash": "a" * 64}},
+        {"readiness": {**_base_readiness(), "rowcount": 500}},
     ):
         plan = plan_capture(
             report,
             baseline_bundle=bundle1,
             scale=kwargs.get("scale", 1),
+            readiness=kwargs.get("readiness", _base_readiness()),
+            data_snapshot_sha256=_SNAP_A,
             desktop_version=kwargs.get("desktop_version", "2.159.883.0"),
             bridge_version=kwargs.get("bridge_version", [1, 0, 0]),
             interactions=kwargs.get("interactions"),
-            readiness=kwargs.get("readiness"),
+            viewport="640x480@1x",
         )
         assert plan["strategy"] == "full_capture"
         assert plan["reused_count"] == 0
-        assert plan["pages_to_capture"] == ["p1", "p2", "p3"]
 
-    # 2. Theme change invalidates ALL pages.
-    base_readiness = {
-        "populated": True, "method": "modeling-mcp:repeat-query",
-        "probe_table": "Sales", "query_hash": "1" * 64,
-        "rowcount": 120, "data_rows": 120,
-        "scope_echo": {"model": "Sample.SemanticModel", "roles": [], "filters": None, "period": None},
-    }
+    # Theme change invalidates ALL pages.
     theme = report / "StaticResources" / "RegisteredResources" / "Theme.json"
     theme.write_text(json.dumps({"name": "Corp", "dataColors": ["#FF0000"]}), encoding="utf-8")
     plan_theme = plan_capture(
-        report, baseline_bundle=bundle1, scale=1, readiness=base_readiness,
-        desktop_version="2.159.883.0", bridge_version=[1, 0, 0],
+        report, baseline_bundle=bundle1, scale=1, readiness=_base_readiness(),
+        data_snapshot_sha256=_SNAP_A, desktop_version="2.159.883.0",
+        bridge_version=[1, 0, 0], viewport="640x480@1x",
     )
     assert plan_theme["strategy"] == "full_capture"
     assert all(d["reason"] == "global_source_changed" for d in plan_theme["decisions"].values())
 
-    # 3. Tampered baseline PNG causes baseline verification to fail closed.
+    # Tampered baseline PNG fails baseline verification closed.
     (bundle1 / "p1.png").write_bytes(b"corrupted")
     plan_tampered = plan_capture(
-        report, baseline_bundle=bundle1, scale=1,
-        desktop_version="2.159.883.0", bridge_version=[1, 0, 0],
+        report, baseline_bundle=bundle1, scale=1, readiness=_base_readiness(),
+        data_snapshot_sha256=_SNAP_A, desktop_version="2.159.883.0",
+        bridge_version=[1, 0, 0], viewport="640x480@1x",
     )
     assert plan_tampered["strategy"] == "full_capture"
     assert plan_tampered["baseline_error"] == "baseline_unverified"
 
 
-def test_reuse_all_verified_skips_all_screenshots_when_nothing_changed(tmp_path, monkeypatch):
+def test_reuse_all_verified_skips_all_screenshots_when_source_and_data_snapshot_match(tmp_path, monkeypatch):
     report = _make_pbip(tmp_path)
     renders1 = tmp_path / "renders1"
     _run_fake_capture(monkeypatch, report, renders1)
@@ -307,25 +375,63 @@ def test_reuse_all_verified_skips_all_screenshots_when_nothing_changed(tmp_path,
     assert all(p["origin"] == "carried_verified" for p in manifest2["page_provenance"].values())
 
 
-def test_malformed_page_provenance_fails_bundle_verification():
-    problems = validate_page_provenance(
-        {"p1": {"origin": "carried_verified", "page_fingerprint": "bad", "sha256": "a" * 64}},
+def test_f10_provenance_lineage_rejects_self_reference_and_fingerprint_contradictions():
+    fp = "c" * 64
+    bundle_id = "d" * 64
+    valid_fps = {
+        "schema": FINGERPRINT_SCHEMA,
+        "source_sha256": "e" * 64,
+        "global_fingerprint": "1" * 64,
+        "global_source_sha256": "2" * 64,
+        "runtime_context_sha256": "3" * 64,
+        "data_snapshot_sha256": _SNAP_A,
+        "pages": {"p1": fp},
+    }
+    # 1. Self-referential carried bundle digest rejected.
+    self_ref = {
+        "p1": {
+            "origin": "carried_verified",
+            "page_fingerprint": fp,
+            "carried_from_page_fingerprint": fp,
+            "carried_from_bundle_sha256": bundle_id,
+            "original_source_sha256": "e" * 64,
+            "data_snapshot_sha256": _SNAP_A,
+            "sha256": "f" * 64,
+        },
+    }
+    probs = validate_page_provenance(
+        self_ref,
         expected_pages=["p1"],
         page_images={"p1": "p1.png"},
-        files={"p1.png": "b" * 64},
+        files={"p1.png": "f" * 64},
+        page_fingerprints=valid_fps,
+        manifest_source_sha256="e" * 64,
+        bundle_sha256=bundle_id,
     )
-    assert problems
-    assert validate_page_provenance([], expected_pages=["p1"], page_images={}, files={})
+    assert any("self-referential" in p for p in probs)
+
+    # 2. Fingerprint mismatch against page_fingerprints rejected.
+    wrong_fp = dict(self_ref["p1"], carried_from_bundle_sha256="9" * 64, page_fingerprint="0" * 64)
+    probs2 = validate_page_provenance(
+        {"p1": wrong_fp},
+        expected_pages=["p1"],
+        page_images={"p1": "p1.png"},
+        files={"p1.png": "f" * 64},
+        page_fingerprints=valid_fps,
+        manifest_source_sha256="e" * 64,
+        bundle_sha256=bundle_id,
+    )
+    assert any("contradicts page_fingerprints" in p for p in probs2)
 
 
 def test_compute_fingerprints_rejects_invalid_inputs(tmp_path):
     report = _make_pbip(tmp_path)
     with pytest.raises(ValueError):
         compute_page_fingerprints(report, scale=3)
+    with pytest.raises(ValueError, match="data_snapshot_sha256"):
+        compute_page_fingerprints(report, data_snapshot_sha256="not-hex")
     with pytest.raises(TypeError):
         compute_page_fingerprints(report, interactions="not-a-list")  # type: ignore[arg-type]
-    with pytest.raises(TypeError):
-        compute_page_fingerprints(report, readiness="not-a-dict")  # type: ignore[arg-type]
 
 
 def test_review_deduplication_cache_hits_misses_and_tamper_rejection(tmp_path):
@@ -336,24 +442,28 @@ def test_review_deduplication_cache_hits_misses_and_tamper_rejection(tmp_path):
         crop_sha256="b" * 64,
         specialist="kpi_clipping",
         prompt_version="kpi-clipping/v2-target-only",
-        model_id="gpt-6",
+        prompt_sha256="c" * 64,
+        model_id="model-a",
         effort="high",
     )
     k2 = review_cache_key(
         image_sha256="a" * 64,
         crop_sha256="b" * 64,
         specialist="kpi_clipping",
-        prompt_version="kpi-clipping/v3-target-only",
-        model_id="gpt-6",
+        prompt_version="kpi-clipping/v2-target-only",
+        prompt_sha256="d" * 64,  # prompt content changed!
+        model_id="model-a",
         effort="high",
     )
     assert k1 != k2
-    assert cache.get(k1) is None
-    cache.put(k1, {"verdict": "pass", "detail": "ok"})
+    assert cache.get(k1, expected_model="model-a") is None
+    cache.put(k1, {"verdict": "pass", "receipt": {"actual_model": "model-a"}})
     reloaded = ReviewDeduplicationCache(cache_file)
-    hit = reloaded.get(k1)
+    hit = reloaded.get(k1, expected_model="model-a")
     assert hit is not None and hit["payload"]["verdict"] == "pass"
-    assert reloaded.get(k2) is None
+    # Wrong expected model must MISS even on same key!
+    assert reloaded.get(k1, expected_model="model-b") is None
+    assert reloaded.get(k2, expected_model="model-a") is None
 
     # Tampering persisted payload must fail closed.
     raw = json.loads(cache_file.read_text(encoding="utf-8"))

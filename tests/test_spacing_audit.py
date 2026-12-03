@@ -228,6 +228,40 @@ def test_audit_report_spacing_reads_pbir_and_extracts_padding_axis_and_filters(t
     )
     subtypes = {f["subtype"] for f in res["findings"]}
     assert {"zero_framed_padding", "axis_range_clips_data", "title_format_unit_mismatch", "title_filter_year_mismatch"} <= subtypes
+    assert res["fidelity_coverage"]["data_bounds_supplied"] is True
+    assert res["fidelity_coverage"]["measure_formats_source"] == "explicit"
+
+    # F05: without data_bounds, unchecked_fidelity_rules explicitly lists axis_range_clips_data!
+    res_no_bounds = audit_report_spacing(report)
+    assert "axis_range_clips_data" in res_no_bounds["fidelity_coverage"]["unchecked_fidelity_rules"]
+
+
+def test_f08_vertical_gutters_and_filter_exclusion_year_semantics(tmp_path: Path):
+    """F08: vertical column gutter unevenness detected; excluded year in filter is NOT inclusion."""
+    # 1. Vertical column of 3 cards with uneven vertical gaps (4px vs 44px).
+    pages = [{
+        "page": "p1", "width": 800, "height": 600,
+        "visuals": [
+            _visual("v1", "card", 20, 20, 200, 100),
+            _visual("v2", "card", 20, 124, 200, 100),  # 4px vertical gap
+            _visual("v3", "card", 20, 268, 200, 100),  # 44px vertical gap
+        ],
+    }]
+    res = audit_spacing(pages)
+    vgut = [
+        f for f in res["findings"]
+        if f["subtype"] == "gutter_inconsistency" and f["measured_discrepancy"].get("axis") == "vertical"
+    ]
+    assert len(vgut) == 1
+    assert vgut[0]["measured_discrepancy"]["gaps_px"] == [4.0, 44.0]
+
+    # 2. Filter EXCLUDING 2025 (Not / isInvertedSelectionMode) must NOT contradict title '2024 Sales'.
+    from vqs.visual.composition import _extract_filter_years
+
+    excluded_not = {"filters": [{"filter": {"Where": [{"Condition": {"Not": {"Expression": {"Literal": {"Value": "'2025'"}}}}}]}}]}
+    excluded_inv = {"filters": [{"isInvertedSelectionMode": True, "filter": {"Where": [{"Condition": {"Literal": {"Value": "'2025'"}}}]}}]}
+    assert _extract_filter_years(excluded_not) == []
+    assert _extract_filter_years(excluded_inv) == []
 
 
 def test_malformed_spacing_inputs_and_unbound_policy_fail_closed():

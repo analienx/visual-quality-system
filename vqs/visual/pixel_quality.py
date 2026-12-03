@@ -552,6 +552,40 @@ def inspect_pixels(
     return {"status": status, "metrics": metric, "findings": findings}
 
 
+def _bbox_contains(outer: Any, inner: Any) -> bool:
+    if (not isinstance(outer, (list, tuple)) or len(outer) != 4
+            or not isinstance(inner, (list, tuple)) or len(inner) != 4):
+        return False
+    if any(type(v) not in (int, float) for v in (*outer, *inner)):
+        return False
+    return (
+        outer[0] <= inner[0] and outer[1] <= inner[1]
+        and outer[2] >= inner[2] and outer[3] >= inner[3]
+    )
+
+
+def _decorative_is_above(item: Mapping[str, Any], *, from_dec: bool, to_dec: bool) -> bool | None:
+    """Return True if the decorative visual is above the data visual, False if behind, None if unknown/tied."""
+    layering = item.get("layering")
+    fz = item.get("from_z_order")
+    tz = item.get("to_z_order")
+    first_above: bool | None = None
+    if layering == "first_above_second":
+        first_above = True
+    elif layering == "second_above_first":
+        first_above = False
+    elif (type(fz) in (int, float) and type(tz) in (int, float)
+          and fz != tz):
+        first_above = float(fz) > float(tz)
+    if first_above is None:
+        return None
+    if from_dec and not to_dec:
+        return first_above
+    if to_dec and not from_dec:
+        return not first_above
+    return None
+
+
 def audit_intersections(
     canvas_raw: bytes,
     canvas_width: int,
@@ -560,11 +594,13 @@ def audit_intersections(
     *,
     intersections: Sequence[Mapping[str, Any]],
 ) -> dict[str, Any]:
-    """Classify layout_graph bounding-box intersections using actual overlap-box pixels.
+    """Classify layout_graph bounding-box intersections using z-order, roles, containment, and pixels.
 
-    Separates benign layered background cards (decorative shape with low stroke
-    conflict) from genuine colliding content (high stroke-transition density or
-    two overlapping data visuals).
+    Low pixel transition density alone NEVER proves an overlap is harmless (an
+    opaque foreground shape covering a chart has transition_rate == 0.0).
+    A decorative shape is classified ``decorative_layering_benign`` ONLY when
+    strictly behind the data visual (proven z-order) AND either containing the
+    data visual or showing low overlap-box stroke conflict.
     """
     if (channels not in (1, 3, 4) or type(canvas_width) is not int
             or type(canvas_height) is not int or min(canvas_width, canvas_height) < 1
@@ -590,13 +626,14 @@ def audit_intersections(
         w, h = x1 - x0, y1 - y0
         if w < 2 or h < 2:
             records.append({
+                "page_id": item.get("page_id"),
                 "from_visual_id": item.get("from_visual_id"),
                 "to_visual_id": item.get("to_visual_id"),
                 "classification": "unknown",
+                "severity": "blocked",
                 "reason": "intersection box too small for pixel classification",
             })
             continue
-        # Measure interior edge-transition rate (stroke complexity) inside the overlap box.
         transitions = 0
         samples = 0
         for y in range(y0, y1):
@@ -611,24 +648,59 @@ def audit_intersections(
         transition_rate = transitions / max(1, samples)
         from_kind = str(item.get("from_visual_type") or "").casefold()
         to_kind = str(item.get("to_visual_type") or "").casefold()
-        one_decorative = (from_kind in DECORATIVE_TYPES) != (to_kind in DECORATIVE_TYPES)
-        both_decorative = from_kind in DECORATIVE_TYPES and to_kind in DECORATIVE_TYPES
-        if both_decorative or (one_decorative and transition_rate < 0.06):
+        from_dec = from_kind in DECORATIVE_TYPES
+        to_dec = to_kind in DECORATIVE_TYPES
+        one_decorative = from_dec != to_dec
+        both_decorative = from_dec and to_dec
+
+        reason: str
+        if both_decorative:
             classification = "decorative_layering_benign"
             severity = "pass"
+            reason = "both_visuals_decorative"
+        elif one_decorative:
+            dec_above = _decorative_is_above(item, from_dec=from_dec, to_dec=to_dec)
+            dec_bbox = item.get("from_bbox_px") if from_dec else item.get("to_bbox_px")
+            data_bbox = item.get("to_bbox_px") if from_dec else item.get("from_bbox_px")
+            dec_contains = _bbox_contains(dec_bbox, data_bbox)
+            dec_transp = item.get("from_transparency") if from_dec else item.get("to_transparency")
+            if dec_above is False and (dec_contains or transition_rate < 0.06):
+                classification = "decorative_layering_benign"
+                severity = "pass"
+                reason = "decorative_strictly_behind_data_visual"
+            elif dec_above is True:
+                classification = "rendered_occlusion_suspect"
+                severity = "review"
+                reason = (
+                    "transparent_foreground_overlay_requires_verification"
+                    if type(dec_transp) in (int, float) and float(dec_transp) >= 100.0
+                    else "foreground_decorative_covers_data_visual"
+                )
+            elif dec_above is None:
+                classification = "rendered_occlusion_suspect"
+                severity = "review"
+                reason = "z_order_unknown_or_tied"
+            else:
+                classification = "rendered_occlusion_suspect"
+                severity = "review"
+                reason = "high_stroke_conflict_in_overlap"
         else:
             classification = "rendered_occlusion_suspect"
             severity = "review"
+            reason = "overlapping_content_visuals"
+
         records.append({
             "page_id": item.get("page_id"),
             "from_visual_id": item.get("from_visual_id"),
             "to_visual_id": item.get("to_visual_id"),
             "from_visual_type": item.get("from_visual_type"),
             "to_visual_type": item.get("to_visual_type"),
+            "layering": item.get("layering"),
             "intersection_bbox_px": [x0, y0, x1, y1],
             "transition_rate": round(transition_rate, 4),
             "classification": classification,
             "severity": severity,
+            "reason": reason,
         })
     status = (
         "review_required" if any(r.get("severity") == "review" for r in records)

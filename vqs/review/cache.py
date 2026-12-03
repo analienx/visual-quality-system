@@ -2,28 +2,40 @@
 
 A cached review observation may be reused ONLY when every binding input matches
 identically: verified page image SHA-256, optional crop SHA-256, specialist code,
-prompt version, actual model identity, and reasoning effort.
+prompt version, exact prompt content SHA-256, task context (source/page/visual),
+actual attested model identity, and reasoning effort.
 
-Never reuses across different images, prompt versions, models, or effort levels.
-Malformed or tampered cache files fail closed (treated as empty or raised on
-strict verification).
+A fallback model's answer MUST NEVER be stored under or returned for a different
+requested model identity.
 """
 from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 from ..capture_plan import is_link_or_junction
 
-SCHEMA = "vqs.review-cache/1"
+SCHEMA = "vqs.review-cache/2"
 _HEX64 = frozenset("0123456789abcdef")
 
 
 def _is_hex64(value: object) -> bool:
     return isinstance(value, str) and len(value) == 64 and all(c in _HEX64 for c in value)
+
+
+def specialist_prompt_sha256(prompt: str, checks: Sequence[str]) -> str:
+    """Deterministic SHA-256 of exact specialist prompt text and check tuple."""
+    if not isinstance(prompt, str) or not prompt.strip():
+        raise ValueError("specialist prompt must be a non-empty string")
+    return hashlib.sha256(
+        json.dumps(
+            {"prompt": prompt, "checks": list(checks)},
+            sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+        ).encode("utf-8"),
+    ).hexdigest()
 
 
 def review_cache_key(
@@ -34,12 +46,22 @@ def review_cache_key(
     prompt_version: str,
     model_id: str,
     effort: str,
+    prompt_sha256: str | None = None,
+    source_sha256: str | None = None,
+    page_id: str | None = None,
+    visual_id: str | None = None,
+    visual_type: str | None = None,
 ) -> str:
     """Compute strict deterministic deduplication key for one review invocation."""
     if not _is_hex64(image_sha256):
         raise ValueError("image_sha256 must be a 64-hex digest")
-    if crop_sha256 is not None and not _is_hex64(crop_sha256):
-        raise ValueError("crop_sha256 must be a 64-hex digest or None")
+    for label, digest_val in (
+        ("crop_sha256", crop_sha256),
+        ("prompt_sha256", prompt_sha256),
+        ("source_sha256", source_sha256),
+    ):
+        if digest_val is not None and not _is_hex64(digest_val):
+            raise ValueError(f"{label} must be a 64-hex digest or None")
     for label, value in (
         ("specialist", specialist),
         ("prompt_version", prompt_version),
@@ -48,12 +70,20 @@ def review_cache_key(
     ):
         if not isinstance(value, str) or not value.strip():
             raise ValueError(f"{label} must be a non-empty string")
+    for label, opt_str in (("page_id", page_id), ("visual_id", visual_id), ("visual_type", visual_type)):
+        if opt_str is not None and (not isinstance(opt_str, str) or not opt_str.strip()):
+            raise ValueError(f"{label} must be a non-empty string or None")
     payload = {
         "schema": SCHEMA,
         "image_sha256": image_sha256,
         "crop_sha256": crop_sha256,
         "specialist": specialist.strip(),
         "prompt_version": prompt_version.strip(),
+        "prompt_sha256": prompt_sha256,
+        "source_sha256": source_sha256,
+        "page_id": page_id.strip() if page_id is not None else None,
+        "visual_id": visual_id.strip() if visual_id is not None else None,
+        "visual_type": visual_type.strip() if visual_type is not None else None,
         "model_id": model_id.strip(),
         "effort": effort.strip(),
     }
@@ -99,13 +129,19 @@ class ReviewDeduplicationCache:
                 raise ValueError("review cache entry payload digest mismatch")
             self._entries[key] = record
 
-    def get(self, key: str) -> dict[str, Any] | None:
+    def get(self, key: str, *, expected_model: str | None = None) -> dict[str, Any] | None:
         if not _is_hex64(key):
             raise ValueError("invalid review cache key")
         record = self._entries.get(key)
         if record is None:
             self.misses += 1
             return None
+        if expected_model is not None:
+            receipt = record["payload"].get("receipt") if isinstance(record["payload"], dict) else None
+            actual_model = receipt.get("actual_model") if isinstance(receipt, dict) else None
+            if actual_model != expected_model:
+                self.misses += 1
+                return None
         self.hits += 1
         return {
             "payload": json.loads(json.dumps(record["payload"])),

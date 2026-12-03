@@ -307,11 +307,20 @@ def verify(bundle: str, report: str | None = None) -> dict:
     if "page_provenance" in manifest:
         from ..capture_plan import validate_page_provenance
 
+        provisional_identity = canonical_json_sha256({
+            "header": {key: header.get(key) for key in
+                       ("schema", "kind", "fixer_id", "source_sha256",
+                        "policy_version", "pages", "created_utc")},
+            "files": {name: member_hashes[name]
+                      for name in sorted(member_hashes)}})
         problems.extend(validate_page_provenance(
             manifest["page_provenance"],
             expected_pages=header.get("pages") or [],
             page_images=mapping,
             files=files,
+            page_fingerprints=manifest.get("page_fingerprints"),
+            manifest_source_sha256=manifest.get("source_sha256"),
+            bundle_sha256=provisional_identity,
         ))
     if report is not None:
         try:
