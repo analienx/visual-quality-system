@@ -731,8 +731,10 @@ def _runtime_sequence(run_dir: Any, rid: str, stages: list,
         merged_candidates = list(triage.get("candidates", []))
         spacing_candidates: list[dict[str, Any]] = []
         # S03: Feed verified deterministic spacing repairs directly into the
-        # standard coordinator repair plan (disposable candidate only).
-        if report_dir is not None and params.get("plan_path") is None:
+        # standard coordinator repair plan in runtime scopes (where affected-page
+        # rendered verification runs); static scope has no rendered verification
+        # and must preserve static-only / owner-decision gating.
+        if runtime and report_dir is not None and params.get("plan_path") is None:
             try:
                 from vqs.repair.spacing_repair import build_spacing_plan
 
@@ -1285,9 +1287,10 @@ def _verify_sequence(run_dir: Any, rid: str, stages: list,
             record(_stage("handoff", "blocked",
                           reason="handoff needs the report directory"))
         else:
+            state["_run_id"] = rid
+            state["_stages"] = stages
             record(_handoff_stage(params, state, renders, run_dir,
-                                 str(run_dir / "handoff-bundle"),
-                                 run_id=rid, stages=stages))
+                                 str(run_dir / "handoff-bundle")))
     # -- remeasure (repair mode, static re-review of the candidate) -----
     if mode != "repair":
         record(_stage("remeasure", "not_run",
@@ -1403,9 +1406,13 @@ def _handoff_stage(params: dict, state: dict, renders: str,
 
     # S02: Mint a cryptographically bound run capture receipt tying THIS run's
     # freshly captured renders/capture-manifest.json to the verified handoff bundle.
+    effective_run_id = (
+        run_id if run_id != "coordinator" else str(state.get("_run_id") or "coordinator")
+    )
+    effective_stages = stages if stages is not None else (state.get("_stages") or [])
     cap_stage_name = "recapture" if state.get("candidate_renders") else "baseline_capture"
     cap_stage = next(
-        (e for e in (stages or []) if isinstance(e, dict) and e.get("stage") == cap_stage_name),
+        (e for e in effective_stages if isinstance(e, dict) and e.get("stage") == cap_stage_name),
         {},
     )
     cap_ev = cap_stage.get("evidence") if isinstance(cap_stage.get("evidence"), dict) else {}
@@ -1417,7 +1424,7 @@ def _handoff_stage(params: dict, state: dict, renders: str,
             if isinstance(info, dict) and isinstance(info.get("sha256"), str)
         }
         capture_receipt = build_capture_receipt(
-            run_id=run_id,
+            run_id=effective_run_id,
             stage=cap_stage_name,
             renders_dir=renders,
             bundle_dir=out,
