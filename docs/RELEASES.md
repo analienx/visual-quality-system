@@ -6,7 +6,13 @@
 
 ## Published versions
 
-### v0.3.0 — latest
+### v0.4.0 — latest
+
+**Published 4 December 2026.** Intelligent three-stage Visual QA funnel (`Capture Once, Analyze Intelligently`) wired directly into `vqs run` / `vqs fix`: deterministic spacing, padding, margin & design-system auditing (`vqs spacing-audit`) with a constrained per-finding-verified repair solver, change-impact capture planning with allowlisted live snapshot attestation, live viewport checks, and multi-hop lineage enforcement, Pixel QA v2 + z-order occlusion + fail-closed state diffing, 9 targeted crop specialists with model-bound review cache (`vqs.review-cache/2`), `vqs visual-qa` / `vqs_visual_qa` (11 MCP tools), and an authoritative coordinator visual QA gate backed by in-process `CoordinatorCaptureProof` and full-page required-check validation. **No G2, G4 or G6 report-level acceptance is claimed**; live two-report native Desktop certification remains a separate explicit gate.
+
+[Download v0.4.0](https://github.com/analienx/visual-quality-system/releases/tag/v0.4.0) · [SHA-256 checksums](https://github.com/analienx/visual-quality-system/releases/download/v0.4.0/SHA256SUMS) · [Detailed release notes and limits](RELEASE_NOTES_v0.4.0.md#published-source-and-verification)
+
+### v0.3.0 · 1 December 2026
 
 **Published 1 December 2026.** Actionable `vqs triage` onboarding, duplicate-analysis false-positive reduction, independently opt-in typography/KPI policies, geometry-aware `vqs gate` with baseline v2 and a pinned composite GitHub Action verified on a hosted PR, grouped/deferrable owner decisions, and atomically sealed complete run receipts with a path-free compact CLI/MCP interface. **Power BI static source scope**; native Desktop demos (WP-44, WP-48), human author pilot execution (WP-49), and G2/G4/G6 report acceptance remain separate.
 

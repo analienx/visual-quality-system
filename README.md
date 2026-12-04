@@ -1,15 +1,15 @@
 <div align="center">
-  <img src="docs/media/showcase/vqs-brand.svg" width="100%" alt="Visual Quality System v0.3.0 — Power BI source checks and candidate repair">
+  <img src="docs/media/showcase/vqs-brand.svg" width="100%" alt="Visual Quality System v0.4.0 — Power BI source checks, intelligent visual QA and candidate repair">
   <h2>Fix the report. Verify the fix.</h2>
-  <p><strong>Give your AI agent a Power BI project. Inspect the source, repair a copy and review what changed.</strong></p>
-  <p>Local CLI/MCP · Reversible candidate repairs · Owner-controlled adoption</p>
+  <p><strong>Give your AI agent a Power BI project. Inspect the source, audit spacing and pixels, repair a copy and verify what changed.</strong></p>
+  <p>Local CLI/MCP · Intelligent visual QA &amp; spacing repair · Reversible candidate repairs · Owner-controlled adoption</p>
   <p>
     <a href="roadmap/README.md"><strong>Roadmap</strong></a> ·
     <a href="docs/AI_AGENT_QUICKSTART.md"><strong>Start with an AI agent</strong></a> ·
     <a href="docs/AGENT_AUTOFIX_ARCHITECTURE.md">How it works</a> ·
     <a href="#real-power-bi-showcase">Real report gallery</a> ·
     <a href="docs/CLI.md">CLI</a> ·
-    <a href="docs/RELEASE_NOTES_v0.3.0.md">Latest release</a> ·
+    <a href="docs/RELEASE_NOTES_v0.4.0.md">Latest release</a> ·
     <a href="docs/OWNER_DECISIONS_AND_PR_GATE.md">Decisions &amp; adoption</a> ·
     <a href="docs/README.md">All docs</a>
   </p>
@@ -17,29 +17,37 @@
     <a href="https://github.com/analienx/visual-quality-system/actions/workflows/ci.yml"><img src="https://github.com/analienx/visual-quality-system/actions/workflows/ci.yml/badge.svg" alt="GitHub CI status"></a>
     <img src="https://img.shields.io/badge/Python-3.11%2B-3270B7" alt="Python 3.11 and newer">
     <img src="https://img.shields.io/badge/License-Apache--2.0-18977A" alt="Apache 2.0">
-    <a href="https://github.com/analienx/visual-quality-system/releases/tag/v0.3.0"><img src="https://img.shields.io/badge/Released-v0.3.0-18977A" alt="v0.3.0 released on 1 December 2026"></a>
+    <a href="https://github.com/analienx/visual-quality-system/releases/tag/v0.4.0"><img src="https://img.shields.io/badge/Released-v0.4.0-18977A" alt="v0.4.0 released on 4 December 2026"></a>
   </p>
 </div>
 
-## Latest release · v0.3.0
+## Latest release · v0.4.0
 
-**Published 1 December 2026** · Python 3.11+ · Local CLI/MCP
+**Published 4 December 2026** · Python 3.11+ · Local CLI/MCP (11 MCP tools)
 
-[**Download v0.3.0 and verify checksums**](https://github.com/analienx/visual-quality-system/releases/tag/v0.3.0) · [What's new, and the limits](docs/RELEASE_NOTES_v0.3.0.md) · [All published releases](docs/RELEASES.md)
+[**Download v0.4.0 and verify checksums**](https://github.com/analienx/visual-quality-system/releases/tag/v0.4.0) · [What's new, and the limits](docs/RELEASE_NOTES_v0.4.0.md) · [All published releases](docs/RELEASES.md)
 
-VQS turns source-provable Power BI defects into **reversible repair candidates**. This release makes `vqs triage` the actionable first workflow, reduces duplicate-analysis false positives, makes typography and KPI sizing policies independently opt-in, upgrades `vqs gate` to catch worsening overlap/overflow with a pinned composite GitHub Action, supports grouped and deferrable owner decisions, and seals complete run receipts with a path-free compact CLI/MCP interface. The original report is not silently changed, and **no report-level acceptance is claimed**.
+VQS turns source-provable Power BI defects into **reversible repair candidates**. **v0.4.0** introduces a three-stage **Intelligent Visual QA funnel** (`Capture Once, Analyze Intelligently`) wired directly into the VQS coordinator:
+
+- **Deterministic spacing, padding, margin & design-system audit (`vqs spacing-audit`) + constrained repair solver:** Detects page margin drift, `1–8px` edge alignment drift, horizontal & vertical gutter inconsistency, peer sizing drift, container padding gaps, modal design-system drift, and source-bound axis/unit/filter fidelity defects — synthesizing per-finding-verified spacing repairs for isolated candidates.
+- **Change-impact capture planning & verified fingerprint lineage:** Computes deterministic PBIR/model/runtime page fingerprints, enforces allowlisted live snapshot attestation, live Bridge viewport verification, and multi-hop parent lineage checks, falling back conservatively to full capture whenever freshness is unproven.
+- **Pixel QA v2, z-order occlusion & targeted specialists (`vqs visual-qa` / `vqs_visual_qa`):** Measures header-to-body spacing, type-aware padding skew, edge clipping, local WCAG contrast, error/`(Blank)` states, table scrollbars, and foreground occlusion over calibrated crops; routes suspects to 9 narrow target-crop specialists with a model-bound review deduplication cache (`vqs.review-cache/2`).
+- **Authoritative coordinator visual QA gate:** Replaces boolean freshness flags with an in-process HMAC-bound `CoordinatorCaptureProof`, enforces full expected-page & required composition/legacy check coverage across every entry path (preserving PBIR-verified matrix-free `not_applicable`), and seals `visual-qa.json` + `capture-receipt.json` into every runtime run.
+
+The original report is never silently modified, and **no report-level G2/G4/G6 acceptance is claimed**.
 
 ### Get started
 
 Download the wheel from the release above, verify its checksum, then run:
 
 ```bash
-python -m pip install ./visual_quality_system-0.3.0-py3-none-any.whl
+python -m pip install ./visual_quality_system-0.4.0-py3-none-any.whl
 vqs triage "path/to/Sales.pbip"
+vqs spacing-audit "path/to/Sales.pbip"
 ```
 
-Triage reads report source and lists the highest-priority findings. Use
-`--format json --out quality.json` for the complete result. To prepare a
+Triage and `spacing-audit` read report source locally and list prioritized layout, spacing, and design findings. Use
+`--format json --out quality.json` for the complete result, or `vqs visual-qa "path/to/Sales.pbip"` to run the full diagnostic QA funnel. To prepare a
 repair candidate, install the pinned Microsoft authoring CLI and run:
 
 ```bash
@@ -56,18 +64,18 @@ vqs decisions template --run-id sales-1 --out answers.json
 vqs fix "path/to/Sales.pbip" --run-id sales-2 --decisions answers.json
 ```
 
-An agent can use the same engine through the `vqs-mcp` entrypoint. In CI, `vqs gate HEAD.pbip --baseline BASE.pbip --sarif vqs.sarif` flags *new* source findings, not every pre-existing issue.
+An agent can use the same engine through the `vqs-mcp` entrypoint (11 tools, including `vqs_visual_qa` and `vqs_theme`). In CI, `vqs gate HEAD.pbip --baseline BASE.pbip --sarif vqs.sarif` flags *new* source findings, not every pre-existing issue.
 
 [**5-minute agent quickstart**](docs/AI_AGENT_QUICKSTART.md) · [User guide](docs/USER_GUIDE.md) · [Capabilities and limits](docs/CAPABILITIES.md) · [CLI reference](docs/CLI.md)
 
 Before choosing a design option or adopting a candidate, read [owner decisions, waivers and adoption](docs/OWNER_DECISIONS_AND_PR_GATE.md). On Windows, use **PowerShell**, not Command Prompt, for the generated adoption command. Only the owner can authorize adoption.
 
-**Supported boundary:** v0.3.0 is a **source-level** triage, review, PR-gating, and safe candidate-repair release. It does not certify arbitrary native Desktop rendering, interactions, live DAX parity, G2/G4/G6 signoff, or Word/DOCX. A blocked result is not a successful repair. [Read the exact limits](docs/RELEASE_NOTES_v0.3.0.md#limits--read-this-before-relying-on-the-release).
+**Supported boundary:** v0.4.0 delivers **source-level** triage, spacing/design-system auditing, PR gating, safe candidate repair, and the fail-closed intelligent visual QA engine (verified by 6 independent code reviews and cross-platform CI). It does not self-certify live Desktop rendering, interactions, live DAX parity, G2/G4/G6 signoff, or Word/DOCX; live two-report native Desktop certification remains a separate explicit gate. A blocked result is not a successful repair. [Read the exact limits](docs/RELEASE_NOTES_v0.4.0.md#limits--read-this-before-relying-on-the-release).
 
 | What you need | Where to go |
 | :--- | :--- |
-| **Use the released CLI/MCP** | [Install and repair a copy](docs/USER_GUIDE.md#start-with-the-published-release) · [Download and verify the artifacts](https://github.com/analienx/visual-quality-system/releases/tag/v0.3.0) |
-| **What changed in v0.3.0** | [Triage, opt-in policies, sealed receipts and PR gate](docs/RELEASE_NOTES_v0.3.0.md#what-is-new) |
+| **Use the released CLI/MCP** | [Install and repair a copy](docs/USER_GUIDE.md#start-with-the-published-release) · [Download and verify the artifacts](https://github.com/analienx/visual-quality-system/releases/tag/v0.4.0) |
+| **What changed in v0.4.0** | [Intelligent visual QA, spacing audit/repair, Pixel QA v2 & trusted capture proof](docs/RELEASE_NOTES_v0.4.0.md#what-is-new) |
 | **See what comes next** | [Remaining acceptance track & native demos](roadmap/README.md#v03-acceptance-track) |
 
 ## How VQS works
@@ -212,8 +220,8 @@ vqs theme audit ./organic-candidate
 | :--- | :--- | :--- |
 | **Source** | Layout, categorical color distinctness, supported formatting, bindings and checks with exact file evidence | Actual Desktop pixels or arbitrary dynamic state |
 | **Candidate** | Declared typed edits, unchanged original, rollback path, source diff and supported authoring validation | That every unrelated issue has disappeared |
-| **Native acceptance track** | Source-bound full-page renders and supported interaction/DAX checks require separate runtime evidence | v0.3.0 does not certify native rendering, data parity or interactions |
-| **Review and adoption** | Atomically sealed run manifests, verified change records, path-free compact results and an explicit owner-controlled adoption step | G2/G4/G6 report acceptance or autonomous promotion |
+| **Native acceptance track** | Source-bound full-page renders, trusted coordinator capture proofs, Pixel QA v2 and supported interaction/DAX checks require an authorized runtime | v0.4.0 does not self-certify live Desktop rendering, data parity, interactions or G2/G4/G6 |
+| **Review and adoption** | Atomically sealed run manifests, `visual-qa.json` + `capture-receipt.json`, verified change records, path-free compact results and an explicit owner-controlled adoption step | G2/G4/G6 report acceptance or autonomous promotion |
 
 The 14 approved theme families include **28 Light/Dark modes** with real source-bound native previews. Their default-state capture and color checks do **not** certify every dropdown state, cross-report interaction, or production G2/G4/G6. [Release history and engineering records](docs/RELEASES.md) · [Evidence and acceptance](docs/ACCEPTANCE_MATRIX.md) · [Native acceptance work](https://github.com/analienx/visual-quality-system/issues/16).
 
@@ -225,9 +233,9 @@ The 14 approved theme families include **28 Light/Dark modes** with real source-
 | **Power BI report authors** | [Getting started](docs/USER_GUIDE.md) · [Premium design guide](docs/PREMIUM_POWERBI.md) · [Theme palette library](docs/APPROVED_THEME_LIBRARY.md) |
 | **BI platform engineers** | [Architecture](docs/ARCHITECTURE.md) · [CLI](docs/CLI.md) · [Power BI integration & native evidence](docs/VISUAL_QA_V2_P16_NATIVE_DESKTOP_UIA.md) |
 | **Quality reviewers** | [Acceptance matrix](docs/ACCEPTANCE_MATRIX.md) · [Screenshot provenance](docs/images/adaptive-showcase/PROVENANCE.json) · [Native gallery](docs/REAL_THEME_SHOWCASE.md) |
-| **Releases and history** | [Latest v0.3.0 release notes](docs/RELEASE_NOTES_v0.3.0.md) · [All published releases](docs/RELEASES.md) · [Development changelog](CHANGELOG.md) |
+| **Releases and history** | [Latest v0.4.0 release notes](docs/RELEASE_NOTES_v0.4.0.md) · [All published releases](docs/RELEASES.md) · [Development changelog](CHANGELOG.md) |
 | **Contributors** | [Product roadmap](roadmap/README.md) · [Contributor guide](CONTRIBUTING.md) · [All documentation](docs/README.md) |
 
 VQS focuses on **Power BI**. Word/DOCX assurance is a separate optional component, not a blocker for a Power BI-only release. Source inspection is local by default; private customer screenshots and caches must not be checked in or uploaded without explicit authorization.
 
-<sub>Apache-2.0 · v0.3.0 source CLI/MCP released · Power BI first (Word/DOCX separately scoped) · [Security and contribution](CONTRIBUTING.md) · [Legacy theme gallery](docs/THEME_GALLERY.md)</sub>
+<sub>Apache-2.0 · v0.4.0 intelligent visual QA &amp; CLI/MCP released · Power BI first (Word/DOCX separately scoped) · [Security and contribution](CONTRIBUTING.md) · [Legacy theme gallery](docs/THEME_GALLERY.md)</sub>

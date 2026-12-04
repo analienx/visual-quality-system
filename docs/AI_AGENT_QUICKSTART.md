@@ -4,16 +4,17 @@
 
 **[How the complete auto-fix architecture works — components, why each exists, and the end-to-end sequence](AGENT_AUTOFIX_ARCHITECTURE.md)**
 
-VQS **v0.3.0** distributes the supported source-bound CLI/MCP
+VQS **v0.4.0** distributes the supported source-bound CLI/MCP,
+intelligent visual QA funnel (`vqs spacing-audit`, `vqs visual-qa`, `vqs_visual_qa`),
 and allowlisted candidate-repair core. **Native Desktop visual acceptance and
 independent report-level release remain evidence-gated.**
 
-## v0.3.0 - the simplest agent-first workflow
+## v0.4.0 - the simplest agent-first workflow
 
-Download the [v0.3.0 wheel and SHA256SUMS](https://github.com/analienx/visual-quality-system/releases/tag/v0.3.0) and verify the wheel against the checksums. In the download directory, install the wheel and pinned Microsoft authoring CLI, then run:
+Download the [v0.4.0 wheel and SHA256SUMS](https://github.com/analienx/visual-quality-system/releases/tag/v0.4.0) and verify the wheel against the checksums. In the download directory, install the wheel and pinned Microsoft authoring CLI, then run:
 
 ```bash
-python -m pip install ./visual_quality_system-0.3.0-py3-none-any.whl
+python -m pip install ./visual_quality_system-0.4.0-py3-none-any.whl
 npm install --global @microsoft/powerbi-report-authoring-cli@0.5.0
 vqs doctor
 vqs fix "C:/Reports/Sales.pbip" --run-id sales-1
@@ -26,8 +27,8 @@ returns a compact path-free fixed/needs-review/blocked summary. Run evidence rem
 
 An ambiguous inherited font size or intentional overview/detail duplicate
 is **not** a source-proven automatic edit; ask for the design decision rather
-than inventing one. The VQS v0.3.0 MCP server provides ten tools including
-`vqs_theme`, preserves legacy compatibility and requires a separate
+than inventing one. The VQS v0.4.0 MCP server provides eleven tools including
+`vqs_visual_qa` and `vqs_theme`, preserves legacy compatibility and requires a separate
 candidate for theme application. Promotion requires separate authorization.
 
 <a id="1-install-the-local-vqs-engine-once"></a>
@@ -114,10 +115,11 @@ The exact module and tool responsibilities—and **why** multiple components are
 
 **Prepare a full release candidate:** tell it, *"Perform VQS candidate repair, verify on real Power BI Desktop with supported controls/DAX and prepare private evidence for an independent reviewer. Don't publish or overwrite the original without explicit authorization."*
 
-VQS v0.3.0 has ten MCP tools, including `vqs_theme` for
-inspect/preview/apply/audit. Theme apply requires an explicit disposable
-candidate; older agents retain the legacy full text-envelope handshake.
-`vqs_promote` remains a separate, explicit owner-authorized operation.
+VQS v0.4.0 has eleven MCP tools, including `vqs_visual_qa` for intelligent
+visual QA diagnostics and `vqs_theme` for inspect/preview/apply/audit.
+Theme apply requires an explicit disposable candidate; older agents retain
+the legacy full text-envelope handshake. `vqs_promote` remains a separate,
+explicit owner-authorized operation.
 
 ## 6. Safety and failure behavior
 
