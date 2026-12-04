@@ -20,10 +20,11 @@ import copy
 import math
 from collections import Counter
 from collections.abc import Mapping
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
-from ..visual.spacing_audit import audit_report_spacing, audit_spacing
+from ..visual.spacing_audit import _role, audit_report_spacing, audit_spacing
 
 _RECT = ("x", "y", "width", "height")
 _EPS = 0.01
@@ -112,7 +113,15 @@ def _finding_identity(finding: Mapping[str, Any]) -> tuple[Any, ...]:
 def _finding_magnitude(finding: Mapping[str, Any]) -> float:
     """Extract primary positive discrepancy magnitude for R07 regression checks."""
     meas = finding.get("measured_discrepancy") if isinstance(finding.get("measured_discrepancy"), Mapping) else {}
-    for key in ("delta_px", "spread_px", "deficit_px", "excess_px", "remainder_px", "overlap_px"):
+    for actual_key, limit_key in (
+        ("gap_px", "min_gutter_px"),
+        ("measured_px", "limit_px"),
+        ("declared_px", "limit_px"),
+    ):
+        actual, limit = meas.get(actual_key), meas.get(limit_key)
+        if _finite(actual) and _finite(limit):
+            return max(0.0, float(limit) - float(actual))
+    for key in ("delta_px", "spread_px", "deficit_px", "excess_px", "remainder_px", "overlap_px", "skew_px"):
         val = meas.get(key)
         if _finite(val):
             return abs(float(val))
@@ -200,6 +209,48 @@ def _layout_improves(
     if require_strict and not strictly_improved:
         return False, "repair did not strictly eliminate or reduce any layout defect"
     return True, None
+
+
+def _margin_translation(
+    page: Mapping[str, Any], coords: dict[str, dict[str, float]],
+    policy: Mapping[str, Any], width: float, height: float,
+) -> tuple[dict[str, dict[str, float]] | None, str | None]:
+    """Rigid page translation only: never infer a new visual hierarchy."""
+    visuals = page.get("visuals")
+    if (not coords or not isinstance(visuals, list) or len(coords) != len(visuals)
+            or any(not isinstance(v, Mapping) or v.get("parent_group")
+                   or _role(v.get("type")) in ("decorative", "unknown")
+                   for v in visuals)):
+        return None, "page translation requires complete ungrouped content geometry without decorative anchors"
+    rules = policy["rules"]
+
+    def exact(value: float) -> Fraction:
+        return Fraction(str(value))
+
+    margin = exact(rules.get("min_page_margin", 0))
+    left = min(exact(r["x"]) for r in coords.values())
+    right = exact(width) - max(exact(r["x"]) + exact(r["width"]) for r in coords.values())
+    top = min(exact(r["y"]) for r in coords.values())
+    bottom = exact(height) - max(exact(r["y"]) + exact(r["height"]) for r in coords.values())
+    lo_x, hi_x = margin - left, right - margin
+    lo_y, hi_y = margin - top, bottom - margin
+    if "max_page_margin_skew" in rules:
+        skew = exact(rules["max_page_margin_skew"])
+        lo_x = max(lo_x, (right - left - skew) / 2)
+        hi_x = min(hi_x, (right - left + skew) / 2)
+    if lo_x > hi_x or lo_y > hi_y:
+        return None, "page margin constraints infeasible without resizing or changing layout"
+    # Compute one exact decimal-derived delta. Do not round individual
+    # positions: fractional-PBIR layouts must keep their relative offsets.
+    dx = min(max(Fraction(0), lo_x), hi_x)
+    dy = min(max(Fraction(0), lo_y), hi_y)
+    trial = copy.deepcopy(coords)
+    for rect in trial.values():
+        for axis, delta in (("x", dx), ("y", dy)):
+            if delta:
+                shifted = exact(rect[axis]) + delta
+                rect[axis] = int(shifted) if shifted.denominator == 1 else float(shifted)
+    return trial, None
 
 
 def solve_spacing_repairs(
@@ -402,6 +453,36 @@ def solve_spacing_repairs(
                     "axis": axis, "reason": why,
                 })
 
+        # 4. Explicit policy-bound page margins. Do not recenter advisory
+        # asymmetric layouts; the owner may intend a hero/sidebar design.
+        margin_findings = [
+            f for f in page_findings
+            if f.get("subtype") in ("page_margin_below_minimum", "page_margin_asymmetry")
+            and f.get("evidence_basis") == "source_policy_violation"
+        ]
+        if (margin_findings and isinstance(policy, Mapping)
+                and isinstance(source_sha256, str) and len(source_sha256) == 64
+                and policy.get("source_sha256") == source_sha256):
+            trial, why = _margin_translation(page, updated, policy, float(pw), float(ph))
+            if trial is not None:
+                ok, why = _invariants_hold(original, trial, float(pw), float(ph))
+                if ok:
+                    ok, why = _layout_improves(
+                        page, updated, trial, policy=policy,
+                        source_sha256=source_sha256, require_strict=True,
+                    )
+                if ok:
+                    for vid in trial:
+                        for axis in ("x", "y"):
+                            if trial[vid][axis] != updated[vid][axis]:
+                                reasons[(vid, axis)] = "translate page to satisfy explicit margin policy"
+                                _record_basis((vid, axis), margin_findings[0])
+                    updated = trial
+                else:
+                    held.append({"page": pid, "subtype": "page_margin_policy", "reason": why})
+            else:
+                held.append({"page": pid, "subtype": "page_margin_policy", "reason": why})
+
         # Final page-level objective improvement gate (F09 + R07).
         if any(original[vid][ax] != updated[vid][ax] for (vid, ax) in reasons):
             improved, why = _layout_improves(
@@ -523,9 +604,42 @@ def build_spacing_plan(
             })
             continue
         translated_edits.extend(local_batch)
-        canvas_sim_edits.extend(v_edits)
+        for edit, local in zip(v_edits, local_batch, strict=True):
+            axis = edit["path"][-1]
+            new_canvas = (float(edit["old"]) + float(local["new"]) - float(local["old"])
+                          if axis in ("x", "y") else float(local["new"]))
+            canvas_sim_edits.append({**edit, "new": new_canvas})
 
-    edits = translated_edits
+    # Group-local translation can hold only part of an originally valid batch.
+    # Verify the actual retained subset, including geometry invariants, before
+    # exposing executable operations. Independent pages can still proceed.
+    accepted_pages: set[str] = set()
+    for page in pages:
+        pid = page.get("page")
+        subset = [e for e in canvas_sim_edits if e["page"] == pid]
+        if not subset:
+            continue
+        coords = {v["visual"]: _rect(v.get("position")) for v in page["visuals"]}
+        if (not coords or any(r is None for r in coords.values())
+                or not _finite(page.get("width")) or not _finite(page.get("height"))):
+            held.append({"page": pid, "subtype": "final_plan_geometry", "reason": "incomplete page geometry"})
+            continue
+        before = {vid: r for vid, r in coords.items() if r is not None}
+        after = copy.deepcopy(before)
+        for edit in subset:
+            after[edit["visual"]][edit["path"][-1]] = edit["new"]
+        ok, why = _invariants_hold(before, after, float(page["width"]), float(page["height"]))
+        if ok:
+            ok, why = _layout_improves(
+                page, before, after, policy=policy,
+                source_sha256=audit["source_sha256"], require_strict=True,
+            )
+        if ok:
+            accepted_pages.add(pid)
+        else:
+            held.append({"page": pid, "subtype": "final_plan_geometry", "reason": why})
+    edits = [e for e in translated_edits if e["page"] in accepted_pages]
+    canvas_sim_edits = [e for e in canvas_sim_edits if e["page"] in accepted_pages]
 
     # Simulate the combined plan in canvas-space to verify before/after improvement.
     sim_pages = copy.deepcopy(pages)
@@ -573,6 +687,12 @@ def build_spacing_plan(
             )
         )
         plan_improved = bool(no_new and no_regress and strictly_better)
+
+    if edits and not plan_improved:
+        held.append({"subtype": "combined_plan_net_improvement",
+                     "reason": "final combined plan did not prove strict improvement"})
+        edits = []
+        after_layout = before_layout
 
     plan_ops = []
     write_targets: set[str] = set()
