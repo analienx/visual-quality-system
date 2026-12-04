@@ -860,6 +860,56 @@
       "pull_request": null,
       "verified_commit": null,
       "evidence_uri": null
+    },
+    {
+      "id": "WP-58",
+      "stage": "S12",
+      "title": "Measure rendered padding and visible-story geometry",
+      "issue": 197,
+      "depends_on": [],
+      "lane": "visual-measurement",
+      "owned_paths": [
+        "vqs/visual/pixel_quality.py",
+        "vqs/premium.py",
+        "tests/test_pixel_quality_v2.py",
+        "tests/test_premium_preflight.py"
+      ],
+      "state": "review",
+      "verification": "partial",
+      "required_gate": "G0-G2",
+      "evidence_required": [
+        "synthetic-frame-padding-negative-controls",
+        "default-state-hidden-group-controls",
+        "independent-review",
+        "native-two-report-check"
+      ],
+      "pull_request": 199,
+      "verified_commit": null,
+      "evidence_uri": null
+    },
+    {
+      "id": "WP-59",
+      "stage": "S12",
+      "title": "Verify actual spacing batches and repair explicit page margins",
+      "issue": 198,
+      "depends_on": [],
+      "lane": "repair-engine",
+      "owned_paths": [
+        "vqs/repair/spacing_repair.py",
+        "tests/test_wp59_spacing_repair.py"
+      ],
+      "state": "review",
+      "verification": "partial",
+      "required_gate": "G0-G3",
+      "evidence_required": [
+        "candidate-only-margin-repair",
+        "post-group-translation-negative-controls",
+        "fractional-coordinate-preservation",
+        "independent-review"
+      ],
+      "pull_request": 200,
+      "verified_commit": null,
+      "evidence_uri": null
     }
   ],
   "first_ready_package": "WP-00",
