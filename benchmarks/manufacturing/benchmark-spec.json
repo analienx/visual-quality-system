@@ -1,0 +1,41 @@
+{
+  "schema": "vqs.manufacturing-benchmark-spec/1",
+  "seed": 2604,
+  "pages": 5,
+  "canvas": {
+    "width": 1440,
+    "height": 1000
+  },
+  "model": {
+    "tables": 4,
+    "relationships": 3,
+    "fact_rows": 216,
+    "measures": 12
+  },
+  "source_mutations": 14,
+  "expected_static_v040": {
+    "clean_findings": 0,
+    "seeded_findings": 11,
+    "control_findings": 0
+  },
+  "native_acceptance": "not_run",
+  "required_native_metrics": [
+    "screenshot_commands",
+    "generated_images",
+    "verified_reused_images",
+    "specialist_calls",
+    "elapsed_seconds",
+    "confirmed_seeded_defects",
+    "detected_defects",
+    "automatically_repaired",
+    "render_verified_repairs",
+    "false_positives",
+    "unintended_control_changes",
+    "model_parity",
+    "gate_results"
+  ],
+  "notes": [
+    "Seeded mutations are not independent confirmed visual defects.",
+    "Native acceptance remains subject to #16."
+  ]
+}
