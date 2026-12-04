@@ -1,6 +1,6 @@
 # VQS documentation
 
-Choose a path based on what you want to do. The **latest release (v0.4.0)** was published on **4 December 2026**: intelligent visual QA, deterministic spacing/padding/margin auditing and candidate repair, capture planning with verified lineage, sealed receipts and PR regression gating through CLI/MCP. [Release notes](RELEASE_NOTES_v0.4.0.md) · [Release history](RELEASES.md) · [Download](https://github.com/analienx/visual-quality-system/releases/tag/v0.4.0) · [SHA-256 checksums](https://github.com/analienx/visual-quality-system/releases/download/v0.4.0/SHA256SUMS)
+Choose a path based on what you want to do. The **latest release (v0.4.1)** was published on **4 December 2026**: intelligent visual QA, spacing & design-system auditing, native Desktop readiness and canvas calibration, PBIR visual groups, sealed receipts and PR regression gating through CLI/MCP. [Release notes](RELEASE_NOTES_v0.4.1.md) · [Release history](RELEASES.md) · [Download](https://github.com/analienx/visual-quality-system/releases/tag/v0.4.1) · [SHA-256 checksums](https://github.com/analienx/visual-quality-system/releases/download/v0.4.1/SHA256SUMS)
 
 <a id="start-here"></a>
 <a id="the-everyday-loop"></a>

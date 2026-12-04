@@ -1,5 +1,22 @@
 # Changelog
 
+## v0.4.1 - native readiness, canvas calibration, visual groups & repair stabilization
+
+**Published 4 December 2026. No G2, G4 or G6 report-level acceptance is claimed.**
+Live two-report native Desktop certification remains a separate explicit gate.
+Full detail and limits: [release notes](docs/RELEASE_NOTES_v0.4.1.md).
+
+- **Complete multi-table data readiness & cache provenance (PR #190, `vqs/powerbi/modeling.py`, `vqs/capture.py`, `vqs/repair/execute.py`):**
+  probes every required report-bound table (including nested PBIR `Aggregation`/`HierarchyLevel` bindings and local TMDL DAX dependencies) or the full live model twice via `COUNTROWS`, reconciles declared `TableCount` against distinct valid table names via read-only `table_operations List` (failing closed on incomplete/duplicate/malformed/contradictory inventory or unsupported full-model ports), tightens auxiliary table classification to require zero columns when metadata is present, and seals byte-identical `.pbi/cache.abf` carry-over provenance in `repairs.json`.
+- **Colored, dark-theme & tall canvas calibration (`vqs/visual/canvas.py`, `vqs/visual/regions.py`, `vqs/visual/compare.py`, `vqs/review/bundle.py`):**
+  supports framed colored/dark-theme and pillarboxed tall page boundaries, refuses top-banner occlusion, and unifies bounded `<=1px` integer-rounded uniform scaling (`verify_canvas_scale`) across canvas extraction, review bundles, region crops, and before/after pixel comparison (`compare_renders`).
+- **Schema-valid PBIR `visualGroup` & `parentGroupName` coordinate authority (`vqs/pbir.py`, `vqs/visual/composition.py`, `vqs/visual/regions.py`):**
+  resolves nested group canvas coordinates, propagates hidden-group ancestry, excludes non-rendered group containers from region crops, and fails closed on rotated, cyclic, or dangling groups.
+- **Microsoft `'bool'` property encoding & per-operation repair isolation (`vqs/powerbi/author/compile.py`, `vqs/coordinator.py`):**
+  compiles valid PBIR `'bool'` properties and partitions plans via `compile.partition_plan()` so blocked operations stay isolated in `held_operations` without halting unrelated valid repairs.
+- **Recursive nested Power Query M `let ... in ...` analysis (`vqs/powerbi/cycles.py`):**
+  analyzes nested M `let` scopes cleanly without false outer cycles or missed inner cycles.
+
 ## v0.4.0 - intelligent visual QA, spacing & padding audit, and trusted runtime gating
 
 **Published 4 December 2026. No G2, G4 or G6 report-level acceptance is claimed.**
