@@ -6,6 +6,17 @@
 **Baseline:** [BASELINE.md](../docs/BASELINE.md) at `5fda4e5`.
 **State meaning:** [protocol](../docs/LEDGER_AND_AGENT_PROTOCOL.md).
 
+## Agent-agnostic feature work — 4 December 2026
+
+[Initiative #192](https://github.com/analienx/visual-quality-system/issues/192) starts at released v0.4.1 (`a5eb19065b16ec6cdbdcb2eb7c892eb3826a9176`).
+
+| Package | Issue | Dependencies | State |
+| --- | --- | --- | --- |
+| WP-56 | [#193](https://github.com/analienx/visual-quality-system/issues/193) | WP-46 | Candidate implementation, independent review pending |
+| WP-57 | [#194](https://github.com/analienx/visual-quality-system/issues/194) | — | Documentation candidate, independent review pending |
+
+No new release, native acceptance, or measured token/capture savings are claimed.
+
 ## Usability work packages — 1 December 2026
 
 | Package | Issue | Dependencies | Snapshot |

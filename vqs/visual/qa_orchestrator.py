@@ -300,6 +300,7 @@ def run_visual_qa(
     viewport: str | None = None,
     allow_unresolved_model: bool = False,
     _capture_binding: Mapping[str, Any] | None = None,
+    _require_page_sweep_for_specialists: bool = False,
 ) -> dict[str, Any]:
     """Execute the coordinated intelligent Visual QA funnel in one call."""
     report_path = Path(report)
@@ -485,7 +486,8 @@ def run_visual_qa(
             not_run_stages.append("page_composition_review")
 
         # 7. Targeted AI specialists with review cache deduplication (only when provider + regions available).
-        if provider is not None and bundle_dir is not None and effective_regions_dir is not None:
+        if (provider is not None and bundle_dir is not None and effective_regions_dir is not None
+                and (not _require_page_sweep_for_specialists or page_sweep_verified)):
             routed_tuples = [
                 (t["page_id"], t["visual_id"], t["specialist"])
                 for t in suspect_routing["tasks"]

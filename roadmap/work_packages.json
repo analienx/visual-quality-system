@@ -809,6 +809,57 @@
       "state": "review", "verification": "partial", "required_gate": "G0",
       "evidence_required": ["ledger-dag-and-issue-mapping-tests", "independent-review"],
       "pull_request": null, "verified_commit": null, "evidence_uri": null
+    },
+    {
+      "id": "WP-56",
+      "stage": "S12",
+      "title": "Preserve deterministic native QA when optional review is unavailable",
+      "issue": 193,
+      "depends_on": [
+        "WP-46"
+      ],
+      "lane": "quality-runtime",
+      "owned_paths": [
+        "vqs/coordinator.py",
+        "vqs/visual/qa_orchestrator.py",
+        "tests/test_provider_independent_handoff.py"
+      ],
+      "state": "review",
+      "verification": "partial",
+      "required_gate": "G0-G2",
+      "evidence_required": [
+        "synthetic-capture-no-reviewer-negative-controls",
+        "strict-acceptance-regressions",
+        "independent-review"
+      ],
+      "pull_request": null,
+      "verified_commit": null,
+      "evidence_uri": null
+    },
+    {
+      "id": "WP-57",
+      "stage": "S12",
+      "title": "Explain visual story, quality and repair to an unfamiliar host agent",
+      "issue": 194,
+      "depends_on": [],
+      "lane": "documentation",
+      "owned_paths": [
+        "README.md",
+        "docs/AI_AGENT_QUICKSTART.md",
+        "docs/AGENT_AUTOFIX_ARCHITECTURE.md",
+        "docs/CAPABILITIES.md",
+        "roadmap/README.md"
+      ],
+      "state": "review",
+      "verification": "partial",
+      "required_gate": "G0",
+      "evidence_required": [
+        "documentation-contract-tests",
+        "independent-review"
+      ],
+      "pull_request": null,
+      "verified_commit": null,
+      "evidence_uri": null
     }
   ],
   "first_ready_package": "WP-00",
