@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from ..evidence import _decode_png, _unfilter_scanlines, safe_render_name
-from .canvas import CanvasUnproven, locate_desktop_canvas
+from .canvas import SUPPORTED_CANVAS_METHODS, CanvasUnproven, locate_desktop_canvas
 
 
 def verified_review_canvases(
@@ -25,7 +25,8 @@ def verified_review_canvases(
         return {}
     if not isinstance(claim, dict) or claim.get("status") != "complete":
         return {}
-    if claim.get("method") != "desktop-dotted-page-boundary-v1":
+    claim_method = claim.get("method")
+    if claim_method not in SUPPORTED_CANVAS_METHODS:
         raise CanvasUnproven("unsupported canvas review extraction method")
     if claim.get("proof_file") != "canvas-evidence.json":
         raise CanvasUnproven("missing canonical canvas evidence file")
@@ -87,6 +88,11 @@ def verified_review_canvases(
                 or evidence.get("canvas_pixels") != pixels[page]):
             raise CanvasUnproven(f"canvas hashes/claims differ: {page}")
         measured = locate_desktop_canvas(raw, tuple(expected_canvas))
+        if measured["method"] != evidence.get("method"):
+            raise CanvasUnproven(f"remeasured canvas method mismatch: {page}")
+        if (claim_method != "desktop-measured-canvas-boundary-v1"
+                and measured["method"] != claim_method):
+            raise CanvasUnproven(f"canvas claim method disagrees with measurement: {page}")
         if measured["crop"] != evidence.get("crop"):
             raise CanvasUnproven(f"remeasured canvas crop mismatch: {page}")
         if measured["effective_scale"] != evidence.get("effective_scale"):

@@ -651,6 +651,58 @@ def _prime_owned_model(report_path: Path, instance: dict, page_id: str,
                 "evidence": "discarded-before-authoritative-capture"}
 
 
+def _bound_report_tables(info: dict[str, Any]) -> tuple[str, ...]:
+    """Extract unique model table names referenced by PBIR visual bindings."""
+    tables: set[str] = set()
+    for page in info.get("pages", ()) or ():
+        if not isinstance(page, dict):
+            continue
+        for visual in page.get("visuals", ()) or ():
+            if not isinstance(visual, dict) or visual.get("effective_hidden") is True:
+                continue
+            bindings = visual.get("field_bindings")
+            if not isinstance(bindings, dict):
+                continue
+            for projections in bindings.values():
+                if not isinstance(projections, list):
+                    continue
+                for proj in projections:
+                    if not isinstance(proj, dict):
+                        continue
+                    field = proj.get("field")
+                    if not isinstance(field, dict):
+                        continue
+                    for kind in ("Column", "Measure", "HierarchyLevel"):
+                        spec = field.get(kind)
+                        if not isinstance(spec, dict):
+                            continue
+                        expr = spec.get("Expression")
+                        src = expr.get("SourceRef") if isinstance(expr, dict) else None
+                        entity = src.get("Entity") if isinstance(src, dict) else None
+                        if isinstance(entity, str) and entity.strip():
+                            tables.add(entity.strip())
+    return tuple(sorted(tables))
+
+
+def _call_readiness(
+    port: Any, scope: Any, required_tables: tuple[str, ...],
+) -> object:
+    """Invoke port.readiness with required_tables when the port supports it."""
+    import inspect
+
+    fn = port.readiness
+    if required_tables:
+        try:
+            sig = inspect.signature(fn)
+            if ("required_tables" in sig.parameters
+                    or any(p.kind is inspect.Parameter.VAR_KEYWORD
+                           for p in sig.parameters.values())):
+                return fn(scope, required_tables=required_tables)
+        except (TypeError, ValueError):
+            pass
+    return fn(scope)
+
+
 def _validated_readiness(
     value: object,
     *,
@@ -699,6 +751,10 @@ def _validated_readiness(
         "query_hash": digest, "scope_echo": scope_copy,
         "rowcount": counts[0], "data_rows": counts[1],
     }
+    for opt_key in ("table_counts", "probed_tables", "auxiliary_empty_tables",
+                    "required_tables"):
+        if opt_key in value and value[opt_key] is not None:
+            out[opt_key] = value[opt_key]
     raw_attest = value.get("data_snapshot_attestation")
     if raw_attest is not None:
         from .capture_plan import validate_snapshot_attestation
@@ -801,6 +857,7 @@ def capture(report: str, renders: str, pid: int | None = None,
         port, owned = _resolve_modeling(
             modeling, target_pid=int(instance["pid"]), live_data=live_data)
         scope = ModelingScope(source_sha256=source_before)
+        bound_tables = _bound_report_tables(info)
         if port is not None:
             # Freshly opened PBIPs can initialize msmdsrv only after their
             # first render. This narrow opt-in warmup is restricted to a
@@ -811,7 +868,7 @@ def capture(report: str, renders: str, pid: int | None = None,
                     report_path, instance, expected[0], scale,
                     wait_seconds, source_before)
             readiness_before = _validated_readiness(
-                port.readiness(scope),
+                _call_readiness(port, scope, bound_tables),
                 requested_scope=scope,
                 expected_pid=int(instance["pid"]),
             )
@@ -942,7 +999,7 @@ def capture(report: str, renders: str, pid: int | None = None,
             json.dumps(attempts, indent=2), encoding="utf-8")
         if port is not None:
             readiness_after = _validated_readiness(
-                port.readiness(scope),
+                _call_readiness(port, scope, bound_tables),
                 requested_scope=scope,
                 expected_pid=int(instance["pid"]),
             )
@@ -1147,9 +1204,21 @@ def capture(report: str, renders: str, pid: int | None = None,
             frame_proof = extract_report_canvases(
                 renders_path, expected,
                 sizes if mixed_canvases else (canvas_width, canvas_height))
+            measured_methods = sorted({
+                frame["method"]
+                for frame in frame_proof["pages"].values()
+                if frame.get("status") == "measured"
+                and isinstance(frame.get("method"), str)
+            })
+            review_method = (
+                measured_methods[0] if len(measured_methods) == 1
+                else ("desktop-measured-canvas-boundary-v1"
+                      if len(measured_methods) > 1
+                      else "desktop-dotted-page-boundary-v1")
+            )
             manifest["canvas_review"] = {
                 "status": frame_proof["status"],
-                "method": "desktop-dotted-page-boundary-v1",
+                "method": review_method,
                 "proof_file": "canvas-evidence.json",
                 "page_images": {
                     page_id: frame["canvas_image"]
@@ -1179,6 +1248,10 @@ def capture(report: str, renders: str, pid: int | None = None,
                 "query_hash": readiness_before.get("query_hash"),
                 "probe_table": readiness_before.get("probe_table"),
                 "data_rows": readiness_before.get("data_rows")}
+            for opt_key in ("table_counts", "probed_tables",
+                            "auxiliary_empty_tables", "required_tables"):
+                if opt_key in readiness_before:
+                    manifest["data_readiness"][opt_key] = readiness_before[opt_key]
             manifest["modeling"] = {"status": "ready"}
             if model_warmup is not None:
                 manifest["model_warmup"] = model_warmup

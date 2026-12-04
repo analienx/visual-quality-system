@@ -360,6 +360,62 @@ def _is_link_or_junction(path: Path) -> bool:
     return os.path.islink(path) or (is_junc is not None and bool(is_junc(path)))
 
 
+_CACHE_ABF_TRUST = "untrusted_cache_copy_requires_live_readiness_and_dax_parity"
+
+
+def _inspect_model_cache_abf(
+    model_dir: Path, model_digest: str, *, adopted: bool,
+) -> dict[str, Any] | None:
+    """Validate and hash any physical .pbi/cache.abf in a model directory.
+
+    Used consistently for both adopted and copied semantic-model workspaces.
+    Symlinks, junctions, and path escapes fail closed with RepairError.
+    Cache bytes never substitute for live readiness or DAX answer parity.
+    """
+    from vqs.repair.allowlist import within_root
+
+    pbi_dir = model_dir / ".pbi"
+    cache_file = pbi_dir / "cache.abf"
+    if not os.path.lexists(pbi_dir) or not os.path.lexists(cache_file):
+        return None
+    root_real = os.path.normcase(os.path.realpath(model_dir))
+    for item in (pbi_dir, cache_file):
+        if _is_link_or_junction(item) or not within_root(root_real, str(item)):
+            raise RepairError(
+                f"model contains an unsafe .pbi/cache.abf entry: {item}")
+    if not pbi_dir.is_dir() or not cache_file.is_file():
+        raise RepairError(
+            f"model .pbi/cache.abf is not a regular file: {cache_file}")
+    size = cache_file.stat().st_size
+    if size <= 0:
+        return {
+            "copied": False,
+            "adopted": adopted,
+            "present": False,
+            "reason": "empty_cache_abf",
+            "model_digest": model_digest,
+            "trust": _CACHE_ABF_TRUST,
+        }
+    hasher = hashlib.sha256()
+    total = 0
+    with cache_file.open("rb") as handle:
+        while True:
+            chunk = handle.read(65536)
+            if not chunk:
+                break
+            hasher.update(chunk)
+            total += len(chunk)
+    return {
+        "copied": not adopted,
+        "adopted": adopted,
+        "present": True,
+        "sha256": hasher.hexdigest(),
+        "bytes": total,
+        "model_digest": model_digest,
+        "trust": _CACHE_ABF_TRUST,
+    }
+
+
 def _stage_model_cache_abf(
     source_root: Path, dest: Path, model_digest: str
 ) -> dict[str, Any] | None:
@@ -370,24 +426,10 @@ def _stage_model_cache_abf(
     Ephemeral ``.pbi`` user/editor settings are never copied; symlinks,
     junctions, and path escapes fail closed with RepairError.
     """
-    from vqs.repair.allowlist import within_root
-
-    pbi_dir = source_root / ".pbi"
-    cache_file = pbi_dir / "cache.abf"
-    if not os.path.lexists(pbi_dir) or not os.path.lexists(cache_file):
-        return None
-    source_real = os.path.normcase(os.path.realpath(source_root))
-    for item in (pbi_dir, cache_file):
-        if _is_link_or_junction(item) or not within_root(source_real, str(item)):
-            raise RepairError(
-                f"model contains an unsafe .pbi/cache.abf entry: {item}")
-    if not pbi_dir.is_dir() or not cache_file.is_file():
-        raise RepairError(
-            f"model .pbi/cache.abf is not a regular file: {cache_file}")
-    size = cache_file.stat().st_size
-    if size <= 0:
-        return {"copied": False, "reason": "empty_cache_abf",
-                "model_digest": model_digest}
+    source_meta = _inspect_model_cache_abf(source_root, model_digest, adopted=False)
+    if source_meta is None or not source_meta.get("present"):
+        return source_meta
+    cache_file = source_root / ".pbi" / "cache.abf"
     dest_pbi = dest / ".pbi"
     dest_cache = dest_pbi / "cache.abf"
     dest_pbi.mkdir(parents=True, exist_ok=True)
@@ -401,11 +443,18 @@ def _stage_model_cache_abf(
             hasher.update(chunk)
             dst.write(chunk)
             total += len(chunk)
+    copied_sha = hasher.hexdigest()
+    if copied_sha != source_meta["sha256"]:
+        dest_cache.unlink(missing_ok=True)
+        raise RepairError("source .pbi/cache.abf changed during candidate copy")
     return {
         "copied": True,
-        "sha256": hasher.hexdigest(),
+        "adopted": False,
+        "present": True,
+        "sha256": copied_sha,
         "bytes": total,
         "model_digest": model_digest,
+        "trust": _CACHE_ABF_TRUST,
     }
 
 
@@ -489,10 +538,17 @@ def stage_candidate_workspace(original: str,
         if dest.is_dir():
             staged_digest = _hash_model_dir(_model_identity_root(dest))
             if staged_digest == original_digest:
-                return {"kind": "byPath", "project": str(project),
-                        "model_copy": os.path.realpath(dest),
-                        "model_digest": original_digest, "adopted": True,
-                        "wrapper": None}
+                adopted_cache = _inspect_model_cache_abf(
+                    dest, staged_digest, adopted=True)
+                adopted_rec: dict[str, Any] = {
+                    "kind": "byPath", "project": str(project),
+                    "model_copy": os.path.realpath(dest),
+                    "model_digest": original_digest, "adopted": True,
+                    "wrapper": None,
+                }
+                if adopted_cache is not None:
+                    adopted_rec["cache_abf"] = adopted_cache
+                return adopted_rec
         raise RepairError(
             f"candidate model target occupied by different content: {dest}; "
             "refusing to overwrite it")
@@ -895,12 +951,17 @@ def apply_plan(plan: dict, original: str, candidate_root: str,
         return {"verdict": "blocked", "stage": "workspace",
                 "reason": str(exc)}
     workspace["wrapper"] = wrapper["path"]
+    model_workspace: dict[str, Any] = {
+        "kind": workspace["kind"],
+        "copy": workspace["model_copy"],
+        "digest": workspace["model_digest"],
+        "adopted": workspace["adopted"],
+    }
+    if workspace.get("cache_abf") is not None:
+        model_workspace["cache_abf"] = workspace["cache_abf"]
     workspace_record = {
         "project": workspace["project"],
-        "model": {"kind": workspace["kind"],
-                  "copy": workspace["model_copy"],
-                  "digest": workspace["model_digest"],
-                  "adopted": workspace["adopted"]},
+        "model": model_workspace,
         "wrapper": wrapper}
     patch = {rel: _unified_patch(rel, before,
                                  (candidate / rel).read_bytes())

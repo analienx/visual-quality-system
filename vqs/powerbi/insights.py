@@ -607,7 +607,7 @@ def page_insights(report_dir: str, model_dir: str | None = None) -> dict:
     from vqs.pbir import (
         is_visual_group,
         read_report_files,
-        resolve_visual_position,
+        resolve_visual_canvas_geometry,
     )
 
     if not os.path.isdir(report_dir):
@@ -678,19 +678,28 @@ def page_insights(report_dir: str, model_dir: str | None = None) -> dict:
                      "dimensions": dimensions, "roles": roles,
                      "customized": isinstance(objects, dict)
                      and len(objects) > 0}
-            # Native PBIR explicitly hides these visuals. Retain them in the
-            # source inventory for coverage, bookmarks, audit and model
-            # identity, but never treat their geometry or displayed insight
-            # as an on-canvas issue needing an autofix. Only boolean True
-            # proves hidden: missing/ambiguous values remain visible.
-            if visual.get("isHidden") is True:
+            # Native PBIR explicitly hides these visuals (or hides an ancestor
+            # visualGroup). Retain them in the source inventory for coverage,
+            # bookmarks, audit and model identity, but never treat their
+            # geometry or displayed insight as an on-canvas issue needing an
+            # autofix. Only boolean True proves hidden.
+            geom = (resolve_visual_canvas_geometry(page_visuals, visual_id)
+                    if visual.get("parentGroupName") is not None else None)
+            if visual.get("isHidden") is True or (
+                    geom is not None and geom.get("effective_hidden") is True):
                 entry["is_hidden"] = True
                 entries.append(entry)
                 continue
             entries.append(entry)
-            if visual.get("parentGroupName") is not None:
-                rect, pos_err = resolve_visual_position(page_visuals, visual_id)
-                if pos_err is not None:
+            if geom is not None:
+                if geom["error"] is None and isinstance(geom["canvas_position"], dict):
+                    cp = geom["canvas_position"]
+                    rect = {
+                        "x": float(cp["x"]), "y": float(cp["y"]),
+                        "width": float(cp["width"]), "height": float(cp["height"]),
+                        "z": float(cp.get("z", 0.0)),
+                    }
+                else:
                     rect = None
             else:
                 rect = _geometry(visual)

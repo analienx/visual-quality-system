@@ -60,7 +60,9 @@ def test_vendor_current_shape_connects_and_proves_populated_data():
     answer = client.query_scoped('EVALUATE ROW("n", 18)', ModelingScope())
     assert answer["rows"] == [{"[n]": 18}]
     assert answer["context"]["model"] == selected["model"]
-    assert sum(req["operation"] == "Execute" for _, req in calls) == 3
+    # S41-01: readiness probes every analytical table (Dim Customer + Fact Sales,
+    # twice each = 4) plus 1 scoped query = 5 Execute calls.
+    assert sum(req["operation"] == "Execute" for _, req in calls) == 5
 
 
 def test_target_pid_never_borrows_another_model():

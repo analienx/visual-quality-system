@@ -167,21 +167,34 @@ def _extract_field_refs(visual: dict[str, Any]) -> list[str]:
 def composition_facts(found: dict[str, Any]) -> list[dict[str, Any]]:
     """Extract actual page/caption/card/padding/style geometry using the unified PBIR reader.
 
-    If any source is unreadable the reader's existing coverage issues remain
-    authoritative; missing geometry is carried as-is for unknown handling.
+    Uses ``resolve_visual_canvas_geometry`` as the single canvas-space geometry
+    authority across grouped and nested-group visuals, while preserving
+    ``local_position`` for source-local repair translation. Visuals hidden
+    directly or via a hidden visualGroup ancestor are excluded from visible
+    composition checks.
     """
+    from vqs.pbir import is_visual_group, resolve_visual_canvas_geometry
+
     pages = []
     for page_id, page in sorted(found.get("pages", {}).items()):
+        page_visuals = {
+            vid: doc
+            for (pid, vid), doc in sorted(found.get("visuals", {}).items())
+            if pid == page_id and isinstance(doc, dict)
+        }
         members = []
         for (pid, visual_id), doc in sorted(found.get("visuals", {}).items()):
             if pid != page_id:
                 continue
+            geom = (resolve_visual_canvas_geometry(page_visuals, visual_id)
+                    if isinstance(doc, dict) else None)
             # Composition is a rendered-canvas quality check; a PBIR visual
-            # hidden by an explicit boolean True must not steer reflow.
-            # Keep it in the full reader/source inventory and binding audit.
-            if isinstance(doc, dict) and doc.get("isHidden") is True:
+            # hidden directly or via a hidden visualGroup ancestor must not
+            # steer reflow. Keep it in the full reader/source inventory.
+            if (isinstance(doc, dict) and doc.get("isHidden") is True) or (
+                    geom is not None and geom.get("effective_hidden") is True):
                 continue
-            is_group = isinstance(doc, dict) and "visualGroup" in doc and "visual" not in doc
+            is_group = is_visual_group(doc) if isinstance(doc, dict) else False
             visual = doc.get("visual", {}) if isinstance(doc, dict) else {}
             visual = visual if isinstance(visual, dict) else {}
             vco = visual.get("visualContainerObjects", {})
@@ -191,6 +204,15 @@ def composition_facts(found: dict[str, Any]) -> list[dict[str, Any]]:
                 if isinstance(doc, dict) and isinstance(doc.get("parentGroupName"), str)
                 else None
             )
+            local_position = doc.get("position") if isinstance(doc, dict) else None
+            if parent_group is not None and geom is not None:
+                canvas_position = (
+                    geom["canvas_position"] if geom["error"] is None else None
+                )
+                group_chain = list(geom["group_chain"])
+            else:
+                canvas_position = local_position
+                group_chain = []
             label_font_family = (
                 _property(objects, "labels", "fontFamily")
                 or _property(objects, "categoryLabels", "fontFamily")
@@ -201,15 +223,17 @@ def composition_facts(found: dict[str, Any]) -> list[dict[str, Any]]:
             )
             display_units = _num_literal(_property_slot(objects, "labels", "labelDisplayUnits"))
             precision = _num_literal(_property_slot(objects, "labels", "labelPrecision"))
-            members.append({
+            member: dict[str, Any] = {
                 "visual": visual_id,
                 "type": "visualGroup" if is_group else visual.get("visualType"),
-                "position": doc.get("position") if isinstance(doc, dict) else None,
+                "position": canvas_position,
+                "local_position": local_position,
                 "slicer_title": _property(vco, "title", "text"),
                 "slicer_title_shown": _property(vco, "title", "show"),
                 "slicer_header": _property(objects, "header", "text"),
                 "slicer_header_shown": _property(objects, "header", "show"),
                 "parent_group": parent_group,
+                "group_chain": group_chain,
                 "is_visual_group": is_group,
                 "padding": _extract_padding(vco),
                 "title_text": _property(vco, "title", "text"),
@@ -234,7 +258,10 @@ def composition_facts(found: dict[str, Any]) -> list[dict[str, Any]]:
                     doc.get("filterConfig") if isinstance(doc, dict) else None,
                 ),
                 "field_refs": _extract_field_refs(visual),
-            })
+            }
+            if geom is not None and geom.get("error") is not None:
+                member["geometry_error"] = geom["error"]
+            members.append(member)
         pages.append({"page": page_id, "width": page.get("width"),
                       "height": page.get("height"), "visuals": members})
     return pages

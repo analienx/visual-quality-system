@@ -31,9 +31,52 @@ _SIGNATURE = 48
 _PERIOD = 6
 _SCALED_PERIOD = 12  # Desktop Bridge's 2x screenshot uses 6px dashes / 6px spaces
 
+SUPPORTED_CANVAS_METHODS = frozenset({
+    "desktop-dotted-page-boundary-v1",
+    "desktop-pillarboxed-dotted-boundary-v1",
+    "desktop-framed-canvas-boundary-v1",
+    "desktop-measured-canvas-boundary-v1",
+})
+
 
 class CanvasUnproven(ValueError):
     """A full-report-only crop cannot be established from this screenshot."""
+
+
+def format_effective_scale(scale_x: Fraction, scale_y: Fraction) -> str:
+    """Canonical scale token: single Fraction when exact, 'sx x sy' when rounded."""
+    return str(scale_x) if scale_x == scale_y else f"{scale_x}x{scale_y}"
+
+
+def verify_canvas_scale(
+    pixel_w: int, pixel_h: int, pbir_w: int, pbir_h: int,
+) -> tuple[Fraction, Fraction, str]:
+    """Verify exact or 1px-integer-rounded uniform canvas-to-PBIR scaling.
+
+    Shared by canvas extraction and downstream visual-region extraction so
+    the two stages enforce the exact same bounded rasterization contract.
+    """
+    if min(pixel_w, pixel_h, pbir_w, pbir_h) <= 0:
+        raise CanvasUnproven("non-positive canvas dimensions")
+    scale_x = Fraction(pixel_w, pbir_w)
+    scale_y = Fraction(pixel_h, pbir_h)
+    if (not Fraction(1, 2) <= scale_x <= 3
+            or not Fraction(1, 2) <= scale_y <= 3):
+        raise CanvasUnproven(
+            f"canvas scale out of range: {pixel_w}x{pixel_h} vs {pbir_w}x{pbir_h}")
+    if scale_x == scale_y:
+        return scale_x, scale_y, "exact_uniform"
+    # Bounded integer-pixel rasterization rounding: real Desktop rounds
+    # round(scale * height) to an integer pixel (e.g. 1000 * 2/3 = 666.67 -> 667,
+    # or 1000 * 3314/1440 = 2301.39 -> 2301). Require <= 1px on BOTH axes so
+    # genuine aspect mismatches still fail closed.
+    err_h = abs(pixel_h - scale_x * pbir_h)
+    err_w = abs(pixel_w - scale_y * pbir_w)
+    if err_h <= 1 and err_w <= 1:
+        return scale_x, scale_y, "integer_pixel_rounded_uniform"
+    raise CanvasUnproven(
+        f"canvas aspect/scale mismatch: {pixel_w}x{pixel_h} "
+        f"cannot uniformly map to {pbir_w}x{pbir_h}")
 
 
 def _pixel(raw: bytes, offset: int, channels: int) -> tuple[int, int, int]:
@@ -186,16 +229,17 @@ def _find_host_divider(
     return -1, (0, 0, 0), occluded_hit
 
 
-def _uniform_scale_ok(page_w: int, page_h: int,
-                      canvas: tuple[int, int]) -> tuple[bool, Fraction]:
-    """Check uniform aspect/scale within 1.5 integer pixels of exact fit."""
-    scale_x = Fraction(page_w, canvas[0])
-    if not Fraction(1, 2) <= scale_x <= 3:
-        return False, scale_x
-    expected_h = Fraction(page_w * canvas[1], canvas[0])
-    if abs(page_h - expected_h) <= Fraction(3, 2):
-        return True, scale_x
-    return False, scale_x
+def _uniform_scale_ok(
+    page_w: int, page_h: int, canvas: tuple[int, int],
+) -> tuple[bool, Fraction, Fraction, str]:
+    """Check uniform aspect/scale using the shared bounded rasterization model."""
+    try:
+        sx, sy, model = verify_canvas_scale(page_w, page_h, canvas[0], canvas[1])
+        return True, sx, sy, model
+    except CanvasUnproven:
+        sx = Fraction(page_w, canvas[0]) if canvas[0] > 0 else Fraction(0, 1)
+        sy = Fraction(page_h, canvas[1]) if canvas[1] > 0 else Fraction(0, 1)
+        return False, sx, sy, "mismatch"
 
 
 def _locate_pillarboxed_dotted(
@@ -240,7 +284,8 @@ def _locate_pillarboxed_dotted(
         raise CanvasUnproven("Desktop sidebar divider not independently proved")
     if abs(page_left - (seam_x - (right_g[-1][0] + 1))) > 8:
         raise CanvasUnproven("pillarboxed page margins are asymmetric")
-    ok, scale = _uniform_scale_ok(page_width, page_height, canvas)
+    ok, scale_x, scale_y, scale_model = _uniform_scale_ok(
+        page_width, page_height, canvas)
     if not ok:
         raise CanvasUnproven(
             f"canvas aspect/scale mismatch: {page_width}x{page_height} "
@@ -252,7 +297,8 @@ def _locate_pillarboxed_dotted(
         "source_sha256": source_sha,
         "crop": [page_left, 0, page_width, page_height],
         "source_canvas": list(canvas),
-        "effective_scale": str(scale),
+        "effective_scale": format_effective_scale(scale_x, scale_y),
+        "scale_model": scale_model,
         "border_left_cols": [v[0] for v in left_g],
         "border_right_cols": [v[0] for v in right_g],
         "host_divider_x": seam_x,
@@ -361,7 +407,8 @@ def _locate_framed_canvas(
                 # Allow 1-2px gap immediately before the Filters hairline
                 for gap in (0, 1, 2):
                     cand_w = seam_x - gap
-                    ok, scale = _uniform_scale_ok(cand_w, page_h, canvas)
+                    ok, scale_x, scale_y, scale_model = _uniform_scale_ok(
+                        cand_w, page_h, canvas)
                     if (ok and page_top >= 12 and height - page_bottom >= 12
                             and page_h >= 300
                             and abs(page_top - (height - page_bottom)) <= 8):
@@ -372,7 +419,8 @@ def _locate_framed_canvas(
                             "source_sha256": source_sha,
                             "crop": [0, page_top, cand_w, page_h],
                             "source_canvas": list(canvas),
-                            "effective_scale": str(scale),
+                            "effective_scale": format_effective_scale(scale_x, scale_y),
+                            "scale_model": scale_model,
                             "frame_orientation": "letterboxed",
                             "host_divider_x": seam_x,
                             "host_divider_color": list(seam_color),
@@ -426,7 +474,8 @@ def _locate_framed_canvas(
                 if step_l >= 10 and step_r >= 10:
                     page_w = best_r - best_l
                     page_h = height
-                    ok, scale = _uniform_scale_ok(page_w, page_h, canvas)
+                    ok, scale_x, scale_y, scale_model = _uniform_scale_ok(
+                        page_w, page_h, canvas)
                     if (ok and best_l >= 12 and seam_x - best_r >= 12
                             and page_w >= 300
                             and abs(best_l - (seam_x - best_r)) <= 8):
@@ -437,7 +486,8 @@ def _locate_framed_canvas(
                             "source_sha256": source_sha,
                             "crop": [best_l, 0, page_w, page_h],
                             "source_canvas": list(canvas),
-                            "effective_scale": str(scale),
+                            "effective_scale": format_effective_scale(scale_x, scale_y),
+                            "scale_model": scale_model,
                             "frame_orientation": "pillarboxed",
                             "host_divider_x": seam_x,
                             "host_divider_color": list(seam_color),

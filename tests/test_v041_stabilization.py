@@ -29,17 +29,22 @@ from vqs.pbir import (
     report_context,
     resolve_visual_position,
 )
-from vqs.pipeline import _overlap, _within_page
+from vqs.pipeline import _overlap, _within_page, repair_candidate
 from vqs.powerbi.author import compile as gate
 from vqs.powerbi.cycles import ModelingError, check_model, m_edges, within_let_cycles
 from vqs.powerbi.measure import measure_report
 from vqs.powerbi.modeling import ModelingScope, StdioModelingClient
 from vqs.repair.execute import RepairError, stage_candidate_workspace
+from vqs.review import bundle as review_bundle
 from vqs.visual.canvas import (
     CanvasUnproven,
     crop_canvas,
+    extract_report_canvases,
     locate_desktop_canvas,
+    verify_canvas_scale,
 )
+from vqs.visual.composition import composition_facts
+from vqs.visual.regions import RegionError, build_regions, verify_regions
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -667,3 +672,388 @@ def test_p2_2_cyclic_or_dangling_parent_group_fails_closed() -> None:
     }
     rect2, err2 = resolve_visual_position(dangling, "c1")
     assert rect2 is None and err2 == "parent_group_missing"
+
+
+# ---------------------------------------------------------------------------
+# S41-01: Independent review corrective regressions (readiness + cache seal)
+# ---------------------------------------------------------------------------
+
+def test_s41_01_populated_dimension_cannot_conceal_empty_fact_table() -> None:
+    """Negative control: Dim Line=6 + Production=0 MUST return populated=False."""
+    client = StdioModelingClient(target_pid=555)
+    client._model = "localhost:60000/MfgModel"
+    probed: list[str] = []
+
+    def vendor(tool: str, req: dict) -> dict:
+        op = req["operation"]
+        if op == "GetStats":
+            return {"operation": op, "data": {"Tables": [
+                {"name": "Dim Line", "columnCount": 4},
+                {"name": "Production", "columnCount": 11},
+            ]}}
+        if op == "Execute":
+            q = req["query"]
+            probed.append(q)
+            if "Dim Line" in q:
+                return {"operation": op, "data": {"rows": [{"[n]": 6}]}}
+            if "Production" in q:
+                return {"operation": op, "data": {"rows": [{"[n]": 0}]}}
+        raise AssertionError((tool, req))
+
+    client._call = vendor  # type: ignore[method-assign]
+    ready = client.readiness(ModelingScope(source_sha256="a" * 64))
+    assert ready["populated"] is False
+    assert "Production" in ready["empty_tables"]
+    assert ready["table_counts"] == {"Dim Line": 6, "Production": 0}
+    assert any("Production" in q for q in probed)
+
+
+def test_s41_01_populated_dimension_and_fact_passes_and_required_tables_enforced() -> None:
+    """Positive + required-table negative control for S41-01."""
+    client = StdioModelingClient(target_pid=555)
+    client._model = "localhost:60000/MfgModel"
+
+    def vendor(tool: str, req: dict) -> dict:
+        op = req["operation"]
+        if op == "GetStats":
+            return {"operation": op, "data": {"Tables": [
+                {"name": "Dim Line", "columnCount": 4},
+                {"name": "Production", "columnCount": 11},
+            ]}}
+        if op == "Execute":
+            q = req["query"]
+            n = 6 if "Dim Line" in q else 216
+            return {"operation": op, "data": {"rows": [{"[n]": n}]}}
+        raise AssertionError((tool, req))
+
+    client._call = vendor  # type: ignore[method-assign]
+    ok = client.readiness(
+        ModelingScope(source_sha256="a" * 64),
+        required_tables=("Dim Line", "Production"),
+    )
+    assert ok["populated"] is True
+    assert ok["table_counts"] == {"Dim Line": 6, "Production": 216}
+
+    missing = client.readiness(
+        ModelingScope(source_sha256="a" * 64),
+        required_tables=("Dim Line", "MissingFact"),
+    )
+    assert missing["populated"] is False
+    assert "MissingFact" in missing["missing_tables"]
+
+
+def test_s41_01_cache_abf_provenance_reaches_sealed_repair_and_adopted_workspace(
+    tmp_path: Path,
+) -> None:
+    """End-to-end repair_candidate seals cache_abf provenance and marks untrusted."""
+    original, model = _s16_project(tmp_path / "src", "table T\n")
+    cache_bytes = b"synthetic-cache-abf-bytes-v041"
+    (model / ".pbi" / "cache.abf").write_bytes(cache_bytes)
+    expected_sha = hashlib.sha256(cache_bytes).hexdigest()
+    plan_path = tmp_path / "plan.json"
+    plan_path.write_text(json.dumps({
+        "operations": [{
+            "type": "axis.tick_format",
+            "target": "visual",
+            "selector": {"page": "P1", "visual": "v1"},
+            "path": ["visual", "objects", "categoryAxis", 0,
+                     "properties", "labelPrecision", "expr", "Literal", "Value"],
+            "old": "2", "value": "3",
+            "writes": ["definition/pages/P1/visuals/v1/visual.json"],
+        }],
+        "write_targets": ["definition/pages/P1/visuals/v1/visual.json"],
+        "rollback": "re-materialize from original",
+    }), encoding="utf-8")
+    cand = tmp_path / "work" / "cand.Report"
+    res = repair_candidate(
+        str(plan_path), str(original), str(cand),
+        run_root=str(tmp_path / "runs"), run_id="s41-cache-seal",
+        authoring_backend="direct",
+    )
+    assert res["verdict"] == "pass", res
+    repairs = json.loads((Path(res["run_dir"]) / "repairs.json").read_text(encoding="utf-8"))
+    cache_rec = repairs["workspace"]["model"]["cache_abf"]
+    assert cache_rec["copied"] is True
+    assert cache_rec["adopted"] is False
+    assert cache_rec["sha256"] == expected_sha
+    assert "untrusted_cache_copy" in cache_rec["trust"]
+
+    # Re-staging into an adopted identical-TMDL workspace checks & hashes cache too.
+    cand2 = tmp_path / "work" / "cand2.Report"
+    adopted_ws = stage_candidate_workspace(str(original), str(cand2))
+    assert adopted_ws["adopted"] is True
+    assert adopted_ws["cache_abf"]["adopted"] is True
+    assert adopted_ws["cache_abf"]["sha256"] == expected_sha
+    assert "untrusted_cache_copy" in adopted_ws["cache_abf"]["trust"]
+
+
+# ---------------------------------------------------------------------------
+# S41-02 & S41-03: End-to-end canvas -> bundle -> regions -> verify pipelines
+# ---------------------------------------------------------------------------
+
+def _make_manifest_for_bundle(
+    report: Path, renders: Path, page_id: str, canvas: tuple[int, int],
+) -> None:
+    from vqs.pbir import source_digest
+
+    src_sha = source_digest(report)
+    raw_png = renders / f"{page_id}.png"
+    proof = extract_report_canvases(renders, [page_id], canvas)
+    assert proof["status"] == "complete", proof
+    page_proof = proof["pages"][page_id]
+    manifest = {
+        "schema_version": "vqs.capture-manifest/1",
+        "source_sha256": src_sha,
+        "page_images": {page_id: raw_png.name},
+        "files": {raw_png.name: hashlib.sha256(raw_png.read_bytes()).hexdigest()},
+        "desktop": {"pid": 1234, "version": "2.140.0"},
+        "data_readiness": {
+            "populated": True,
+            "method": "modeling-mcp:repeat-query",
+            "rowcount": 1,
+            "data_rows": 42,
+            "probe_table": "Fact",
+            "query_hash": "b" * 64,
+            "scope": {"model": "localhost:60000/Test", "source_sha256": src_sha},
+        },
+        "calibration": {
+            "canvas_width": canvas[0], "canvas_height": canvas[1],
+            "scale": 1, "method": "bridge-page-identity",
+            "geometry_calibration": "blocked",
+            "geometry_reason": "test raw screenshot with verified canvas crop",
+        },
+        "canvas_review": {
+            "status": proof["status"],
+            "method": page_proof["method"],
+            "proof_file": "canvas-evidence.json",
+            "page_images": {page_id: page_proof["canvas_image"]},
+            "files": {page_proof["canvas_image"]: page_proof["canvas_sha256"]},
+            "pixels": {page_id: page_proof["canvas_pixels"]},
+        },
+    }
+    (renders / "capture-manifest.json").write_text(
+        json.dumps(manifest, indent=2), encoding="utf-8")
+
+
+def _single_page_report(
+    tmp_path: Path, canvas: tuple[int, int], visuals: dict[str, dict],
+) -> Path:
+    root = tmp_path / "Rep.Report"
+    definition = root / "definition"
+    (definition / "pages" / "P1" / "visuals").mkdir(parents=True)
+    (definition / "version.json").write_text(json.dumps({
+        "$schema": "https://developer.microsoft.com/json-schemas/fabric/item/report/definition/versionMetadata/1.0.0/schema.json",
+        "version": "2.0.0",
+    }), encoding="utf-8")
+    (definition / "report.json").write_text(json.dumps({
+        "$schema": "https://developer.microsoft.com/json-schemas/fabric/item/report/definition/report/3.3.0/schema.json",
+        "themeCollection": {},
+    }), encoding="utf-8")
+    (definition / "pages" / "pages.json").write_text(json.dumps({
+        "$schema": "https://developer.microsoft.com/json-schemas/fabric/item/report/definition/pagesMetadata/1.1.0/schema.json",
+        "pageOrder": ["P1"],
+    }), encoding="utf-8")
+    (definition / "pages" / "P1" / "page.json").write_text(json.dumps({
+        "name": "P1", "displayName": "P1", "width": canvas[0], "height": canvas[1],
+    }), encoding="utf-8")
+    for vid, doc in visuals.items():
+        vdir = definition / "pages" / "P1" / "visuals" / vid
+        vdir.mkdir(parents=True)
+        (vdir / "visual.json").write_text(json.dumps(doc), encoding="utf-8")
+    return root
+
+
+@pytest.mark.parametrize("case,canvas,scene_kw", [
+    ("mfg_letterboxed_960x667", (1440, 1000),
+     {"width": 1200, "height": 800, "page_w": 960, "page_h": 667, "shadow": True}),
+    ("dark_letterboxed_896x504", (1280, 720),
+     {"width": 1100, "height": 700, "page_w": 896, "page_h": 504,
+      "outspace": (30, 34, 42), "page_bg": (15, 23, 42),
+      "seam_rgb": (82, 92, 108), "pane_bg": (24, 28, 36), "shadow": False}),
+    ("pillarboxed_600x720", (1000, 1200),
+     {"width": 1200, "height": 720, "page_w": 600, "page_h": 720,
+      "pillarboxed": True, "shadow": False}),
+])
+def test_s41_02_end_to_end_canvas_bundle_regions_verify(
+    tmp_path: Path, case: str, canvas: tuple[int, int], scene_kw: dict,
+) -> None:
+    """S41-02: new canvas modes pass extract -> bundle -> build_regions -> verify_regions."""
+    report = _single_page_report(tmp_path / case, canvas, {
+        "v1": {
+            "name": "v1",
+            "position": {"x": 60, "y": 80, "width": 300, "height": 180, "z": 100},
+            "visual": {"visualType": "card"},
+        },
+    })
+    renders = tmp_path / case / "renders"
+    renders.mkdir()
+    _framed_scene(renders / "P1.png", **scene_kw)
+    _make_manifest_for_bundle(report, renders, "P1", canvas)
+    bundle_dir = tmp_path / case / "bundle"
+    review_bundle.pack(str(report), str(renders), str(bundle_dir), "fixer-test")
+    verified_b = review_bundle.verify(str(bundle_dir), str(report))
+    assert verified_b["review_image_basis"] == "verified_canvas"
+
+    regions_dir = tmp_path / case / "regions"
+    built = build_regions(str(bundle_dir), str(regions_dir), report=str(report))
+    assert len(built["regions"]) == 1
+    assert built["regions"][0]["visual_id"] == "v1"
+    v_res = verify_regions(str(bundle_dir), str(regions_dir), report=str(report))
+    assert v_res["status"] == "verified"
+
+
+def test_s41_02_nonuniform_aspect_distortion_rejected() -> None:
+    with pytest.raises(CanvasUnproven, match="aspect/scale mismatch"):
+        verify_canvas_scale(960, 664, 1440, 1000)
+
+
+def test_s41_03_grouped_and_nested_group_regions_crop_true_canvas_pixels_and_reject_wrong_crop(
+    tmp_path: Path,
+) -> None:
+    """S41-03: grouped & nested-group visuals crop true canvas coords; wrong crop fails."""
+    # Exact GPT-6.2 geometry: 640x360 canvas, nested g_outer(100,40) -> g_inner(100,60)
+    # -> v1 local(14,20,80,60) => true canvas position (214,120,80,60).
+    # Also include a hidden group + hidden child that MUST be excluded.
+    report = _single_page_report(tmp_path / "grp", (640, 360), {
+        "g_outer": {
+            "name": "g_outer",
+            "position": {"x": 100, "y": 40, "width": 450, "height": 280, "z": 100},
+            "visualGroup": {"displayName": "Outer", "groupMode": "ScaleMode"},
+        },
+        "g_inner": {
+            "name": "g_inner",
+            "parentGroupName": "g_outer",
+            "position": {"x": 100, "y": 60, "width": 300, "height": 200, "z": 100},
+            "visualGroup": {"displayName": "Inner", "groupMode": "ScaleMode"},
+        },
+        "v1": {
+            "name": "v1",
+            "parentGroupName": "g_inner",
+            "position": {"x": 14, "y": 20, "width": 80, "height": 60, "z": 200},
+            "visual": {"visualType": "card"},
+        },
+        "g_hidden": {
+            "name": "g_hidden",
+            "isHidden": True,
+            "position": {"x": 10, "y": 10, "width": 100, "height": 100, "z": 50},
+            "visualGroup": {"displayName": "Hidden", "groupMode": "ScaleMode"},
+        },
+        "v_hidden_child": {
+            "name": "v_hidden_child",
+            "parentGroupName": "g_hidden",
+            "position": {"x": 5, "y": 5, "width": 50, "height": 40, "z": 60},
+            "visual": {"visualType": "card"},
+        },
+    })
+    ctx = report_context(report)
+    v1_ctx = next(v for v in ctx["pages"][0]["visuals"] if v["visual_id"] == "v1")
+    assert v1_ctx["position"]["x"] == 214 and v1_ctx["position"]["y"] == 120
+    assert v1_ctx["local_position"]["x"] == 14 and v1_ctx["local_position"]["y"] == 20
+    assert v1_ctx["group_chain"] == ["g_inner", "g_outer"]
+    vh_ctx = next(v for v in ctx["pages"][0]["visuals"] if v["visual_id"] == "v_hidden_child")
+    assert vh_ctx["effective_hidden"] is True
+
+    # composition_facts also resolves canvas-space and skips hidden-group child
+    comp = composition_facts(read_report_files(report))
+    comp_ids = {v["visual"] for v in comp[0]["visuals"]}
+    assert "v_hidden_child" not in comp_ids
+    v1_comp = next(v for v in comp[0]["visuals"] if v["visual"] == "v1")
+    assert v1_comp["position"]["x"] == 214 and v1_comp["position"]["y"] == 120
+    assert v1_comp["local_position"]["x"] == 14 and v1_comp["local_position"]["y"] == 20
+
+    # Render a 640x360 framed canvas at exact 6/5 scale (768x432) inside 900x600.
+    # Paint a bright GREEN marker inside v1's TRUE canvas rect (214..294, 120..180)
+    # and a RED decoy inside the WRONG local rect (14..94, 20..80).
+    renders = tmp_path / "grp" / "renders"
+    renders.mkdir()
+    width, height, page_w, page_h = 900, 600, 768, 432
+    top_margin = (height - page_h) // 2  # 84
+    rows: list[bytearray] = []
+    for y in range(height):
+        row = bytearray([255, 255, 255] * width)
+        if top_margin <= y < top_margin + page_h:
+            cy = y - top_margin
+            for x in range(page_w):
+                rgb = [240, 245, 246]
+                # Decoy at local (14..94, 20..80) * 6/5 = (17..113, 24..96)
+                if 20 <= x <= 110 and 28 <= cy <= 92:
+                    rgb = [220, 20, 20]
+                # True visual at canvas (214..294, 120..180) * 6/5 = (256..353, 144..216)
+                if 260 <= x <= 348 and 148 <= cy <= 212:
+                    rgb = [16, 185, 129]
+                row[3 * x:3 * x + 3] = bytes(rgb)
+        for x in range(page_w, width):
+            rgb = [179, 176, 173] if x in (page_w, page_w + 1) else [255, 255, 255]
+            row[3 * x:3 * x + 3] = bytes(rgb)
+        rows.append(row)
+    _write_rgb_png(renders / "P1.png", width, height, rows)
+    _make_manifest_for_bundle(report, renders, "P1", (640, 360))
+
+    bundle_dir = tmp_path / "grp" / "bundle"
+    review_bundle.pack(str(report), str(renders), str(bundle_dir), "fixer-test")
+    regions_dir = tmp_path / "grp" / "regions"
+    built = build_regions(str(bundle_dir), str(regions_dir), padding_px=0, report=str(report))
+    # Only v1 (group containers and hidden-group child excluded automatically)
+    assert [r["visual_id"] for r in built["regions"]] == ["v1"]
+    rec = built["regions"][0]
+    assert rec["rect_pbir"] == {"x": 214, "y": 120, "width": 80, "height": 60}
+    assert rec["target_bbox_px"] == [256, 144, 353, 216]
+    assert verify_regions(str(bundle_dir), str(regions_dir), report=str(report))["status"] == "verified"
+
+    # Explicit selection of group container or hidden-group child MUST fail closed.
+    with pytest.raises(RegionError, match="visualGroup container"):
+        build_regions(str(bundle_dir), str(tmp_path / "grp" / "r_grp"),
+                      selectors=[("P1", "g_outer")])
+    with pytest.raises(RegionError, match="hidden"):
+        build_regions(str(bundle_dir), str(tmp_path / "grp" / "r_hid"),
+                      selectors=[("P1", "v_hidden_child")])
+
+    # NEGATIVE CONTROL: lossless crop at WRONG local location (14, 20) MUST NOT verify!
+    from vqs.evidence import _decode_png, _unfilter_scanlines
+    from vqs.evidence import digest as file_digest
+    from vqs.visual.regions import _encode_crop, _region_pixels
+
+    forged_dir = tmp_path / "grp" / "forged_regions"
+    forged_dir.mkdir()
+    cw, _ch, cc, cpng = _decode_png(bundle_dir / "canvas-P1.png")
+    samples = _unfilter_scanlines(cw, cc, cpng)
+    wrong_box = [16, 24, 113, 96]  # local (14, 20, 80, 60) * 6/5
+    wrong_px = _region_pixels(samples, cw, cc, wrong_box)
+    wrong_png = forged_dir / "region-0001.png"
+    wrong_png.write_bytes(_encode_crop(
+        wrong_px, wrong_box[2] - wrong_box[0], wrong_box[3] - wrong_box[1], cc))
+    forged_manifest = json.loads((regions_dir / "regions.json").read_text(encoding="utf-8"))
+    forged_manifest["regions"][0].update({
+        "rect_pbir": {"x": 14, "y": 20, "width": 80, "height": 60},
+        "target_bbox_px": wrong_box,
+        "context_bbox_px": wrong_box,
+        "crop_pixels": [wrong_box[2] - wrong_box[0], wrong_box[3] - wrong_box[1]],
+        "crop_sha256": file_digest(wrong_png),
+    })
+    (forged_dir / "regions.json").write_text(
+        json.dumps(forged_manifest, indent=2), encoding="utf-8")
+    with pytest.raises(RegionError):
+        verify_regions(str(bundle_dir), str(forged_dir), report=str(report))
+
+
+def test_s41_03_rotated_or_dangling_group_fails_closed(tmp_path: Path) -> None:
+    """Unsupported group rotation or dangling parentGroupName blocks inventory."""
+    rotated = _single_page_report(tmp_path / "rot", (640, 360), {
+        "g1": {
+            "name": "g1",
+            "position": {"x": 50, "y": 50, "width": 200, "height": 150, "z": 10, "angle": 15},
+            "visualGroup": {"displayName": "Rotated", "groupMode": "ScaleMode"},
+        },
+        "v1": {
+            "name": "v1",
+            "parentGroupName": "g1",
+            "position": {"x": 10, "y": 10, "width": 80, "height": 60, "z": 20},
+            "visual": {"visualType": "card"},
+        },
+    })
+    found = read_report_files(rotated)
+    assert any(i["rule"] == "visual_group_invalid" and i.get("detail") == "unsupported_group_rotation"
+               for i in found["issues"]), found["issues"]
+    with pytest.raises(ValueError, match="visual_group_invalid"):
+        report_context(rotated)
+

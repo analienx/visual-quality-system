@@ -91,59 +91,163 @@ def is_visual_group(visual: dict) -> bool:
     return not ("displayName" in group and not isinstance(group["displayName"], str))
 
 
-def resolve_visual_position(
-    page_visuals: dict[str, dict[str, Any]], visual_id: str,
-) -> tuple[dict[str, float] | None, str | None]:
-    """Resolve a visual's canvas-space position across PBIR visualGroup parents.
+def _exact_coord(value: Any) -> int | float:
+    """Convert a Fraction back to exact int when integral, else float."""
+    if value.denominator == 1:
+        return int(value.numerator)
+    return float(value)
 
-    PBIR child visuals with ``parentGroupName`` store ``x``/``y`` relative to
-    their enclosing ``visualGroup``. Accumulates parent group offsets with
-    cycle and dangling-reference protection; returns ``(rect, None)`` or
-    ``(None, reason)``.
+
+def resolve_visual_canvas_geometry(
+    page_visuals: dict[str, dict[str, Any]], visual_id: str,
+) -> dict[str, Any]:
+    """Authoritative canvas-space geometry resolver across PBIR visualGroup ancestry.
+
+    Preserves ``local_position`` verbatim for source edits while computing
+    canvas-space ``canvas_position`` by accumulating ``parentGroupName`` offsets
+    with exact rational arithmetic. Tracks ``effective_hidden`` (including hidden
+    ancestor groups) and fails closed on dangling parents, non-group parents,
+    cycles, missing coordinates, or non-zero rotation ``angle`` transforms.
     """
     import math
+    from fractions import Fraction
 
-    def _finite_num(value: Any) -> float | None:
+    def _finite_frac(value: Any) -> Fraction | None:
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             return None
-        return float(value) if math.isfinite(value) else None
+        if not math.isfinite(value):
+            return None
+        return Fraction(str(value))
+
+    def _has_rotation(pos_obj: dict[str, Any]) -> bool:
+        angle = pos_obj.get("angle")
+        if angle is None:
+            return False
+        ang = _finite_frac(angle)
+        return ang is None or ang != 0
 
     item = page_visuals.get(visual_id)
     if not isinstance(item, dict):
-        return None, "visual_missing"
+        return {
+            "local_position": None, "canvas_position": None,
+            "group_chain": [], "effective_hidden": False,
+            "error": "visual_missing",
+        }
     pos = item.get("position")
     if not isinstance(pos, dict):
-        return None, "position_missing"
-    x = _finite_num(pos.get("x"))
-    y = _finite_num(pos.get("y"))
-    w = _finite_num(pos.get("width"))
-    h = _finite_num(pos.get("height"))
+        return {
+            "local_position": None, "canvas_position": None,
+            "group_chain": [], "effective_hidden": item.get("isHidden") is True,
+            "error": "position_missing",
+        }
+    local_pos = dict(pos)
+    x = _finite_frac(pos.get("x"))
+    y = _finite_frac(pos.get("y"))
+    w = _finite_frac(pos.get("width"))
+    h = _finite_frac(pos.get("height"))
     if x is None or y is None or w is None or h is None or w < 0 or h < 0:
-        return None, "position_invalid"
-    z_val = _finite_num(pos.get("z"))
-    z = z_val if z_val is not None else 0.0
+        return {
+            "local_position": local_pos, "canvas_position": None,
+            "group_chain": [], "effective_hidden": item.get("isHidden") is True,
+            "error": "position_invalid",
+        }
+    z_frac = _finite_frac(pos.get("z"))
+    z = _exact_coord(z_frac) if z_frac is not None else 0
+    effective_hidden = item.get("isHidden") is True
+    group_chain: list[str] = []
     seen: set[str] = {visual_id}
     parent_name = item.get("parentGroupName")
+    if parent_name is not None and _has_rotation(pos):
+        return {
+            "local_position": local_pos, "canvas_position": None,
+            "group_chain": [], "effective_hidden": effective_hidden,
+            "error": "unsupported_group_rotation",
+        }
     while parent_name is not None:
         if not isinstance(parent_name, str) or not parent_name:
-            return None, "parent_group_invalid"
+            return {
+                "local_position": local_pos, "canvas_position": None,
+                "group_chain": group_chain, "effective_hidden": effective_hidden,
+                "error": "parent_group_invalid",
+            }
         if parent_name in seen:
-            return None, "parent_group_cycle"
+            return {
+                "local_position": local_pos, "canvas_position": None,
+                "group_chain": group_chain, "effective_hidden": effective_hidden,
+                "error": "parent_group_cycle",
+            }
         seen.add(parent_name)
         parent = page_visuals.get(parent_name)
-        if not isinstance(parent, dict) or not is_visual_group(parent):
-            return None, "parent_group_missing"
+        if not isinstance(parent, dict):
+            return {
+                "local_position": local_pos, "canvas_position": None,
+                "group_chain": group_chain, "effective_hidden": effective_hidden,
+                "error": "parent_group_missing",
+            }
+        if not is_visual_group(parent):
+            return {
+                "local_position": local_pos, "canvas_position": None,
+                "group_chain": group_chain, "effective_hidden": effective_hidden,
+                "error": "parent_group_not_a_group",
+            }
+        group_chain.append(parent_name)
+        if parent.get("isHidden") is True:
+            effective_hidden = True
         ppos = parent.get("position")
         if not isinstance(ppos, dict):
-            return None, "parent_group_position_missing"
-        px = _finite_num(ppos.get("x"))
-        py = _finite_num(ppos.get("y"))
+            return {
+                "local_position": local_pos, "canvas_position": None,
+                "group_chain": group_chain, "effective_hidden": effective_hidden,
+                "error": "parent_group_position_missing",
+            }
+        if _has_rotation(ppos):
+            return {
+                "local_position": local_pos, "canvas_position": None,
+                "group_chain": group_chain, "effective_hidden": effective_hidden,
+                "error": "unsupported_group_rotation",
+            }
+        px = _finite_frac(ppos.get("x"))
+        py = _finite_frac(ppos.get("y"))
         if px is None or py is None:
-            return None, "parent_group_position_invalid"
+            return {
+                "local_position": local_pos, "canvas_position": None,
+                "group_chain": group_chain, "effective_hidden": effective_hidden,
+                "error": "parent_group_position_invalid",
+            }
         x += px
         y += py
         parent_name = parent.get("parentGroupName")
-    return {"x": x, "y": y, "width": w, "height": h, "z": z}, None
+    canvas_pos: dict[str, Any] = {
+        "x": _exact_coord(x),
+        "y": _exact_coord(y),
+        "width": _exact_coord(w),
+        "height": _exact_coord(h),
+        "z": z,
+    }
+    if "tabOrder" in pos:
+        canvas_pos["tabOrder"] = pos["tabOrder"]
+    return {
+        "local_position": local_pos,
+        "canvas_position": canvas_pos,
+        "group_chain": group_chain,
+        "effective_hidden": effective_hidden,
+        "error": None,
+    }
+
+
+def resolve_visual_position(
+    page_visuals: dict[str, dict[str, Any]], visual_id: str,
+) -> tuple[dict[str, float] | None, str | None]:
+    """Resolve a visual's canvas-space position across PBIR visualGroup parents."""
+    geom = resolve_visual_canvas_geometry(page_visuals, visual_id)
+    if geom["error"] is not None or geom["canvas_position"] is None:
+        return None, geom["error"] or "position_invalid"
+    cp = geom["canvas_position"]
+    return {
+        "x": float(cp["x"]), "y": float(cp["y"]),
+        "width": float(cp["width"]), "height": float(cp["height"]),
+        "z": float(cp["z"]),
+    }, None
 
 
 def _visual_shape_problems(visual: dict) -> tuple[str | None, list[str]]:
@@ -514,6 +618,21 @@ def read_report_files(report_dir: str | Path) -> dict[str, Any]:
                 issues.append({"rule": "unsupported_schema", "page": page_id,
                                "visual": visual_dir.name, "schema": visual.get("$schema")})
             visuals[key] = visual
+        page_visuals = {
+            vid: visuals[(pid, vid)]
+            for (pid, vid) in sorted(visuals)
+            if pid == page_id
+        }
+        for vid, vdoc in page_visuals.items():
+            if vdoc.get("parentGroupName") is not None:
+                geom = resolve_visual_canvas_geometry(page_visuals, vid)
+                if geom["error"] is not None:
+                    issues.append({
+                        "rule": "visual_group_invalid",
+                        "page": page_id,
+                        "visual": vid,
+                        "detail": geom["error"],
+                    })
     order, _origin, index_issues = load_page_index(root, pages)
     issues.extend(index_issues)
     return {"report": report_doc, "version": version_doc, "pages": pages,
@@ -709,7 +828,25 @@ def _literals(node: object, prefix: str = "", limit: int = 50) -> list[dict]:
     return result
 
 
-def visual_context(item: dict) -> dict:
+def visual_context(
+    item: dict,
+    *,
+    page_visuals: dict[str, dict[str, Any]] | None = None,
+) -> dict:
+    geom: dict[str, Any] | None = None
+    if page_visuals is not None and isinstance(item.get("name"), str):
+        geom = resolve_visual_canvas_geometry(page_visuals, item["name"])
+    is_grouped = isinstance(item.get("parentGroupName"), str)
+    effective_hidden = (
+        bool(geom["effective_hidden"])
+        if geom is not None
+        else item.get("isHidden") is True
+    )
+    resolved_pos = (
+        geom["canvas_position"]
+        if (geom is not None and is_grouped and geom["canvas_position"] is not None)
+        else item["position"]
+    )
     if is_visual_group(item):
         group = item["visualGroup"]
         out: dict[str, Any] = {
@@ -718,7 +855,7 @@ def visual_context(item: dict) -> dict:
             "container_kind": "visualGroup",
             "group_mode": group["groupMode"],
             "display_name": group.get("displayName", ""),
-            "position": item["position"],
+            "position": resolved_pos,
             "field_bindings": {},
             "sort_definition": None,
             "configured_visual_properties": [],
@@ -727,8 +864,16 @@ def visual_context(item: dict) -> dict:
                                 "data_values": "requires an authorized semantic-model query",
                                 "missing_property": "may be inherited from theme or Desktop defaults"},
         }
-        if isinstance(item.get("parentGroupName"), str):
+        if is_grouped:
             out["parent_group"] = item["parentGroupName"]
+            out["local_position"] = dict(item["position"])
+            if geom is not None and geom["canvas_position"] is not None:
+                out["canvas_position"] = dict(geom["canvas_position"])
+                out["group_chain"] = list(geom["group_chain"])
+        if item.get("isHidden") is True:
+            out["is_hidden"] = True
+        if effective_hidden:
+            out["effective_hidden"] = True
         return out
     visual = item.get("visual", {})
     roles = visual.get("query", {}).get("queryState", {})
@@ -742,7 +887,7 @@ def visual_context(item: dict) -> dict:
         for name, spec in roles.items() if isinstance(spec, dict)
     }
     out = {"visual_id": item["name"], "visual_type": visual.get("visualType", ""),
-           "position": item["position"], "field_bindings": bindings,
+           "position": resolved_pos, "field_bindings": bindings,
            "sort_definition": visual.get("query", {}).get("sortDefinition"),
            "configured_visual_properties": _literals(visual.get("objects", {}), "visual.objects"),
            "configured_container_properties": _literals(
@@ -750,8 +895,16 @@ def visual_context(item: dict) -> dict:
            "evidence_limits": {"pixel_readability": "requires a fresh rendered image",
                                "data_values": "requires an authorized semantic-model query",
                                "missing_property": "may be inherited from theme or Desktop defaults"}}
-    if isinstance(item.get("parentGroupName"), str):
+    if is_grouped:
         out["parent_group"] = item["parentGroupName"]
+        out["local_position"] = dict(item["position"])
+        if geom is not None and geom["canvas_position"] is not None:
+            out["canvas_position"] = dict(geom["canvas_position"])
+            out["group_chain"] = list(geom["group_chain"])
+    if item.get("isHidden") is True:
+        out["is_hidden"] = True
+    if effective_hidden:
+        out["effective_hidden"] = True
     return out
 
 
@@ -784,6 +937,7 @@ def report_context(report: Path, *,
                                   "page_metadata_incomplete",
                                   "visual_doc_unreadable",
                                   "visual_metadata_incomplete",
+                                  "visual_group_invalid",
                                   "page_doc_missing",
                                   "visual_doc_missing", "unsupported_schema",
                                   "unsupported_report_version",
@@ -807,8 +961,10 @@ def report_context(report: Path, *,
             continue
         items = [(vid, found["visuals"][(page_id, vid)])
                  for (pid, vid) in sorted(found["visuals"]) if pid == page_id]
+        page_visuals = dict(items)
         pages.append({"id": page_id, "display_name": page["displayName"],
                       "canvas": [page["width"], page["height"]],
-                      "visuals": [visual_context(item) for _, item in items]})
+                      "visuals": [visual_context(item, page_visuals=page_visuals)
+                                  for _, item in items]})
     return {"schema": 1, "kind": "PBIR source metadata, not visual or data approval",
             "source_sha256": source_digest(Path(report)), "pages": pages}
