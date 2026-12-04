@@ -222,7 +222,7 @@ def test_r03_coordinator_runs_intelligent_visual_qa_and_seals_evidence(
         for member in pre_bundle.iterdir():
             if member.name not in ("bundle.json", "inventory.json"):
                 (dst / member.name).write_bytes(member.read_bytes())
-        return src_manifest
+        return {**src_manifest, "desktop": {"pid": pid if isinstance(pid, int) and pid > 0 else 4242}}
 
     import vqs.capture as vqs_cap
     import vqs.powerbi.desktop as vqs_desktop
@@ -1170,4 +1170,340 @@ def test_s06_unbound_fidelity_blocks_acceptance_and_static_unknown_stays_unknown
     assert res_unk["static_status"] == "unknown"
     assert any(b["stage"] == "spacing_audit_geometry" for b in res_unk["coverage"]["blocked_stages"])
     assert res_unk["status"] == "blocked"
+
+
+# ---------------------------------------------------------------------------
+# T01: Self-minted / tampered / unbacked capture receipts NEVER establish freshness.
+# ---------------------------------------------------------------------------
+
+
+def test_t01_self_minted_and_tampered_capture_receipts_never_certify_freshness(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    from datetime import UTC, datetime
+
+    from tests.test_u6_reviewer import (
+        _align_u6_layout,
+        _desktop_config,
+        _ready,
+        _renders,
+        _SyntheticReviewer,
+        _unmix_typography,
+    )
+    from vqs import coordinator as coord_mod
+    from vqs.capture_plan import (
+        CoordinatorCaptureProof,
+        _issue_coordinator_capture_proof,
+        build_capture_receipt,
+        verify_capture_receipt,
+    )
+    from vqs.evidence import digest as file_digest
+    from vqs.review.muse import PAGE_COMPOSITION_CHECKS
+
+    report = _make_pbip(tmp_path / "t01_rep", pages=("p1",))
+    renders = tmp_path / "t01_renders"
+    _renders(report, renders, calibrated_canvas=True)
+    bundle = tmp_path / "t01_bundle"
+    pack_bundle(str(report), str(renders), str(bundle), fixer_id="fixer-t01")
+    authority = verify_bundle(str(bundle), report=str(report))
+    verified_digests = {
+        pid: info["sha256"] for pid, info in authority["renders"].items()
+    }
+    now_iso = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    # 1. Exact GPT-6.2 probe: self-aliased renders_dir==bundle_dir, desktop_pid=None,
+    #    default timestamp MUST fail closed at builder level!
+    with pytest.raises(ValueError):
+        build_capture_receipt(
+            run_id="invented-run",
+            stage="recapture",
+            renders_dir=bundle,
+            bundle_dir=bundle,
+            source_sha256=authority["source_sha256"],
+            bundle_sha256=authority["bundle_sha256"],
+            desktop_pid=None,
+            page_image_digests=verified_digests,
+        )
+
+    # 2. Even with distinct dirs, positive PID, and fresh UTC timestamp, a plain dict
+    #    from build_capture_receipt() is NEVER trusted by verify_capture_receipt() or run_visual_qa()!
+    self_minted = build_capture_receipt(
+        run_id="invented-run",
+        stage="recapture",
+        renders_dir=renders,
+        bundle_dir=bundle,
+        source_sha256=authority["source_sha256"],
+        bundle_sha256=authority["bundle_sha256"],
+        desktop_pid=4242,
+        page_image_digests=verified_digests,
+        captured_utc=now_iso,
+    )
+    ok_self, problems_self = verify_capture_receipt(
+        self_minted,
+        bundle_dir=bundle,
+        authority=authority,
+        expected_source_sha256=authority["source_sha256"],
+    )
+    assert ok_self is False
+    assert "capture_receipt_untrusted_issuer" in problems_self
+
+    class _CompletePageReviewer:
+        def review(self, _bundle_dir: str) -> dict:
+            return {
+                "observations": [
+                    {"page_id": "p1", "check": chk, "verdict": "pass"}
+                    for chk in PAGE_COMPOSITION_CHECKS
+                ],
+            }
+
+    res_self = run_visual_qa(
+        report,
+        bundle_dir=bundle,
+        capture_receipt=self_minted,
+        page_reviewer=_CompletePageReviewer(),
+        allow_unresolved_model=True,
+    )
+    assert res_self["coverage"]["bundle_evidence_mode"] == "historical_bundle_only"
+    assert "capture_receipt_untrusted_issuer" in res_self["coverage"]["bundle_runtime_mismatches"]
+    assert res_self["coverage"]["visual_acceptance"] == "blocked"
+    assert res_self["status"] == "blocked"
+
+    # 3. Direct instantiation of CoordinatorCaptureProof with forged MAC is also refused!
+    forged_proof = CoordinatorCaptureProof(
+        _receipt_json=json.dumps(self_minted, sort_keys=True, separators=(",", ":")),
+        _mac=b"\x00" * 32,
+    )
+    ok_forged, problems_forged = verify_capture_receipt(
+        forged_proof,
+        bundle_dir=bundle,
+        authority=authority,
+        expected_source_sha256=authority["source_sha256"],
+    )
+    assert ok_forged is False
+    assert "capture_receipt_untrusted_issuer" in problems_forged
+
+    # 4. Valid coordinator-issued proof with mismatched expected run_id / stage / PID / manifest fails!
+    manifest_sha = file_digest(renders / "capture-manifest.json")
+    valid_proof = _issue_coordinator_capture_proof(
+        run_id="real-run-1",
+        stage="baseline_capture",
+        renders_dir=renders,
+        bundle_dir=bundle,
+        source_sha256=authority["source_sha256"],
+        bundle_sha256=authority["bundle_sha256"],
+        desktop_pid=4242,
+        page_image_digests=verified_digests,
+        captured_utc=now_iso,
+        expected_manifest_sha256=manifest_sha,
+    )
+    ok_bad_bind, probs_bad_bind = verify_capture_receipt(
+        valid_proof,
+        bundle_dir=bundle,
+        authority=authority,
+        expected_source_sha256=authority["source_sha256"],
+        expected_run_id="different-run",
+        expected_stage="recapture",
+        expected_desktop_pid=9999,
+        expected_manifest_sha256="f" * 64,
+    )
+    assert ok_bad_bind is False
+    assert "capture_receipt_run_id_mismatch" in probs_bad_bind
+    assert "capture_receipt_stage_mismatch" in probs_bad_bind
+    assert "capture_receipt_desktop_pid_mismatch" in probs_bad_bind
+    assert "capture_receipt_manifest_sha256_mismatch" in probs_bad_bind
+
+    # 5. Coordinator _handoff_stage blocks when capture-stage evidence lacks captured_utc,
+    #    has mismatched capture_manifest_sha256, or carries a stale original timestamp!
+    import shutil
+
+    from tests.test_u6_reviewer import FIXTURES
+
+    for bad_case in ("missing_timestamp", "mismatched_manifest_sha", "stale_timestamp"):
+        case_root = tmp_path / f"coord_{bad_case}"
+        rep_c = case_root / "Live.Report"
+        mod_c = case_root / "Live.SemanticModel"
+        shutil.copytree(FIXTURES / "mini_report", rep_c)
+        shutil.copytree(FIXTURES / "mini_model", mod_c)
+        _unmix_typography(rep_c)
+        _align_u6_layout(rep_c)
+        _ready(monkeypatch)
+
+        def _make_bad_capture(case_kind: str):
+            def _fake(name, rep, rdir, pid, record, adopted, ctx):
+                from vqs.coordinator import _stage
+
+                _renders(Path(rep), Path(rdir), calibrated_canvas=True)
+                mp = Path(rdir) / "capture-manifest.json"
+                m = json.loads(mp.read_text(encoding="utf-8"))
+                ev = {
+                    "renders": rdir,
+                    "source_sha256": m["source_sha256"],
+                    "pages": sorted(m["page_images"]),
+                    "capture_manifest_sha256": (
+                        "0" * 64 if case_kind == "mismatched_manifest_sha" else file_digest(mp)
+                    ),
+                    "desktop_pid": 4242,
+                }
+                if case_kind == "stale_timestamp":
+                    ev["captured_utc"] = "2000-01-01T00:00:00Z"
+                elif case_kind != "missing_timestamp":
+                    ev["captured_utc"] = now_iso
+                return record(_stage(name, "pass", evidence=ev))
+            return _fake
+
+        monkeypatch.setattr(coord_mod, "_capture_stage", _make_bad_capture(bad_case))
+        env = run_workflow(
+            report_dir=str(rep_c),
+            model_dir=str(mod_c),
+            mode="review",
+            scope="desktop",
+            config=_desktop_config(),
+            run_root=str(case_root / "runs"),
+            run_id=f"t01-{bad_case}",
+            pid=4242,
+            reviewer=_SyntheticReviewer(observations=[
+                {"page_id": "P1", "check": "synthetic-layout", "verdict": "pass"},
+            ]),
+        )
+        handoff = next(s for s in env["stages"] if s["stage"] == "handoff")
+        assert handoff["status"] == "blocked", f"expected blocked for {bad_case}, got {handoff}"
+        assert env["summary"]["visual_acceptance"]["status"] == "blocked"
+        assert env["verdict"] == "blocked"
+
+
+# ---------------------------------------------------------------------------
+# T02: Empty / partial / malformed / duplicate / arbitrary page-review observations
+#      NEVER certify acceptance — even with a valid internally issued capture proof.
+# ---------------------------------------------------------------------------
+
+
+def test_t02_page_review_coverage_validation_negative_controls_and_positive_pass(
+    tmp_path: Path,
+):
+    from datetime import UTC, datetime
+
+    from tests.test_u6_reviewer import _renders
+    from vqs.capture_plan import _issue_coordinator_capture_proof
+    from vqs.evidence import digest as file_digest
+    from vqs.review.findings import unify_findings
+    from vqs.review.muse import PAGE_COMPOSITION_CHECKS
+
+    # Two-page calibrated report + genuine internally issued CoordinatorCaptureProof so
+    # runtime freshness IS satisfied and T02 page-review gating is tested in isolation.
+    report = _make_pbip(tmp_path / "t02_rep", pages=("p1", "p2"))
+    renders = tmp_path / "t02_renders"
+    _renders(report, renders, calibrated_canvas=True)
+    bundle = tmp_path / "t02_bundle"
+    pack_bundle(str(report), str(renders), str(bundle), fixer_id="fixer-t02")
+    authority = verify_bundle(str(bundle), report=str(report))
+    verified_digests = {
+        pid: info["sha256"] for pid, info in authority["renders"].items()
+    }
+    valid_proof = _issue_coordinator_capture_proof(
+        run_id="t02-coord-run",
+        stage="baseline_capture",
+        renders_dir=renders,
+        bundle_dir=bundle,
+        source_sha256=authority["source_sha256"],
+        bundle_sha256=authority["bundle_sha256"],
+        desktop_pid=4242,
+        page_image_digests=verified_digests,
+        captured_utc=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        expected_manifest_sha256=file_digest(renders / "capture-manifest.json"),
+    )
+
+    class _StaticObsReviewer:
+        def __init__(self, payload):
+            self._payload = payload
+
+        def review(self, _bundle_dir: str):
+            return self._payload
+
+    negative_cases = [
+        # 1. Exact GPT-6.2 probe: empty observations list!
+        ("empty", {"observations": []}),
+        # 2. Partial page coverage: p1 covered with all checks, p2 omitted!
+        ("partial_page", {
+            "observations": [
+                {"page_id": "p1", "check": chk, "verdict": "pass"}
+                for chk in PAGE_COMPOSITION_CHECKS
+            ],
+        }),
+        # 3. Malformed observation item (untyped verdict / non-object).
+        ("malformed_verdict", {
+            "observations": [
+                {"page_id": "p1", "check": "page_hierarchy", "verdict": "looks_fine"},
+                {"page_id": "p2", "check": "page_hierarchy", "verdict": "pass"},
+            ],
+        }),
+        ("malformed_non_dict", {"observations": ["not-an-object"]}),
+        # 4. Duplicate (page_id, check) observation.
+        ("duplicate", {
+            "observations": [
+                {"page_id": "p1", "check": "page_hierarchy", "verdict": "pass"},
+                {"page_id": "p1", "check": "page_hierarchy", "verdict": "pass"},
+                {"page_id": "p1", "check": "cross_visual_balance", "verdict": "pass"},
+                {"page_id": "p1", "check": "global_glitches", "verdict": "pass"},
+                {"page_id": "p2", "check": "page_hierarchy", "verdict": "pass"},
+                {"page_id": "p2", "check": "cross_visual_balance", "verdict": "pass"},
+                {"page_id": "p2", "check": "global_glitches", "verdict": "pass"},
+            ],
+        }),
+        # 5. Arbitrary unrelated check names without requested PAGE_COMPOSITION_CHECKS!
+        ("arbitrary_check", {
+            "observations": [
+                {"page_id": "p1", "check": "unrelated_note", "verdict": "pass"},
+                {"page_id": "p2", "check": "unrelated_note", "verdict": "pass"},
+            ],
+        }),
+    ]
+
+    for label, payload in negative_cases:
+        res = run_visual_qa(
+            report,
+            bundle_dir=bundle,
+            capture_receipt=valid_proof,
+            page_reviewer=_StaticObsReviewer(payload),
+            allow_unresolved_model=True,
+        )
+        cov = res["coverage"]
+        assert cov["bundle_evidence_mode"] == "current_runtime_fresh", label
+        assert "page_composition_review" not in cov["executed_stages"], label
+        assert any(b["stage"] == "page_composition_review" for b in cov["blocked_stages"]), label
+        assert any(m["stage"] == "page_composition_review" for m in cov["mandatory_missing"]), label
+        assert cov["page_composition_coverage"]["verified"] is False, label
+        assert cov["page_composition_coverage"]["page_sweep_covered"] is False, label
+        assert cov["visual_acceptance"] == "blocked", label
+        assert res["status"] == "blocked", label
+
+    # Direct unify_findings negative controls: empty or malformed page_composition_observations block!
+    assert unify_findings(page_composition_observations=[])["status"] == "blocked"
+    assert unify_findings(page_composition_observations=["bad-item"])["status"] == "blocked"  # type: ignore[list-item]
+
+    # Genuine complete positive acceptance case: valid coordinator proof + all expected pages +
+    # all PAGE_COMPOSITION_CHECKS passing -> clean visual acceptance!
+    complete_obs = [
+        {"page_id": pid, "check": chk, "verdict": "pass"}
+        for pid in ("p1", "p2")
+        for chk in PAGE_COMPOSITION_CHECKS
+    ]
+    res_pos = run_visual_qa(
+        report,
+        bundle_dir=bundle,
+        capture_receipt=valid_proof,
+        page_reviewer=_StaticObsReviewer({"observations": complete_obs}),
+        allow_unresolved_model=True,
+    )
+    pos_cov = res_pos["coverage"]
+    assert pos_cov["bundle_evidence_mode"] == "current_runtime_fresh"
+    assert "page_composition_review" in pos_cov["executed_stages"]
+    assert pos_cov["blocked_stages"] == []
+    assert pos_cov["mandatory_missing"] == []
+    assert pos_cov["page_composition_coverage"]["verified"] is True
+    assert pos_cov["page_composition_coverage"]["page_sweep_covered"] is True
+    assert pos_cov["page_composition_coverage"]["reviewed_pages"] == ["p1", "p2"]
+    assert pos_cov["visual_acceptance"] == "pass"
+    assert res_pos["unified_findings"]["status"] == "clean"
+    assert res_pos["status"] == "clean"
+
 

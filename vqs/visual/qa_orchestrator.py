@@ -38,7 +38,7 @@ from ..review.adaptive_port import AdaptiveVisualReviewPort
 from ..review.bundle import verify as verify_bundle
 from ..review.cache import ReviewDeduplicationCache
 from ..review.findings import unify_findings
-from ..review.port import ReviewError
+from ..review.port import ReviewError, validate_observations
 from .composition import composition_facts
 from .layout_graph import page_graph
 from .pixel_quality import audit_intersections, audit_regions
@@ -139,12 +139,17 @@ def _assess_bundle_runtime_freshness(
     *,
     baseline_bundle: str | Path | None,
     requested_viewport: str | None,
-    capture_receipt: Mapping[str, Any] | None,
+    capture_receipt: Any,
+    expected_run_id: str | None = None,
+    expected_stage: str | None = None,
+    expected_manifest_sha256: str | None = None,
+    expected_desktop_pid: int | None = None,
 ) -> tuple[str, list[str]]:
-    """Classify bundle runtime freshness via verified run-bound capture receipt (S02/R05).
+    """Classify bundle runtime freshness via coordinator-trusted capture proof (T01/S02/R05).
 
-    Never accepts a caller boolean flag. Only a cryptographically verified
-    ``vqs.run-capture-receipt/1`` bound to the exact bundle and manifest bytes
+    Never accepts a caller boolean flag, plain dict, or self-minted receipt.
+    Only an in-process ``CoordinatorCaptureProof`` bound to the coordinator's
+    actual capture-stage manifest bytes, PID, run/stage identity, and timestamp
     proves ``current_runtime_fresh``; any other pre-existing bundle is
     ``historical_bundle_only`` unless independently attested live runtime
     fingerprints match.
@@ -177,6 +182,10 @@ def _assess_bundle_runtime_freshness(
             bundle_dir=bundle_path,
             authority=authority,
             expected_source_sha256=str(capture_plan.get("source_sha256") or ""),
+            expected_run_id=expected_run_id,
+            expected_stage=expected_stage,
+            expected_manifest_sha256=expected_manifest_sha256,
+            expected_desktop_pid=expected_desktop_pid,
         )
         mismatches.extend(receipt_problems)
         if requested_viewport is not None and bundle_vp != requested_viewport.strip():
@@ -214,13 +223,38 @@ def _assess_bundle_runtime_freshness(
     return ("historical_bundle_only", mismatches) if mismatches else ("current_runtime_attested", [])
 
 
+def _resolve_required_page_checks(
+    effective_page_reviewer: Any,
+    *,
+    required_page_checks: Sequence[str] | None,
+    enable_muse_page_composition: bool,
+) -> tuple[str, ...]:
+    from ..review.muse import CHECKS as LEGACY_MUSE_CHECKS
+    from ..review.muse import PAGE_COMPOSITION_CHECKS
+
+    if required_page_checks is not None:
+        return tuple(c.strip() for c in required_page_checks if isinstance(c, str) and c.strip())
+    if enable_muse_page_composition or getattr(effective_page_reviewer, "mode", None) == "page_composition":
+        return PAGE_COMPOSITION_CHECKS
+    if getattr(effective_page_reviewer, "mode", None) == "legacy":
+        return LEGACY_MUSE_CHECKS
+    declared = getattr(effective_page_reviewer, "required_checks", None)
+    if isinstance(declared, Sequence) and not isinstance(declared, (str, bytes)):
+        cleaned = tuple(c.strip() for c in declared if isinstance(c, str) and c.strip())
+        if cleaned:
+            return cleaned
+    if getattr(effective_page_reviewer, "_coordinator_prevalidated", False) is True:
+        return ()
+    return PAGE_COMPOSITION_CHECKS
+
+
 def run_visual_qa(
     report: str | Path,
     *,
     bundle_dir: str | Path | None = None,
     regions_dir: str | Path | None = None,
     baseline_bundle: str | Path | None = None,
-    capture_receipt: Mapping[str, Any] | None = None,
+    capture_receipt: Any = None,
     state_before_crops: Sequence[Mapping[str, Any]] | None = None,
     state_after_crops: Sequence[Mapping[str, Any]] | None = None,
     state_source_visual_id: str | None = None,
@@ -231,6 +265,7 @@ def run_visual_qa(
     measure_formats: Mapping[str, str] | None = None,
     provider: Any = None,
     page_reviewer: Any = None,
+    required_page_checks: Sequence[str] | None = None,
     enable_muse_page_composition: bool = False,
     cache_path: str | Path | None = None,
     max_tasks: int = 12,
@@ -244,6 +279,7 @@ def run_visual_qa(
     bridge_version: Sequence[int] | None = None,
     viewport: str | None = None,
     allow_unresolved_model: bool = False,
+    _capture_binding: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Execute the coordinated intelligent Visual QA funnel in one call."""
     report_path = Path(report)
@@ -294,6 +330,7 @@ def run_visual_qa(
             bundle_path = Path(bundle_dir)
             try:
                 authority = verify_bundle(str(bundle_path), report=str(report_path))
+                binding = _capture_binding if isinstance(_capture_binding, Mapping) else {}
                 bundle_evidence_mode, bundle_runtime_mismatches = _assess_bundle_runtime_freshness(
                     bundle_path,
                     authority,
@@ -301,6 +338,10 @@ def run_visual_qa(
                     baseline_bundle=baseline_bundle,
                     requested_viewport=viewport,
                     capture_receipt=capture_receipt,
+                    expected_run_id=binding.get("run_id"),
+                    expected_stage=binding.get("stage"),
+                    expected_manifest_sha256=binding.get("capture_manifest_sha256"),
+                    expected_desktop_pid=binding.get("desktop_pid"),
                 )
                 if bundle_evidence_mode == "historical_bundle_only":
                     blocked_stages.append({
@@ -366,21 +407,45 @@ def run_visual_qa(
         executed_stages.append("suspect_routing")
 
         # 6b. Whole-page composition review (MuseVisionReviewer mode='page_composition' or injected port).
+        # T02: Reuse typed observation + full expected-page + required-check validation
+        # for every entry path. Empty, partial, malformed, duplicate, or arbitrary-check
+        # observations NEVER certify acceptance or set page_sweep_covered=True.
+        page_sweep_verified = False
+        page_composition_coverage: dict[str, Any] = {
+            "verified": False,
+            "expected_pages": [],
+            "reviewed_pages": [],
+            "required_checks": [],
+            "page_sweep_covered": False,
+        }
         effective_page_reviewer = page_reviewer
         if effective_page_reviewer is None and enable_muse_page_composition:
             from ..review.muse import MuseVisionReviewer
 
             effective_page_reviewer = MuseVisionReviewer(mode="page_composition")
         if effective_page_reviewer is not None and bundle_dir is not None and pixel_audit is not None:
+            expected_pages = list(authority.get("pages") or [])
+            req_checks = _resolve_required_page_checks(
+                effective_page_reviewer,
+                required_page_checks=required_page_checks,
+                enable_muse_page_composition=enable_muse_page_composition,
+            )
+            page_composition_coverage["expected_pages"] = expected_pages
+            page_composition_coverage["required_checks"] = list(req_checks)
             try:
                 page_review_out = effective_page_reviewer.review(str(bundle_dir))
-                raw_page_obs = (
-                    page_review_out.get("observations")
-                    if isinstance(page_review_out, Mapping) else None
+                validated_obs = validate_observations(
+                    page_review_out,
+                    expected_pages,
+                    required_checks=req_checks or None,
                 )
-                if not isinstance(raw_page_obs, list):
-                    raise ReviewError("page_composition reviewer returned malformed observations")
-                page_composition_observations = raw_page_obs
+                page_composition_observations = validated_obs
+                page_sweep_verified = True
+                page_composition_coverage["verified"] = True
+                page_composition_coverage["reviewed_pages"] = sorted(
+                    {item["page_id"] for item in validated_obs}
+                )
+                page_composition_coverage["page_sweep_covered"] = True
                 executed_stages.append("page_composition_review")
             except (ReviewError, OSError, ValueError, TypeError) as exc:
                 blocked_stages.append({"stage": "page_composition_review", "reason": str(exc)})
@@ -402,7 +467,7 @@ def run_visual_qa(
                         max_tasks=max_tasks,
                         routed_tasks=routed_tuples,
                         cache=cache,
-                        page_sweep_covered=("page_composition_review" in executed_stages),
+                        page_sweep_covered=page_sweep_verified,
                     )
                     review_out = port.review(str(bundle_dir))
                     specialist_evidence = port.last_specialist_evidence
@@ -536,6 +601,7 @@ def run_visual_qa(
             "mandatory_missing": mandatory_missing,
             "bundle_evidence_mode": bundle_evidence_mode,
             "bundle_runtime_mismatches": bundle_runtime_mismatches,
+            "page_composition_coverage": page_composition_coverage,
             "visual_acceptance": visual_acceptance,
         },
         "capture_plan": capture_plan,

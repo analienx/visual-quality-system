@@ -348,18 +348,24 @@ def _desktop_config() -> dict:
 
 def _stub_capture(monkeypatch: pytest.MonkeyPatch, *, calibrated_canvas: bool = True) -> None:
     """Replace the Bridge capture with genuine local bytes + manifest."""
+    from datetime import UTC, datetime
+
+    from vqs.evidence import digest as file_digest
 
     def _fake(name: str, report: str, renders: str, pid: int | None,
               record, adopted: dict, ctx: dict) -> dict:
         from vqs.coordinator import _stage
 
         _renders(Path(report), Path(renders), calibrated_canvas=calibrated_canvas)
-        manifest = json.loads((Path(renders) / "capture-manifest.json")
-                              .read_text(encoding="utf-8"))
+        manifest_path = Path(renders) / "capture-manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         return record(_stage(name, "pass", evidence={
             "renders": renders,
             "source_sha256": manifest["source_sha256"],
-            "pages": sorted(manifest["page_images"])}))
+            "pages": sorted(manifest["page_images"]),
+            "capture_manifest_sha256": file_digest(manifest_path),
+            "captured_utc": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "desktop_pid": pid if isinstance(pid, int) and pid > 0 else 4242}))
 
     monkeypatch.setattr(coordinator_module, "_capture_stage", _fake)
 

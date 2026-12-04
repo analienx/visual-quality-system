@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import importlib
 import json
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -125,8 +126,13 @@ def resolve_specialist_provider(spec: Any) -> Any | None:
     return provider
 
 
-def _check_observations(payload: Any, pages: list[str]) -> list[dict]:
-    """Validate typed observations; ReviewError on any contract breach."""
+def _check_observations(
+    payload: Any,
+    pages: list[str],
+    *,
+    required_checks: Sequence[str] | None = None,
+) -> list[dict]:
+    """Validate typed observations and full page/check coverage; ReviewError on breach."""
     if not isinstance(payload, dict):
         raise ReviewError("reviewer must return an observations object")
     observations = payload.get("observations")
@@ -161,12 +167,29 @@ def _check_observations(payload: Any, pages: list[str]) -> list[dict]:
     if unreviewed_pages:
         raise ReviewError("reviewer omitted required page observations: "
                           + ", ".join(sorted(unreviewed_pages)))
+    if required_checks:
+        req = tuple(c.strip() for c in required_checks if isinstance(c, str) and c.strip())
+        if req:
+            evaluated_by_page: dict[str, set[str]] = {pid: set() for pid in pages}
+            for item in clean:
+                if item["verdict"] in ("pass", "fail", "blocked"):
+                    evaluated_by_page[item["page_id"]].add(item["check"])
+            for pid in pages:
+                missing = [chk for chk in req if chk not in evaluated_by_page[pid]]
+                if missing:
+                    raise ReviewError(
+                        f"reviewer omitted required check(s) on {pid}: "
+                        + ", ".join(missing)
+                    )
     try:
         json.dumps(clean, sort_keys=True, ensure_ascii=False)
     except (TypeError, ValueError) as exc:
         raise ReviewError(
             f"reviewer observations are not JSON-sealable: {exc}") from exc
     return clean
+
+
+validate_observations = _check_observations
 
 
 def review_bundle(*, bundle_dir: str, reviewer: Any, reviewer_id: str,

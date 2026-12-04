@@ -23,10 +23,13 @@ override a changed-source, changed-data, or unproven-state capture requirement.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import os
+import secrets
 import stat
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path, PureWindowsPath
 from typing import Any
@@ -38,6 +41,7 @@ SCHEMA = "vqs.capture-plan/1"
 FINGERPRINT_SCHEMA = "vqs.page-fingerprints/1"
 SNAPSHOT_ATTESTATION_SCHEMA = "vqs.data-snapshot-attestation/1"
 RUN_CAPTURE_RECEIPT_SCHEMA = "vqs.run-capture-receipt/1"
+_PROCESS_RECEIPT_KEY: bytes = secrets.token_bytes(32)
 _HEX64 = frozenset("0123456789abcdef")
 _TRUSTED_SNAPSHOT_METHODS = frozenset({
     "dax-model-table-checksums-v1",
@@ -166,6 +170,111 @@ def validate_snapshot_attestation(
     }, None
 
 
+@dataclass(frozen=True)
+class CoordinatorCaptureProof:
+    """In-process trusted capture receipt issued solely by the VQS coordinator (T01).
+
+    Plain dicts, JSON files, booleans, and public ``build_capture_receipt()``
+    outputs carry unkeyed integrity hashes only and NEVER establish runtime
+    freshness in ``verify_capture_receipt()`` or ``run_visual_qa()``.
+    """
+
+    _receipt_json: str
+    _mac: bytes
+
+    def as_dict(self) -> dict[str, Any]:
+        """Return a fresh copy of the JSON-serializable receipt payload."""
+        parsed = json.loads(self._receipt_json)
+        return dict(parsed) if isinstance(parsed, dict) else {}
+
+    @property
+    def receipt_sha256(self) -> str:
+        return str(self.as_dict().get("receipt_sha256") or "")
+
+
+def _mac_receipt_json(receipt_json: str) -> bytes:
+    return hmac.new(
+        _PROCESS_RECEIPT_KEY,
+        receipt_json.encode("utf-8"),
+        hashlib.sha256,
+    ).digest()
+
+
+def _validate_receipt_inputs(
+    *,
+    run_id: str,
+    stage: str,
+    renders_dir: str | Path,
+    bundle_dir: str | Path,
+    source_sha256: str,
+    bundle_sha256: str,
+    desktop_pid: int | None,
+    page_image_digests: Mapping[str, str],
+    captured_utc: str | None,
+    expected_manifest_sha256: str | None = None,
+) -> dict[str, Any]:
+    """Validate and assemble a run-bound capture receipt body without minting authority."""
+    if not isinstance(run_id, str) or not run_id.strip():
+        raise ValueError("capture receipt requires a non-empty run_id")
+    if stage not in ("baseline_capture", "recapture"):
+        raise ValueError(f"capture receipt stage must be baseline_capture or recapture, got {stage!r}")
+    if not _is_hex64(source_sha256):
+        raise ValueError("capture receipt requires a valid 64-hex source_sha256")
+    if not _is_hex64(bundle_sha256):
+        raise ValueError("capture receipt requires a valid 64-hex bundle_sha256")
+    if type(desktop_pid) is not int or desktop_pid <= 0:
+        raise ValueError("capture receipt requires a positive integer desktop_pid")
+    if not isinstance(captured_utc, str) or not captured_utc.strip():
+        raise ValueError("capture receipt requires an explicit captured_utc timestamp from the capture stage")
+    if _parse_utc_timestamp(captured_utc) is None:
+        raise ValueError("captured_utc must be a valid UTC ISO-8601 timestamp")
+    if not isinstance(page_image_digests, Mapping) or not page_image_digests:
+        raise ValueError("capture receipt requires non-empty page_image_digests")
+    norm_pages: dict[str, str] = {}
+    for k, v in sorted(page_image_digests.items()):
+        if not isinstance(k, str) or not k.strip() or not _is_hex64(v):
+            raise ValueError(f"capture receipt page digest invalid for {k!r}")
+        norm_pages[k] = str(v)
+
+    renders_root = Path(renders_dir)
+    bundle_root = Path(bundle_dir)
+    if (not renders_root.is_dir() or is_link_or_junction(renders_root)
+            or not bundle_root.is_dir() or is_link_or_junction(bundle_root)):
+        raise ValueError("capture receipt requires physical renders_dir and bundle_dir directories")
+    try:
+        same_dir = os.path.samefile(renders_root, bundle_root)
+    except OSError:
+        same_dir = renders_root.resolve() == bundle_root.resolve()
+    if same_dir:
+        raise ValueError("capture receipt renders_dir must be distinct from bundle_dir")
+
+    manifest_path = renders_root / "capture-manifest.json"
+    if not manifest_path.is_file() or is_link_or_junction(manifest_path):
+        raise ValueError("capture receipt requires a physical capture-manifest.json")
+    manifest_sha = file_digest(manifest_path)
+    if expected_manifest_sha256 is not None and (
+            not _is_hex64(expected_manifest_sha256) or manifest_sha != expected_manifest_sha256):
+        raise ValueError("renders capture-manifest.json does not match capture-stage digest")
+    bundle_manifest_path = bundle_root / "capture-manifest.json"
+    if (not bundle_manifest_path.is_file()
+            or is_link_or_junction(bundle_manifest_path)
+            or file_digest(bundle_manifest_path) != manifest_sha):
+        raise ValueError("bundle capture-manifest.json differs from freshly captured renders")
+
+    body = {
+        "schema": RUN_CAPTURE_RECEIPT_SCHEMA,
+        "run_id": run_id.strip(),
+        "stage": stage,
+        "source_sha256": source_sha256,
+        "capture_manifest_sha256": manifest_sha,
+        "bundle_sha256": bundle_sha256,
+        "captured_utc": captured_utc.strip(),
+        "desktop_pid": desktop_pid,
+        "page_image_digests": norm_pages,
+    }
+    return {**body, "receipt_sha256": _canonical_sha256(body)}
+
+
 def build_capture_receipt(
     *,
     run_id: str,
@@ -177,30 +286,60 @@ def build_capture_receipt(
     desktop_pid: int | None,
     page_image_digests: Mapping[str, str],
     captured_utc: str | None = None,
+    expected_manifest_sha256: str | None = None,
 ) -> dict[str, Any]:
-    """Mint a run-bound capture receipt binding a fresh capture manifest to its bundle (S02)."""
-    manifest_path = Path(renders_dir) / "capture-manifest.json"
-    if not manifest_path.is_file() or is_link_or_junction(manifest_path):
-        raise ValueError("capture receipt requires a physical capture-manifest.json")
-    manifest_sha = file_digest(manifest_path)
-    bundle_manifest_path = Path(bundle_dir) / "capture-manifest.json"
-    if not bundle_manifest_path.is_file() or file_digest(bundle_manifest_path) != manifest_sha:
-        raise ValueError("bundle capture-manifest.json differs from freshly captured renders")
-    ts = captured_utc or datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-    if _parse_utc_timestamp(ts) is None:
-        raise ValueError("captured_utc must be a valid UTC ISO-8601 timestamp")
-    body = {
-        "schema": RUN_CAPTURE_RECEIPT_SCHEMA,
-        "run_id": run_id,
-        "stage": stage,
-        "source_sha256": source_sha256,
-        "capture_manifest_sha256": manifest_sha,
-        "bundle_sha256": bundle_sha256,
-        "captured_utc": ts,
-        "desktop_pid": desktop_pid,
-        "page_image_digests": {str(k): str(v) for k, v in sorted(page_image_digests.items())},
-    }
-    return {**body, "receipt_sha256": _canonical_sha256(body)}
+    """Assemble a plain serializable receipt record (untrusted integrity format only).
+
+    This helper NEVER grants runtime freshness authority: ``verify_capture_receipt()``
+    and ``run_visual_qa()`` refuse plain dicts and require an in-process
+    ``CoordinatorCaptureProof`` issued by the coordinator after verifying a real
+    passed capture stage.
+    """
+    return _validate_receipt_inputs(
+        run_id=run_id,
+        stage=stage,
+        renders_dir=renders_dir,
+        bundle_dir=bundle_dir,
+        source_sha256=source_sha256,
+        bundle_sha256=bundle_sha256,
+        desktop_pid=desktop_pid,
+        page_image_digests=page_image_digests,
+        captured_utc=captured_utc,
+        expected_manifest_sha256=expected_manifest_sha256,
+    )
+
+
+def _issue_coordinator_capture_proof(
+    *,
+    run_id: str,
+    stage: str,
+    renders_dir: str | Path,
+    bundle_dir: str | Path,
+    source_sha256: str,
+    bundle_sha256: str,
+    desktop_pid: int,
+    page_image_digests: Mapping[str, str],
+    captured_utc: str,
+    expected_manifest_sha256: str,
+) -> CoordinatorCaptureProof:
+    """Issue a process-bound trusted capture proof (internal coordinator boundary only)."""
+    receipt = _validate_receipt_inputs(
+        run_id=run_id,
+        stage=stage,
+        renders_dir=renders_dir,
+        bundle_dir=bundle_dir,
+        source_sha256=source_sha256,
+        bundle_sha256=bundle_sha256,
+        desktop_pid=desktop_pid,
+        page_image_digests=page_image_digests,
+        captured_utc=captured_utc,
+        expected_manifest_sha256=expected_manifest_sha256,
+    )
+    receipt_json = json.dumps(receipt, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return CoordinatorCaptureProof(
+        _receipt_json=receipt_json,
+        _mac=_mac_receipt_json(receipt_json),
+    )
 
 
 def verify_capture_receipt(
@@ -209,30 +348,60 @@ def verify_capture_receipt(
     bundle_dir: str | Path,
     authority: Mapping[str, Any],
     expected_source_sha256: str,
+    expected_run_id: str | None = None,
+    expected_stage: str | None = None,
+    expected_manifest_sha256: str | None = None,
+    expected_desktop_pid: int | None = None,
     max_age_seconds: int = _DEFAULT_ATTESTATION_MAX_AGE_SECONDS,
     max_future_skew_seconds: int = _DEFAULT_MAX_FUTURE_SKEW_SECONDS,
     reference_utc: datetime | None = None,
 ) -> tuple[bool, list[str]]:
-    """Cryptographically verify a run-bound capture receipt against a verified bundle (S02)."""
-    problems: list[str] = []
-    if not isinstance(receipt, Mapping):
+    """Verify a coordinator-issued capture proof against a verified bundle (T01).
+
+    Refuses any caller-constructed dict, JSON payload, boolean, or public
+    ``build_capture_receipt()`` output: only an authentic in-process
+    ``CoordinatorCaptureProof`` bound to exact manifest bytes, PID, run/stage
+    identity, and capture timestamp can establish runtime freshness.
+    """
+    if not isinstance(receipt, CoordinatorCaptureProof):
+        return False, ["capture_receipt_untrusted_issuer"]
+    if not isinstance(receipt._receipt_json, str) or not isinstance(receipt._mac, bytes):
+        return False, ["capture_receipt_untrusted_issuer"]
+    expected_mac = _mac_receipt_json(receipt._receipt_json)
+    if not hmac.compare_digest(expected_mac, receipt._mac):
+        return False, ["capture_receipt_untrusted_issuer"]
+    doc = receipt.as_dict()
+    if not isinstance(doc, Mapping) or not doc:
         return False, ["capture_receipt_not_an_object"]
-    if receipt.get("schema") != RUN_CAPTURE_RECEIPT_SCHEMA:
+
+    problems: list[str] = []
+    if doc.get("schema") != RUN_CAPTURE_RECEIPT_SCHEMA:
         problems.append("capture_receipt_schema_mismatch")
-    run_id = receipt.get("run_id")
+    run_id = doc.get("run_id")
     if not isinstance(run_id, str) or not run_id.strip():
         problems.append("capture_receipt_missing_run_id")
-    stage = receipt.get("stage")
+    elif expected_run_id is not None and run_id != expected_run_id:
+        problems.append("capture_receipt_run_id_mismatch")
+    stage = doc.get("stage")
     if stage not in ("baseline_capture", "recapture"):
         problems.append("capture_receipt_invalid_stage")
-    if receipt.get("source_sha256") != expected_source_sha256:
+    elif expected_stage is not None and stage != expected_stage:
+        problems.append("capture_receipt_stage_mismatch")
+    pid = doc.get("desktop_pid")
+    if type(pid) is not int or pid <= 0:
+        problems.append("capture_receipt_invalid_desktop_pid")
+    elif expected_desktop_pid is not None and pid != expected_desktop_pid:
+        problems.append("capture_receipt_desktop_pid_mismatch")
+    if doc.get("source_sha256") != expected_source_sha256:
         problems.append("capture_receipt_source_sha256_mismatch")
-    if receipt.get("bundle_sha256") != authority.get("bundle_sha256"):
+    if doc.get("bundle_sha256") != authority.get("bundle_sha256"):
         problems.append("capture_receipt_bundle_sha256_mismatch")
-    cap_manifest_sha = receipt.get("capture_manifest_sha256")
+    cap_manifest_sha = doc.get("capture_manifest_sha256")
     if not _is_hex64(cap_manifest_sha):
         problems.append("capture_receipt_manifest_sha256_invalid")
     else:
+        if expected_manifest_sha256 is not None and cap_manifest_sha != expected_manifest_sha256:
+            problems.append("capture_receipt_manifest_sha256_mismatch")
         bm_path = Path(bundle_dir) / "capture-manifest.json"
         try:
             actual_bm_sha = file_digest(bm_path)
@@ -240,7 +409,7 @@ def verify_capture_receipt(
             actual_bm_sha = ""
         if actual_bm_sha != cap_manifest_sha:
             problems.append("capture_receipt_manifest_bytes_mismatch")
-    observed_dt = _parse_utc_timestamp(receipt.get("captured_utc"))
+    observed_dt = _parse_utc_timestamp(doc.get("captured_utc"))
     if observed_dt is None:
         problems.append("capture_receipt_captured_utc_invalid")
     else:
@@ -250,20 +419,20 @@ def verify_capture_receipt(
             problems.append("capture_receipt_captured_utc_in_future")
         elif age > max_age_seconds:
             problems.append("capture_receipt_stale")
-    expected_digests = receipt.get("page_image_digests")
+    expected_digests = doc.get("page_image_digests")
     renders = authority.get("renders")
-    if not isinstance(expected_digests, Mapping) or not isinstance(renders, Mapping):
+    if not isinstance(expected_digests, Mapping) or not isinstance(renders, Mapping) or not expected_digests:
         problems.append("capture_receipt_page_digests_missing")
     else:
         actual_digests = {
-            pid: info.get("sha256")
-            for pid, info in renders.items()
+            pid_k: info.get("sha256")
+            for pid_k, info in renders.items()
             if isinstance(info, Mapping)
         }
         if dict(expected_digests) != actual_digests:
             problems.append("capture_receipt_page_digests_mismatch")
-    claimed_sha = receipt.get("receipt_sha256")
-    unhashed = {k: v for k, v in receipt.items() if k != "receipt_sha256"}
+    claimed_sha = doc.get("receipt_sha256")
+    unhashed = {k: v for k, v in doc.items() if k != "receipt_sha256"}
     if not _is_hex64(claimed_sha) or _canonical_sha256(unhashed) != claimed_sha:
         problems.append("capture_receipt_seal_mismatch")
     return not problems, problems

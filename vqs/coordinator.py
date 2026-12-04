@@ -541,13 +541,16 @@ def _capture_stage(name: str, report: str, renders: str, pid: int | None,
     except (OSError, ValueError):
         manifest_sha = None
     desktop_info = manifest.get("desktop") if isinstance(manifest.get("desktop"), dict) else {}
+    observed_pid = desktop_info.get("pid")
+    if type(observed_pid) is not int or observed_pid <= 0:
+        observed_pid = pid if (type(pid) is int and pid > 0) else None
     ev: dict[str, Any] = {
         "renders": renders,
         "source_sha256": manifest.get("source_sha256"),
         "pages": sorted((manifest.get("page_images") or {}).keys()),
         "capture_manifest_sha256": manifest_sha,
         "captured_utc": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "desktop_pid": desktop_info.get("pid"),
+        "desktop_pid": observed_pid,
     }
     if isinstance(manifest.get("capture_strategy"), str):
         ev["capture_strategy"] = manifest["capture_strategy"]
@@ -1341,8 +1344,8 @@ def _handoff_stage(params: dict, state: dict, renders: str,
                    run_dir: Any, out: str, *,
                    run_id: str = "coordinator",
                    stages: list | None = None) -> dict:
-    """Pack the visual bundle, obtain reviewer observations, and enforce authoritative QA (S01/S02/S03)."""
-    from vqs.capture_plan import build_capture_receipt
+    """Pack the visual bundle, obtain reviewer observations, and enforce authoritative QA (T01/T02/S01-S03)."""
+    from vqs.capture_plan import _issue_coordinator_capture_proof
     from vqs.review.bundle import pack
     from vqs.review.bundle import verify as verify_bundle
     from vqs.review.port import (
@@ -1404,38 +1407,69 @@ def _handoff_stage(params: dict, state: dict, renders: str,
                       evidence={"bundle": out, "manifest": bundle,
                                 "reviewer": reviewer_id})
 
-    # S02: Mint a cryptographically bound run capture receipt tying THIS run's
-    # freshly captured renders/capture-manifest.json to the verified handoff bundle.
+    # T01 + S02: Verify actual passed capture-stage evidence BEFORE issuing an
+    # in-process CoordinatorCaptureProof bound to exact manifest bytes, source,
+    # PID, run/stage identity, and original capture timestamp (never defaulting
+    # missing capture metadata to "now").
     effective_run_id = (
-        run_id if run_id != "coordinator" else str(state.get("_run_id") or "coordinator")
+        run_id if run_id != "coordinator" else str(state.get("_run_id") or "")
     )
     effective_stages = stages if stages is not None else (state.get("_stages") or [])
     cap_stage_name = "recapture" if state.get("candidate_renders") else "baseline_capture"
     cap_stage = next(
-        (e for e in effective_stages if isinstance(e, dict) and e.get("stage") == cap_stage_name),
-        {},
+        (e for e in reversed(effective_stages)
+         if isinstance(e, dict) and e.get("stage") == cap_stage_name),
+        None,
     )
-    cap_ev = cap_stage.get("evidence") if isinstance(cap_stage.get("evidence"), dict) else {}
+    cap_ev = cap_stage.get("evidence") if (isinstance(cap_stage, dict) and isinstance(cap_stage.get("evidence"), dict)) else {}
     try:
+        if not isinstance(cap_stage, dict) or cap_stage.get("status") != "pass":
+            raise ValueError(f"capture stage {cap_stage_name!r} did not pass")
+        if not effective_run_id.strip():
+            raise ValueError("coordinator run_id missing for capture proof")
+        cap_renders = cap_ev.get("renders")
+        if not isinstance(cap_renders, str) or not cap_renders.strip():
+            raise ValueError("capture stage evidence missing renders directory")
+        try:
+            same_renders = os.path.samefile(Path(cap_renders), Path(renders))
+        except OSError:
+            same_renders = Path(cap_renders).resolve() == Path(renders).resolve()
+        if not same_renders:
+            raise ValueError("handoff renders directory differs from capture stage evidence")
+        cap_manifest_sha = cap_ev.get("capture_manifest_sha256")
+        if not isinstance(cap_manifest_sha, str) or len(cap_manifest_sha) != 64:
+            raise ValueError("capture stage evidence missing capture_manifest_sha256")
+        cap_captured_utc = cap_ev.get("captured_utc")
+        if not isinstance(cap_captured_utc, str) or not cap_captured_utc.strip():
+            raise ValueError("capture stage evidence missing captured_utc")
+        cap_pid = cap_ev.get("desktop_pid")
+        if type(cap_pid) is not int or cap_pid <= 0:
+            raise ValueError("capture stage evidence missing positive desktop_pid")
+
         authority = verify_bundle(out, report=source)
+        if cap_ev.get("source_sha256") != authority["source_sha256"]:
+            raise ValueError("capture stage source_sha256 differs from verified bundle")
         page_digests = {
             pid: info["sha256"]
             for pid, info in (authority.get("renders") or {}).items()
             if isinstance(info, dict) and isinstance(info.get("sha256"), str)
         }
-        capture_receipt = build_capture_receipt(
+        capture_proof = _issue_coordinator_capture_proof(
             run_id=effective_run_id,
             stage=cap_stage_name,
             renders_dir=renders,
             bundle_dir=out,
             source_sha256=authority["source_sha256"],
             bundle_sha256=authority["bundle_sha256"],
-            desktop_pid=cap_ev.get("desktop_pid"),
+            desktop_pid=cap_pid,
             page_image_digests=page_digests,
-            captured_utc=cap_ev.get("captured_utc"),
+            captured_utc=cap_captured_utc,
+            expected_manifest_sha256=cap_manifest_sha,
         )
         receipt_path = Path(run_dir) / "capture-receipt.json"
-        receipt_bytes = json.dumps(capture_receipt, indent=2, ensure_ascii=False).encode("utf-8")
+        receipt_bytes = json.dumps(
+            capture_proof.as_dict(), indent=2, ensure_ascii=False,
+        ).encode("utf-8")
         receipt_path.write_bytes(receipt_bytes)
         capture_receipt_sha = hashlib.sha256(receipt_bytes).hexdigest()
     except (OSError, ValueError, TypeError) as exc:
@@ -1447,14 +1481,22 @@ def _handoff_stage(params: dict, state: dict, renders: str,
                                 "reviewer_sha256": reviewer_sha,
                                 "visual_acceptance": "blocked"})
 
-    # S01 + S03: Intelligent Visual QA is the SOLE authoritative acceptance gate.
+    # S01 + S03 + T01 + T02: Intelligent Visual QA is the SOLE authoritative acceptance gate.
     # Exceptions, missing mandatory coverage, or blocked stages ALWAYS block handoff.
     try:
         from vqs.visual.qa_orchestrator import run_visual_qa
 
         class _PrecomputedPageReviewer:
-            def __init__(self, observations: list[dict[str, Any]]) -> None:
+            _coordinator_prevalidated = True
+
+            def __init__(self, observations: list[dict[str, Any]], source_reviewer: Any) -> None:
                 self._observations = observations
+                rev_mode = getattr(source_reviewer, "mode", None)
+                if isinstance(rev_mode, str) and rev_mode:
+                    self.mode = rev_mode
+                req = getattr(source_reviewer, "required_checks", None)
+                if req is not None:
+                    self.required_checks = req
 
             def review(self, _bundle_dir: str) -> dict[str, Any]:
                 return {"observations": list(self._observations)}
@@ -1463,11 +1505,17 @@ def _handoff_stage(params: dict, state: dict, renders: str,
             source,
             bundle_dir=out,
             baseline_bundle=state.get("run_baseline_bundle") or params.get("baseline_bundle"),
-            capture_receipt=capture_receipt,
+            capture_receipt=capture_proof,
             provider=specialist_provider,
-            page_reviewer=_PrecomputedPageReviewer(record_doc["observations"]),
+            page_reviewer=_PrecomputedPageReviewer(record_doc["observations"], reviewer),
             cache_path=str(Path(run_dir) / "review-cache.json"),
             allow_unresolved_model=True,
+            _capture_binding={
+                "run_id": effective_run_id,
+                "stage": cap_stage_name,
+                "capture_manifest_sha256": cap_manifest_sha,
+                "desktop_pid": cap_pid,
+            },
         )
         qa_path = Path(run_dir) / "visual-qa.json"
         qa_bytes = json.dumps(

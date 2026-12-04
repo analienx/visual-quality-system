@@ -394,8 +394,29 @@ def unify_findings(
             )
 
     if page_composition_observations is not None:
-        for obs in page_composition_observations:
+        if not page_composition_observations:
+            _upsert(
+                page_id="*",
+                visual_id=None,
+                category="page_composition",
+                subtype="page_composition_incomplete",
+                severity="blocked",
+                evidence_basis="vision_specialist_observation",
+                source_engine="page_composition_review",
+                detail="Page-composition review returned zero observations; whole-page review incomplete.",
+            )
+        for idx, obs in enumerate(page_composition_observations):
             if not isinstance(obs, Mapping):
+                _upsert(
+                    page_id="*",
+                    visual_id=None,
+                    category="page_composition",
+                    subtype=f"page_composition_malformed_{idx}",
+                    severity="blocked",
+                    evidence_basis="vision_specialist_observation",
+                    source_engine="page_composition_review",
+                    detail=f"Page-composition observation {idx} is malformed (not an object).",
+                )
                 continue
             verdict = str(obs.get("verdict") or "blocked")
             if verdict == "pass":
