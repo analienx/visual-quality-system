@@ -128,7 +128,7 @@ def test_e2e_status_snapshot_matches_machine_ledger() -> None:
     # STATUS.md is an archived initial-program snapshot. Later milestones
     # remain in the DAG without rewriting that historical status table.
     ledger_issues = sorted(item["issue"] for item in data["packages"]
-                           if item.get("stage") not in {"S10", "S11"})
+                           if item.get("stage") not in {"S10", "S11", "S12"})
     assert ledger_issues == list(range(5, 19)) + [19]
     assert any(item["issue"] == 130 and item.get("stage") == "S10"
                for item in data["packages"])
