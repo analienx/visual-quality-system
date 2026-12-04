@@ -1376,7 +1376,7 @@ def _handoff_stage(params: dict, state: dict, renders: str,
                    run_dir: Any, out: str, *,
                    run_id: str = "coordinator",
                    stages: list | None = None) -> dict:
-    """Pack the visual bundle, obtain reviewer observations, and enforce authoritative QA (T01/T02/S01-S03)."""
+    """Verify capture, measure local QA, then obtain optional independent review."""
     from vqs.capture_plan import _issue_coordinator_capture_proof
     from vqs.review.bundle import pack
     from vqs.review.bundle import verify as verify_bundle
@@ -1395,50 +1395,6 @@ def _handoff_stage(params: dict, state: dict, renders: str,
     except (OSError, ValueError, TypeError) as exc:
         return _stage("handoff", "blocked",
                       reason=f"{type(exc).__name__}: {exc}")
-    try:
-        reviewer, reviewer_id = resolve_reviewer(params.get("reviewer"))
-    except ReviewError as exc:
-        return _stage("handoff", "blocked", reason=f"reviewer refused: {exc}",
-                      evidence={"bundle": out, "manifest": bundle})
-    if reviewer is None:
-        return _stage(
-            "handoff", "blocked",
-            reason=("no reviewer capability: visual acceptance blocked; "
-                    "pass an explicit reviewer provider (--reviewer) or "
-                    "use vqs request-review as a debugging escape hatch"),
-            evidence={"bundle": out, "manifest": bundle})
-    assert reviewer_id is not None
-    try:
-        specialist_provider = resolve_specialist_provider(params.get("specialist_provider"))
-    except ReviewError as exc:
-        return _stage("handoff", "blocked", reason=f"specialist_provider refused: {exc}",
-                      evidence={"bundle": out, "manifest": bundle, "reviewer": reviewer_id})
-    try:
-        record_doc = review_bundle(
-            bundle_dir=out, reviewer=reviewer,
-            reviewer_id=reviewer_id, fixer_id=params["fixer_id"])
-    except ReviewError as exc:
-        return _stage("handoff", "blocked", reason=f"reviewer refused: {exc}",
-                      evidence={"bundle": out, "manifest": bundle,
-                                "reviewer": reviewer_id})
-    if record_doc["visual"] == "blocked":
-        return _stage("handoff", "blocked",
-                      reason="reviewer could not evaluate the renders",
-                      evidence={"bundle": out, "manifest": bundle,
-                                "reviewer": reviewer_id})
-    try:
-        reviewer_path = Path(run_dir) / "reviewer.json"
-        reviewer_bytes = json.dumps(record_doc, indent=2,
-                                    ensure_ascii=False,
-                                    default=str).encode("utf-8")
-        reviewer_path.write_bytes(reviewer_bytes)
-        reviewer_sha = hashlib.sha256(reviewer_bytes).hexdigest()
-    except OSError as exc:
-        return _stage("handoff", "blocked",
-                      reason=f"cannot persist reviewer evidence: {exc}",
-                      evidence={"bundle": out, "manifest": bundle,
-                                "reviewer": reviewer_id})
-
     # T01 + S02: Verify actual passed capture-stage evidence BEFORE issuing an
     # in-process CoordinatorCaptureProof bound to exact manifest bytes, source,
     # PID, run/stage identity, and original capture timestamp (never defaulting
@@ -1508,25 +1464,99 @@ def _handoff_stage(params: dict, state: dict, renders: str,
         return _stage("handoff", "blocked",
                       reason=f"cannot seal run capture receipt: {exc}",
                       evidence={"bundle": out, "manifest": bundle,
-                                "reviewer": reviewer_id,
-                                "reviewer_evidence": "reviewer.json",
-                                "reviewer_sha256": reviewer_sha,
                                 "visual_acceptance": "blocked"})
 
-    # S01 + S03 + T01 + T02: Intelligent Visual QA is the SOLE authoritative acceptance gate.
-    # Exceptions, missing mandatory coverage, or blocked stages ALWAYS block handoff.
+    # Optional review must not prevent deterministic measurement. Resolve only
+    # explicitly configured ports, after capture authority is established.
+    record_doc: dict[str, Any] | None = None
+    review_error: str | None = None
+    review_integrity_error: str | None = None
+    reviewer_evidence: dict[str, Any] = {}
+    specialist_provider = None
+    page_port = None
+
+    def assert_unchanged_bundle() -> None:
+        current = verify_bundle(out, report=source)
+        if current["bundle_sha256"] != authority["bundle_sha256"]:
+            raise ValueError("review bundle changed after capture proof")
+
+    try:
+        reviewer, reviewer_id = resolve_reviewer(params.get("reviewer"))
+    except Exception as exc:  # noqa: BLE001 - optional adapter boundary; fail closed
+        # A configured Python adapter may fail during import/initialization.
+        # Do not let optional adapter errors discard eligible local QA.
+        review_error = f"reviewer refused: {type(exc).__name__}: {exc}"
+    else:
+        if reviewer is None:
+            review_error = (
+                "no reviewer capability: visual acceptance blocked; "
+                "pass an explicit reviewer provider (--reviewer) or "
+                "use vqs request-review as a debugging escape hatch"
+            )
+        else:
+            assert reviewer_id is not None
+            reviewer_evidence["reviewer"] = reviewer_id
+            try:
+                specialist_provider = resolve_specialist_provider(params.get("specialist_provider"))
+            except Exception as exc:  # noqa: BLE001 - optional adapter boundary; fail closed
+                review_error = f"specialist_provider refused: {type(exc).__name__}: {exc}"
+            else:
+                class _SealingPageReviewer:
+                    """Invoke the bound port once, after local measurements, and seal its record."""
+
+                    def __init__(self) -> None:
+                        rev_mode = getattr(reviewer, "mode", None)
+                        if rev_mode in ("page_composition", "legacy"):
+                            self.mode = rev_mode
+
+                    def review(self, bundle_dir: str) -> dict[str, Any]:
+                        nonlocal record_doc, review_error, review_integrity_error
+                        try:
+                            doc = review_bundle(
+                                bundle_dir=bundle_dir, reviewer=reviewer,
+                                reviewer_id=reviewer_id, fixer_id=params["fixer_id"])
+                            if doc["visual"] == "blocked":
+                                raise ReviewError("reviewer could not evaluate the renders")
+                        except ReviewError as exc:
+                            review_error = f"reviewer refused: {exc}"
+                            try:
+                                assert_unchanged_bundle()
+                            except (OSError, ValueError, TypeError, KeyError) as integrity_exc:
+                                review_integrity_error = f"review evidence changed: {integrity_exc}"
+                            raise
+                        # The port ran after capture proof. Recheck the exact
+                        # bundle/source before sealing any observation or allowing
+                        # further specialist calls.
+                        try:
+                            assert_unchanged_bundle()
+                        except (OSError, ValueError, TypeError, KeyError) as exc:
+                            review_integrity_error = f"review evidence changed: {exc}"
+                            raise ReviewError(review_integrity_error) from exc
+                        try:
+                            reviewer_bytes = json.dumps(
+                                doc, indent=2, ensure_ascii=False, default=str,
+                            ).encode("utf-8")
+                            (Path(run_dir) / "reviewer.json").write_bytes(reviewer_bytes)
+                        except OSError as exc:
+                            review_error = f"cannot persist reviewer evidence: {exc}"
+                            raise ReviewError(review_error) from exc
+                        reviewer_evidence.update({
+                            "reviewer_evidence": "reviewer.json",
+                            "reviewer_sha256": hashlib.sha256(reviewer_bytes).hexdigest(),
+                        })
+                        record_doc = doc
+                        return {"observations": list(doc["observations"])}
+
+                try:
+                    page_port = _SealingPageReviewer()
+                except Exception as exc:  # noqa: BLE001 - optional adapter boundary; fail closed
+                    review_error = f"reviewer refused: {type(exc).__name__}: {exc}"
+                    specialist_provider = None
+
+    # S01 + S03 + T01 + T02: the same authoritative QA gate, even without
+    # a reviewer. Missing review/coverage still blocks formal acceptance.
     try:
         from vqs.visual.qa_orchestrator import run_visual_qa
-
-        class _PrecomputedPageReviewer:
-            def __init__(self, observations: list[dict[str, Any]], source_reviewer: Any) -> None:
-                self._observations = observations
-                rev_mode = getattr(source_reviewer, "mode", None)
-                if rev_mode in ("page_composition", "legacy"):
-                    self.mode = rev_mode
-
-            def review(self, _bundle_dir: str) -> dict[str, Any]:
-                return {"observations": list(self._observations)}
 
         qa_result = run_visual_qa(
             source,
@@ -1534,7 +1564,8 @@ def _handoff_stage(params: dict, state: dict, renders: str,
             baseline_bundle=state.get("run_baseline_bundle") or params.get("baseline_bundle"),
             capture_receipt=capture_proof,
             provider=specialist_provider,
-            page_reviewer=_PrecomputedPageReviewer(record_doc["observations"], reviewer),
+            page_reviewer=page_port,
+            _require_page_sweep_for_specialists=True,
             cache_path=str(Path(run_dir) / "review-cache.json"),
             allow_unresolved_model=True,
             _capture_binding={
@@ -1544,6 +1575,10 @@ def _handoff_stage(params: dict, state: dict, renders: str,
                 "desktop_pid": cap_pid,
             },
         )
+        if review_integrity_error is not None:
+            raise ValueError(review_integrity_error)
+        if specialist_provider is not None and record_doc is not None:
+            assert_unchanged_bundle()
         qa_path = Path(run_dir) / "visual-qa.json"
         qa_bytes = json.dumps(
             qa_result, indent=2, ensure_ascii=False, default=str,
@@ -1556,9 +1591,7 @@ def _handoff_stage(params: dict, state: dict, renders: str,
         return _stage("handoff", "blocked",
                       reason=f"intelligent visual QA failed: {type(exc).__name__}: {exc}",
                       evidence={"bundle": out, "manifest": bundle,
-                                "reviewer": reviewer_id,
-                                "reviewer_evidence": "reviewer.json",
-                                "reviewer_sha256": reviewer_sha,
+                                **reviewer_evidence,
                                 "capture_receipt_sha256": capture_receipt_sha,
                                 "visual_acceptance": "blocked",
                                 "visual_qa": err_summary})
@@ -1601,6 +1634,8 @@ def _handoff_stage(params: dict, state: dict, renders: str,
         for m in (cov.get("mandatory_missing") or [])
         if isinstance(m, dict)
     ]
+    if record_doc is None:
+        blocked_parts.insert(0, review_error or "reviewer evidence unavailable")
     has_blocked_finding = any(
         isinstance(f, dict) and f.get("severity") == "blocked"
         for f in (unified.get("findings") or [])
@@ -1610,7 +1645,8 @@ def _handoff_stage(params: dict, state: dict, renders: str,
         (isinstance(spec_ev.get("blocked_tasks"), int) and spec_ev["blocked_tasks"] > 0)
         or (isinstance(spec_ev.get("skipped_by_budget"), int) and spec_ev["skipped_by_budget"] > 0)
     )
-    if (qa_visual == "blocked"
+    if (record_doc is None
+            or qa_visual == "blocked"
             or qa_status == "blocked"
             or unified.get("status") == "blocked"
             or has_blocked_finding
@@ -1624,11 +1660,10 @@ def _handoff_stage(params: dict, state: dict, renders: str,
         return _stage("handoff", "blocked",
                       reason=qa_block_reason,
                       evidence={"bundle": out, "manifest": bundle,
-                                "reviewer": reviewer_id,
-                                "reviewer_evidence": "reviewer.json",
-                                "reviewer_sha256": reviewer_sha,
+                                **reviewer_evidence,
                                 "capture_receipt_sha256": capture_receipt_sha,
-                                "observations": record_doc["observations"],
+                                **({"observations": record_doc["observations"]}
+                                   if record_doc is not None else {}),
                                 "visual_acceptance": "blocked",
                                 "visual_qa": visual_qa_summary,
                                 "visual_qa_findings": qa_finding_keys})
@@ -1639,9 +1674,7 @@ def _handoff_stage(params: dict, state: dict, renders: str,
         else "fail"
     )
     return _stage("handoff", "pass", evidence={
-        "bundle": out, "manifest": bundle, "reviewer": reviewer_id,
-        "reviewer_evidence": "reviewer.json",
-        "reviewer_sha256": reviewer_sha,
+        "bundle": out, "manifest": bundle, **reviewer_evidence,
         "capture_receipt_sha256": capture_receipt_sha,
         "observations": record_doc["observations"],
         "geometry_calibration": record_doc.get("geometry_calibration",
