@@ -410,6 +410,13 @@ def _static_color_risks(report_dir: Path, context: Mapping[str, Any]) -> list[di
                     "categorical encoding in a separate source edit."})
     return issues
 
+def _visible_source_visual(visual: Mapping[str, Any]) -> bool:
+    """Default-state story checks concern rendered containers, not hidden inventory."""
+    return (visual.get("effective_hidden") is not True
+            and visual.get("is_hidden") is not True
+            and visual.get("visual_type", "").casefold() != "visualgroup")
+
+
 def audit(source: str, *, contract: Mapping[str, Any] | None = None) -> dict[str, Any]:
     report, _model = _report_input(source, None)
     context = report_context(Path(report))
@@ -421,7 +428,8 @@ def audit(source: str, *, contract: Mapping[str, Any] | None = None) -> dict[str
         pid, width, height = page["id"], *page["canvas"]
         policy = config[pid]
         exclusions = set(policy["exceptions"])
-        visuals = [(v, _rect(v, width, height)) for v in page["visuals"]]
+        visuals = [(v, _rect(v, width, height)) for v in page["visuals"]
+                   if _visible_source_visual(v)]
         visible = [(v, box) for v, box in visuals if box is not None]
         data = [(v, box) for v, box in visible
                 if v["visual_type"].casefold() not in NONDATA_TYPES]
@@ -492,7 +500,13 @@ def audit(source: str, *, contract: Mapping[str, Any] | None = None) -> dict[str
                                               else round(focal_box[2] * focal_box[3], 1),
                                               "peer_median_area": median(comparable) if comparable else None},
                                  "recommendation": "Give the owner-declared focal visual clearer prominence; verify the reading path in a fresh full-page render."})
-    findings.extend(_static_color_risks(Path(report), context))
+    visible_context = {
+        **context,
+        "pages": [{**page, "visuals": [v for v in page["visuals"]
+                                     if _visible_source_visual(v)]}
+                  for page in context["pages"]],
+    }
+    findings.extend(_static_color_risks(Path(report), visible_context))
     findings.sort(key=lambda f: ({"high": 0, "medium": 1, "low": 2}[f["importance"]],
                                  f["page_id"], f["rule"], f["visual_ids"]))
     return {"schema": "vqs.premium-preflight/1", "source_sha256": context["source_sha256"],
