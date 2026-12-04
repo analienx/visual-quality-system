@@ -19,6 +19,8 @@ from . import metadata
 
 CONTRACT = "vqs.metadata-repair-gate/1"
 DECIMAL = re.compile(r"(0|[1-9][0-9]{0,14})\Z")
+# PBIR QueryLiteralExpression.Value canonical boolean literals ("true" / "false").
+BOOL_LITERALS = frozenset({"true", "false"})
 # PBIR double literal for a text size, e.g. "12D" or "10.5D" (1-999 pt).
 SIZE_LITERAL = re.compile(r"[1-9][0-9]{0,2}(\.[0-9]{1,2})?D\Z")
 # Microsoft catalog types observed for size terminals (CLI 0.5.0). Both
@@ -44,6 +46,273 @@ def _refusal(reason: str, index: int | None = None) -> dict[str, Any]:
             "mutates_report": False}
 
 
+def _evaluate_operation(
+    index: int,
+    op: Any,
+    root: Path,
+    lookup: Any,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Evaluate a single plan operation; returns (record, None) or (None, reason)."""
+    if not isinstance(op, dict):
+        return None, "operation not an object"
+    kind = op.get("type")
+    if kind not in LEAF_OPS | FORMAT_OPS:
+        return {
+            "index": index,
+            "status": "not_applicable",
+            "reason": "non-formatting operation governed by typed VQS gate",
+        }, None
+    selector = op.get("selector")
+    if not isinstance(selector, dict):
+        return None, "source selector missing"
+    page, visual = selector.get("page"), selector.get("visual")
+    if (not isinstance(page, str) or not SEGMENT.fullmatch(page)
+            or not isinstance(visual, str) or not SEGMENT.fullmatch(visual)):
+        return None, "source page/visual selector unsafe"
+    rel = f"definition/pages/{page}/visuals/{visual}/visual.json"
+    try:
+        source_bytes = (root / rel).read_bytes()
+        source_doc = json.loads(source_bytes.decode("utf-8-sig"))
+        if not isinstance(source_doc, dict):
+            raise TypeError("visual source is not a JSON object")
+        if source_doc.get("name") != visual:
+            raise ValueError("visual ID disagrees with selected path")
+        bound = bind_operation(op, source_doc)
+        visual_info = source_doc.get("visual")
+        if not isinstance(visual_info, dict):
+            raise TypeError("selected source is not a PBIR visual")
+        visual_type = visual_info.get("visualType")
+        if not isinstance(visual_type, str):
+            raise TypeError("selected source lacks visualType")
+        path = op.get("path")
+        if not isinstance(path, list) or "properties" not in path:
+            raise ValueError("formatting property path not proven")
+        anchor = path.index("properties")
+        if (len(path) < 4 or path[0] != "visual"
+                or path[1] not in FORMAT_LAYERS
+                or path[2] is None or not isinstance(path[2], str)
+                or anchor not in (4, 5) or anchor + 1 >= len(path)):
+            raise ValueError("formatting object path outside metadata pilot")
+        object_name, property_name = path[2], path[anchor + 1]
+        if not isinstance(property_name, str):
+            raise TypeError("formatting property name invalid")
+    except (OSError, ValueError, KeyError, IndexError, RecipeError,
+            UnicodeError, TypeError) as exc:
+        return None, f"source/recipe binding rejected: {exc}"
+    try:
+        catalog = lookup("catalog.describe", visual_type)
+        if (not isinstance(catalog, dict)
+                or catalog.get("status") != "pass"
+                or not isinstance(catalog.get("data"), dict)
+                or catalog["data"].get("deprecated") is not False
+                or not isinstance(catalog.get("sha256"), str)
+                or len(catalog["sha256"]) != 64):
+            return None, "visual catalog unknown or deprecated"
+        prop = lookup("formatting.describe_property", visual_type,
+                      object_name, property_name)
+        if (not isinstance(prop, dict)
+                or prop.get("status") != "pass"
+                or not isinstance(prop.get("data"), dict)
+                or not isinstance(prop["data"].get("property"), dict)
+                or not isinstance(prop["data"]["property"].get("type"), str)
+                or not isinstance(prop.get("sha256"), str)
+                or len(prop["sha256"]) != 64):
+            return None, "property unsupported in Microsoft capability catalog"
+        field_type = prop["data"]["property"]["type"]
+    except Exception as exc:  # noqa: BLE001 - untrusted metadata port
+        return None, f"Microsoft metadata lookup crashed: {type(exc).__name__}"
+    # PBIR QueryLiteralExpression.Value is a string even for integer/bool.
+    # The recipe binder separately verifies canonical decimal 0-15 for
+    # precision terminals; only explicitly attested encodings are admitted.
+    new_value = bound.get("new")
+    if kind == "format.unset_override":
+        new_value = bound.get("old")
+    elif kind == "format.declare_explicit":
+        new_value = bound.get("effective")
+    precision = (
+        field_type == "integer"
+        and property_name in {"labelPrecision", "precision"}
+        and isinstance(new_value, str)
+        and DECIMAL.fullmatch(new_value) is not None
+        and int(new_value) <= 15
+    )
+    size = (
+        kind in FORMAT_OPS
+        and field_type in SIZE_TYPES.get(property_name, frozenset())
+        and isinstance(new_value, str)
+        and SIZE_LITERAL.fullmatch(new_value) is not None
+    )
+    bool_prop = (
+        field_type == "bool"
+        and isinstance(new_value, str)
+        and new_value in BOOL_LITERALS
+        and isinstance(bound.get("old"), str)
+        and bound.get("old") in BOOL_LITERALS
+    )
+    supported = precision or size or bool_prop
+    if not supported:
+        return None, f"Microsoft {field_type!r} property encoding not proven"
+    return {
+        "index": index, "status": "supported", "type": kind,
+        "page": page, "visual": visual, "visual_type": visual_type,
+        "property": f"{object_name}.{property_name}",
+        "source_visual_sha256": hashlib.sha256(source_bytes).hexdigest(),
+        "catalog_sha256": catalog["sha256"],
+        "property_sha256": prop["sha256"],
+        "old": bound.get("old"), "new": new_value,
+    }, None
+
+
+def _op_conflict_key(op: Any) -> tuple[str, str, tuple[Any, ...]] | None:
+    """Identity key for operations touching the same visual property path."""
+    if not isinstance(op, dict):
+        return None
+    sel = op.get("selector")
+    path = op.get("path")
+    if (not isinstance(sel, dict)
+            or not isinstance(sel.get("page"), str)
+            or not isinstance(sel.get("visual"), str)
+            or not isinstance(path, list)):
+        return None
+    return (sel["page"], sel["visual"], tuple(path))
+
+
+def partition_plan(
+    plan: dict[str, Any], original: str, attestation: dict[str, Any],
+) -> dict[str, Any]:
+    """Partition a VQS-proposed plan into executable ops and held decisions.
+
+    Independent verified operations (e.g. geometry/spacing or supported
+    formatting ops) remain executable when another operation in the same
+    proposed plan is blocked at the Microsoft metadata gate. Held
+    operations are returned explicitly with their exact refusal reason
+    (never silently dropped). Does not mutate the report.
+    """
+    if attestation.get("validation_provider") != "microsoft":
+        return {
+            "contract": CONTRACT,
+            "status": "not_applicable",
+            "executable_plan": plan,
+            "held_operations": [],
+            "mutates_report": False,
+        }
+    try:
+        source_sha = tree_digest(original)
+    except (RepairError, OSError) as exc:
+        return {
+            "contract": CONTRACT,
+            "status": "blocked",
+            "reason": f"source report is not safely readable: {exc}",
+            "executable_plan": None,
+            "held_operations": [],
+            "mutates_report": False,
+        }
+    operations = plan.get("operations", [])
+    if not isinstance(operations, list):
+        return {
+            "contract": CONTRACT,
+            "status": "blocked",
+            "reason": "plan operations unavailable",
+            "executable_plan": None,
+            "held_operations": [],
+            "mutates_report": False,
+        }
+    root = Path(original)
+    cache: dict[tuple[str, ...], dict[str, Any]] = {}
+
+    def lookup(capability: str, *names: str) -> dict[str, Any]:
+        key = (capability, *names)
+        if key not in cache:
+            cache[key] = metadata.query(attestation, capability, *names)
+        return cache[key]
+
+    kept_pairs: list[tuple[int, dict[str, Any]]] = []
+    held: list[dict[str, Any]] = []
+    held_keys: set[tuple[str, str, tuple[Any, ...]]] = set()
+
+    for index, op in enumerate(operations):
+        rec, err = _evaluate_operation(index, op, root, lookup)
+        if err is not None:
+            key = _op_conflict_key(op)
+            if key is not None:
+                held_keys.add(key)
+            held.append({
+                "index": index,
+                "type": op.get("type") if isinstance(op, dict) else None,
+                "selector": op.get("selector") if isinstance(op, dict) else None,
+                "path": op.get("path") if isinstance(op, dict) else None,
+                "reason": err,
+                "decision": "held_unsupported_operation",
+            })
+        else:
+            assert rec is not None and isinstance(op, dict)
+            kept_pairs.append((index, op))
+
+    # Also hold any kept operation targeting the exact same (page, visual, path)
+    # as a blocked operation so one property is never partially mutated.
+    final_ops: list[dict[str, Any]] = []
+    for index, op in kept_pairs:
+        key = _op_conflict_key(op)
+        if key is not None and key in held_keys:
+            held.append({
+                "index": index,
+                "type": op.get("type"),
+                "selector": op.get("selector"),
+                "path": op.get("path"),
+                "reason": "co-dependent with a held operation on the same property path",
+                "decision": "held_unsupported_operation",
+            })
+            continue
+        final_ops.append(op)
+
+    if not held:
+        return {
+            "contract": CONTRACT,
+            "status": "pass",
+            "source_tree_sha256": source_sha,
+            "executable_plan": plan,
+            "held_operations": [],
+            "mutates_report": False,
+        }
+    if not final_ops:
+        return {
+            "contract": CONTRACT,
+            "status": "blocked",
+            "reason": held[0]["reason"],
+            "source_tree_sha256": source_sha,
+            "executable_plan": None,
+            "held_operations": held,
+            "mutates_report": False,
+        }
+
+    write_targets = sorted({
+        target
+        for op in final_ops
+        for target in (op.get("writes") or [])
+        if isinstance(target, str) and target
+    })
+    affected_pages = sorted({
+        str(op["selector"]["page"])
+        for op in final_ops
+        if isinstance(op.get("selector"), dict)
+        and isinstance(op["selector"].get("page"), str)
+    })
+    exec_plan = {
+        **plan,
+        "operations": final_ops,
+        "write_targets": write_targets,
+        "affected_pages": affected_pages,
+    }
+    return {
+        "contract": CONTRACT,
+        "status": "partial",
+        "source_tree_sha256": source_sha,
+        "executable_plan": exec_plan,
+        "held_operations": held,
+        "mutates_report": False,
+    }
+
+
 def evaluate(
     plan: dict[str, Any], original: str, attestation: dict[str, Any],
 ) -> dict[str, Any]:
@@ -51,8 +320,8 @@ def evaluate(
 
     Source tree identity is bound to each receipt and handed to the executor,
     which must pin the same bytes again before creating candidate artifacts.
-    Only canonical integer precision PBIR literals have complete type proof
-    in this first compiler tranche. All other formats require further work.
+    Only explicitly attested PBIR literal encodings (precision integer, size,
+    and canonical bool) are authorized.
     """
     if attestation.get("validation_provider") != "microsoft":
         return {"contract": CONTRACT, "status": "not_applicable",
@@ -76,107 +345,11 @@ def evaluate(
         return cache[key]
 
     for index, op in enumerate(operations):
-        if not isinstance(op, dict):
-            return _refusal("operation not an object", index)
-        kind = op.get("type")
-        if kind not in LEAF_OPS | FORMAT_OPS:
-            records.append({"index": index, "status": "not_applicable",
-                            "reason": "non-formatting operation governed by typed VQS gate"})
-            continue
-        selector = op.get("selector")
-        if not isinstance(selector, dict):
-            return _refusal("source selector missing", index)
-        page, visual = selector.get("page"), selector.get("visual")
-        if (not isinstance(page, str) or not SEGMENT.fullmatch(page)
-                or not isinstance(visual, str) or not SEGMENT.fullmatch(visual)):
-            return _refusal("source page/visual selector unsafe", index)
-        rel = f"definition/pages/{page}/visuals/{visual}/visual.json"
-        try:
-            source_bytes = (root / rel).read_bytes()
-            source_doc = json.loads(source_bytes.decode("utf-8-sig"))
-            if not isinstance(source_doc, dict):
-                raise TypeError("visual source is not a JSON object")
-            if source_doc.get("name") != visual:
-                raise ValueError("visual ID disagrees with selected path")
-            bound = bind_operation(op, source_doc)
-            visual_info = source_doc.get("visual")
-            if not isinstance(visual_info, dict):
-                raise TypeError("selected source is not a PBIR visual")
-            visual_type = visual_info.get("visualType")
-            if not isinstance(visual_type, str):
-                raise TypeError("selected source lacks visualType")
-            path = op.get("path")
-            if not isinstance(path, list) or "properties" not in path:
-                raise ValueError("formatting property path not proven")
-            anchor = path.index("properties")
-            if (len(path) < 4 or path[0] != "visual"
-                    or path[1] not in FORMAT_LAYERS
-                    or path[2] is None or not isinstance(path[2], str)
-                    or anchor not in (4, 5) or anchor + 1 >= len(path)):
-                raise ValueError("formatting object path outside metadata pilot")
-            object_name, property_name = path[2], path[anchor + 1]
-            if not isinstance(property_name, str):
-                raise TypeError("formatting property name invalid")
-        except (OSError, ValueError, KeyError, IndexError, RecipeError,
-                UnicodeError, TypeError) as exc:
-            return _refusal(f"source/recipe binding rejected: {exc}", index)
-        try:
-            catalog = lookup("catalog.describe", visual_type)
-            if (not isinstance(catalog, dict)
-                    or catalog.get("status") != "pass"
-                    or not isinstance(catalog.get("data"), dict)
-                    or catalog["data"].get("deprecated") is not False
-                    or not isinstance(catalog.get("sha256"), str)
-                    or len(catalog["sha256"]) != 64):
-                return _refusal("visual catalog unknown or deprecated", index)
-            prop = lookup("formatting.describe_property", visual_type,
-                          object_name, property_name)
-            if (not isinstance(prop, dict)
-                    or prop.get("status") != "pass"
-                    or not isinstance(prop.get("data"), dict)
-                    or not isinstance(prop["data"].get("property"), dict)
-                    or not isinstance(prop["data"]["property"].get("type"), str)
-                    or not isinstance(prop.get("sha256"), str)
-                    or len(prop["sha256"]) != 64):
-                return _refusal("property unsupported in Microsoft capability catalog",
-                                index)
-            field_type = prop["data"]["property"]["type"]
-        except Exception as exc:  # noqa: BLE001 - untrusted metadata port
-            return _refusal(f"Microsoft metadata lookup crashed: {type(exc).__name__}",
-                            index)
-        # PBIR QueryLiteralExpression.Value is a string even for an integer.
-        # The recipe binder separately verifies canonical decimal 0-15 for
-        # precision terminals; do not infer other formatting/enum encodings.
-        new_value = bound.get("new")
-        if kind == "format.unset_override":
-            new_value = bound.get("old")
-        elif kind == "format.declare_explicit":
-            new_value = bound.get("effective")
-        precision = (
-            field_type == "integer"
-            and property_name in {"labelPrecision", "precision"}
-            and isinstance(new_value, str)
-            and DECIMAL.fullmatch(new_value) is not None
-            and int(new_value) <= 15
-        )
-        size = (
-            kind in FORMAT_OPS
-            and field_type in SIZE_TYPES.get(property_name, frozenset())
-            and isinstance(new_value, str)
-            and SIZE_LITERAL.fullmatch(new_value) is not None
-        )
-        supported = precision or size
-        if not supported:
-            return _refusal(f"Microsoft {field_type!r} property encoding not proven", index)
-        records.append({
-            "index": index, "status": "supported", "type": kind,
-            "page": page, "visual": visual, "visual_type": visual_type,
-            "property": f"{object_name}.{property_name}",
-            "source_visual_sha256": hashlib.sha256(source_bytes).hexdigest(),
-            "catalog_sha256": catalog["sha256"],
-            "property_sha256": prop["sha256"],
-            "old": bound.get("old"), "new": new_value,
-        })
+        rec, err = _evaluate_operation(index, op, root, lookup)
+        if err is not None:
+            return _refusal(err, index)
+        assert rec is not None
+        records.append(rec)
     receipt = {"contract": CONTRACT, "status": "pass",
                "source_tree_sha256": source_sha,
                "skill_sha256": attestation.get("skill", {}).get("snapshot", {}).get("sha256"),

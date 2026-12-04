@@ -354,6 +354,61 @@ def _copy_model_tree(source: Path, dest: Path) -> int:
     return count
 
 
+def _is_link_or_junction(path: Path) -> bool:
+    """True when path is a symlink or Windows junction."""
+    is_junc = getattr(os.path, "isjunction", None)
+    return os.path.islink(path) or (is_junc is not None and bool(is_junc(path)))
+
+
+def _stage_model_cache_abf(
+    source_root: Path, dest: Path, model_digest: str
+) -> dict[str, Any] | None:
+    """Carry physical .pbi/cache.abf for a byte-identical staged semantic model.
+
+    Only copies the single regular file ``.pbi/cache.abf`` after the staged
+    model TMDL digest has already been proven identical to the original.
+    Ephemeral ``.pbi`` user/editor settings are never copied; symlinks,
+    junctions, and path escapes fail closed with RepairError.
+    """
+    from vqs.repair.allowlist import within_root
+
+    pbi_dir = source_root / ".pbi"
+    cache_file = pbi_dir / "cache.abf"
+    if not os.path.lexists(pbi_dir) or not os.path.lexists(cache_file):
+        return None
+    source_real = os.path.normcase(os.path.realpath(source_root))
+    for item in (pbi_dir, cache_file):
+        if _is_link_or_junction(item) or not within_root(source_real, str(item)):
+            raise RepairError(
+                f"model contains an unsafe .pbi/cache.abf entry: {item}")
+    if not pbi_dir.is_dir() or not cache_file.is_file():
+        raise RepairError(
+            f"model .pbi/cache.abf is not a regular file: {cache_file}")
+    size = cache_file.stat().st_size
+    if size <= 0:
+        return {"copied": False, "reason": "empty_cache_abf",
+                "model_digest": model_digest}
+    dest_pbi = dest / ".pbi"
+    dest_cache = dest_pbi / "cache.abf"
+    dest_pbi.mkdir(parents=True, exist_ok=True)
+    hasher = hashlib.sha256()
+    total = 0
+    with cache_file.open("rb") as src, dest_cache.open("wb") as dst:
+        while True:
+            chunk = src.read(65536)
+            if not chunk:
+                break
+            hasher.update(chunk)
+            dst.write(chunk)
+            total += len(chunk)
+    return {
+        "copied": True,
+        "sha256": hasher.hexdigest(),
+        "bytes": total,
+        "model_digest": model_digest,
+    }
+
+
 def stage_candidate_workspace(original: str,
                               candidate_root: str) -> dict[str, Any]:
     """Stage the disposable candidate PROJECT around the report candidate.
@@ -462,11 +517,29 @@ def stage_candidate_workspace(original: str,
         raise RepairError(
             "staged candidate model differs from the original model "
             "after copy; refusing a switched model")
-    return {"kind": "byPath", "project": str(project),
-            "model_copy": os.path.realpath(dest),
-            "model_digest": staged_digest, "adopted": False,
-            "files": copied, "wrapper": None,
-            "created_project": created_project}
+    try:
+        cache_abf = _stage_model_cache_abf(source_root, dest, staged_digest)
+    except (OSError, RepairError) as exc:
+        shutil.rmtree(dest, ignore_errors=True)
+        if created_project:
+            try:
+                project.rmdir()
+            except OSError:
+                pass
+        if isinstance(exc, RepairError):
+            raise
+        raise RepairError(
+            f"cannot stage candidate model cache.abf: {exc}") from exc
+    record: dict[str, Any] = {
+        "kind": "byPath", "project": str(project),
+        "model_copy": os.path.realpath(dest),
+        "model_digest": staged_digest, "adopted": False,
+        "files": copied, "wrapper": None,
+        "created_project": created_project,
+    }
+    if cache_abf is not None:
+        record["cache_abf"] = cache_abf
+    return record
 
 
 def write_candidate_wrapper(candidate_root: str, *,

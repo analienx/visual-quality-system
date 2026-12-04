@@ -522,20 +522,47 @@ class StdioModelingClient:
             raise ModelingError(
                 f"requested model {scope.model!r} differs from connected model {self._model!r}")
 
+    def _list_table_names(self) -> list[str]:
+        """Read-only fallback to discover table names when GetStats is count-only."""
+        try:
+            payload = self._vendor_data(
+                self._call("table_operations", {"operation": "List"}),
+                "List")
+        except ModelingError:
+            return []
+        entries = payload if isinstance(payload, list) else (
+            payload.get("tables", payload.get("Tables", []))
+            if isinstance(payload, dict) else [])
+        if not isinstance(entries, list):
+            return []
+        names: list[str] = []
+        for entry in entries:
+            if isinstance(entry, str) and entry:
+                names.append(entry)
+            elif isinstance(entry, dict):
+                name = entry.get("name", entry.get("Name"))
+                if isinstance(name, str) and name:
+                    names.append(name)
+        return names
+
     def readiness(self, scope: ModelingScope) -> dict[str, Any]:
         """Prove populated + repeatable: stats plus a twice-run probe query.
 
-        When GetStats names tables, the probe COUNTROWS the first table
-        twice: equal counts above zero prove data, not just a live engine.
-        Count-only stats can never prove populated data, so they return
-        unpopulated without probing (F06); rowcount is probe rows,
-        data_rows the counted data rows or None.
+        When GetStats names tables (or table_operations List supplies them),
+        the probe COUNTROWS each named table twice until a populated,
+        repeatable table is proven: equal counts above zero prove data, not
+        just a live engine. Count-only stats without discoverable named tables
+        can never prove populated data, so they return unpopulated without
+        probing (F06); rowcount is probe rows, data_rows the counted data rows
+        or None.
         """
         if self._model is None:
             self.connect()
         self._check_scope(scope)
         stats = self._stats()
         count, names, shape = _table_inventory(stats)
+        if count > 0 and not names:
+            names = self._list_table_names()
         base: dict[str, Any] = {"method": "modeling-mcp:repeat-query",
                                 "scope_echo": scope.as_dict(),
                                 "probe_table": names[0] if names else None,
@@ -543,34 +570,51 @@ class StdioModelingClient:
         if count <= 0:
             return {"populated": False, **base,
                     "detail": "model reports no tables"}
-        probe_table = names[0] if names else None
-        if probe_table is None:
+        if not names:
             return {"populated": False, **base,
                     "detail": "count-only stats cannot prove populated data; named tables required",
                     "data_rows": None}
-        quoted = probe_table.replace("'", "''")
-        probe = f"EVALUATE ROW(\"n\", COUNTROWS('{quoted}'))"
-        first = self._rows_of(self._execute(probe, scope, 10))
-        second = self._rows_of(self._execute(probe, scope, 10))
-        if first != second:
+        empty_tables: list[str] = []
+        no_number_tables: list[str] = []
+        for probe_table in names[:32]:
+            quoted = probe_table.replace("'", "''")
+            probe = f"EVALUATE ROW(\"n\", COUNTROWS('{quoted}'))"
+            first = self._rows_of(self._execute(probe, scope, 10))
+            second = self._rows_of(self._execute(probe, scope, 10))
+            if first != second:
+                return {"populated": False, **base,
+                        "probe_table": probe_table,
+                        "detail": "probe answers unstable across repeats"}
+            data_rows = _count_of(first)
+            if data_rows is None:
+                no_number_tables.append(probe_table)
+                continue
+            if data_rows <= 0:
+                empty_tables.append(probe_table)
+                continue
+            row_text = json.dumps(first, sort_keys=True, ensure_ascii=False,
+                                  default=str)
+            echo = scope.as_dict()
+            echo["model"] = echo.get("model") or self._model
+            return {"populated": True, **base, "probe_table": probe_table,
+                    "scope_echo": echo,
+                    "rowcount": len(first), "data_rows": data_rows,
+                    "query_hash": hashlib.sha256(row_text.encode("utf-8")
+                                                 ).hexdigest()}
+        if no_number_tables and not empty_tables:
             return {"populated": False, **base,
-                    "detail": "probe answers unstable across repeats"}
-        data_rows = _count_of(first)
-        if data_rows is None:
-            return {"populated": False, **base,
-                    "detail": f"COUNTROWS probe on '{probe_table}' "
-                              "returned no number"}
-        if data_rows <= 0:
-            return {"populated": False, **base,
-                    "detail": f"table '{probe_table}' has no rows"}
-        row_text = json.dumps(first, sort_keys=True, ensure_ascii=False,
-                              default=str)
-        echo = scope.as_dict()
-        echo["model"] = echo.get("model") or self._model
-        return {"populated": True, **base, "scope_echo": echo,
-                "rowcount": len(first), "data_rows": data_rows,
-                "query_hash": hashlib.sha256(row_text.encode("utf-8")
-                                             ).hexdigest()}
+                    "probe_table": no_number_tables[0],
+                    "detail": f"COUNTROWS probe on '{no_number_tables[0]}' "
+                              "returned no number (model may be unrefreshed)"}
+        first_empty = empty_tables[0] if empty_tables else names[0]
+        return {"populated": False, **base,
+                "probe_table": first_empty,
+                "empty_tables": empty_tables,
+                "detail": (f"table '{first_empty}' has no rows"
+                           if len(names) == 1
+                           else f"all {len(empty_tables) + len(no_number_tables)} "
+                                f"probed table(s) have no rows "
+                                f"(first: '{first_empty}'); model requires refresh")}
 
     def query_scoped(self, dax: str, scope: ModelingScope,
                      max_rows: int = 100) -> dict[str, Any]:

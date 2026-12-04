@@ -661,6 +661,10 @@ def _validated_readiness(
     if not isinstance(value, dict):
         raise OSError("Readiness evidence incomplete or invalid: expected an object")
     if value.get("populated") is not True:
+        detail = value.get("detail")
+        if isinstance(detail, str) and detail.strip():
+            raise OSError(
+                f"Data not populated or readiness flag invalid: {detail.strip()}")
         raise OSError("Data not populated or readiness flag invalid")
     counts = (value.get("rowcount"), value.get("data_rows"))
     if any(type(count) is not int or count <= 0 for count in counts):

@@ -604,7 +604,11 @@ def page_insights(report_dir: str, model_dir: str | None = None) -> dict:
     import os
 
     from vqs.data.tmdl import split_table_field
-    from vqs.pbir import read_report_files
+    from vqs.pbir import (
+        is_visual_group,
+        read_report_files,
+        resolve_visual_position,
+    )
 
     if not os.path.isdir(report_dir):
         raise OSError(f"report folder not found: {report_dir}")
@@ -633,10 +637,32 @@ def page_insights(report_dir: str, model_dir: str | None = None) -> dict:
                            if pid == page_id)
         interaction_targets = _interaction_targets(page)
         entries = []
+        page_visuals = {
+            vid: found["visuals"][(pid, vid)]
+            for (pid, vid) in sorted(found["visuals"])
+            if pid == page_id
+        }
         for (pid, visual_id) in sorted(found["visuals"]):
             if pid != page_id:
                 continue
             visual = found["visuals"][(pid, visual_id)]
+            if is_visual_group(visual):
+                group = visual["visualGroup"]
+                group_entry: dict = {
+                    "visual": visual_id,
+                    "type": "visualGroup",
+                    "container_kind": "visualGroup",
+                    "group_mode": group["groupMode"],
+                    "title": group.get("displayName", ""),
+                    "measures": [],
+                    "dimensions": [],
+                    "roles": {},
+                    "customized": False,
+                }
+                if visual.get("isHidden") is True:
+                    group_entry["is_hidden"] = True
+                entries.append(group_entry)
+                continue
             node = visual.get("visual", {})
             if not isinstance(node, dict):
                 continue
@@ -662,7 +688,12 @@ def page_insights(report_dir: str, model_dir: str | None = None) -> dict:
                 entries.append(entry)
                 continue
             entries.append(entry)
-            rect = _geometry(visual)
+            if visual.get("parentGroupName") is not None:
+                rect, pos_err = resolve_visual_position(page_visuals, visual_id)
+                if pos_err is not None:
+                    rect = None
+            else:
+                rect = _geometry(visual)
             if rect is not None:
                 layout.append({"page": page_id, "visual": visual_id,
                                "bound": bool(measures or dimensions), **rect})

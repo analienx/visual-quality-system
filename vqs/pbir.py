@@ -50,6 +50,7 @@ SUPPORTED_VERSION_METADATA_SCHEMAS = frozenset({VERSION_METADATA_SCHEMA})
 # Real exports carry content 2.0.0 under versionMetadata schema 1.0.0;
 # "1.0" was never a valid content version and is rejected.
 SUPPORTED_CONTENT_VERSIONS = frozenset({(2, 0, 0)})
+VALID_VISUAL_GROUP_MODES = frozenset({"ScaleMode", "ScrollMode"})
 _VERSION_RE = re.compile(r"(\d+)\.(\d+)(?:\.(\d+))?")
 
 
@@ -78,16 +79,103 @@ def _read_json_file(path: Path) -> tuple[dict | None, str | None]:
     return data, None
 
 
+def is_visual_group(visual: dict) -> bool:
+    """True when a PBIR visualContainer declares a valid visualGroup."""
+    if not isinstance(visual, dict) or "visual" in visual:
+        return False
+    group = visual.get("visualGroup")
+    if not isinstance(group, dict):
+        return False
+    if group.get("groupMode") not in VALID_VISUAL_GROUP_MODES:
+        return False
+    return not ("displayName" in group and not isinstance(group["displayName"], str))
+
+
+def resolve_visual_position(
+    page_visuals: dict[str, dict[str, Any]], visual_id: str,
+) -> tuple[dict[str, float] | None, str | None]:
+    """Resolve a visual's canvas-space position across PBIR visualGroup parents.
+
+    PBIR child visuals with ``parentGroupName`` store ``x``/``y`` relative to
+    their enclosing ``visualGroup``. Accumulates parent group offsets with
+    cycle and dangling-reference protection; returns ``(rect, None)`` or
+    ``(None, reason)``.
+    """
+    import math
+
+    def _finite_num(value: Any) -> float | None:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return None
+        return float(value) if math.isfinite(value) else None
+
+    item = page_visuals.get(visual_id)
+    if not isinstance(item, dict):
+        return None, "visual_missing"
+    pos = item.get("position")
+    if not isinstance(pos, dict):
+        return None, "position_missing"
+    x = _finite_num(pos.get("x"))
+    y = _finite_num(pos.get("y"))
+    w = _finite_num(pos.get("width"))
+    h = _finite_num(pos.get("height"))
+    if x is None or y is None or w is None or h is None or w < 0 or h < 0:
+        return None, "position_invalid"
+    z_val = _finite_num(pos.get("z"))
+    z = z_val if z_val is not None else 0.0
+    seen: set[str] = {visual_id}
+    parent_name = item.get("parentGroupName")
+    while parent_name is not None:
+        if not isinstance(parent_name, str) or not parent_name:
+            return None, "parent_group_invalid"
+        if parent_name in seen:
+            return None, "parent_group_cycle"
+        seen.add(parent_name)
+        parent = page_visuals.get(parent_name)
+        if not isinstance(parent, dict) or not is_visual_group(parent):
+            return None, "parent_group_missing"
+        ppos = parent.get("position")
+        if not isinstance(ppos, dict):
+            return None, "parent_group_position_missing"
+        px = _finite_num(ppos.get("x"))
+        py = _finite_num(ppos.get("y"))
+        if px is None or py is None:
+            return None, "parent_group_position_invalid"
+        x += px
+        y += py
+        parent_name = parent.get("parentGroupName")
+    return {"x": x, "y": y, "width": w, "height": h, "z": z}, None
+
+
 def _visual_shape_problems(visual: dict) -> tuple[str | None, list[str]]:
     """Structural PBIR visual problems: (fatal detail, incomplete fields).
 
     Valid JSON with a wrong-typed core container (``visual.query`` = 7,
     ``visualType`` = []) is as unusable as invalid JSON: consumers would
     crash on it, so the first element marks the visual unreadable.
+    Microsoft PBIR visualContainer schemas allow either ``visual`` or
+    ``visualGroup`` (never both); malformed ``visualGroup`` or
+    ``parentGroupName`` fields fail closed.
     Role-level problems (non-object role content, non-array or non-object
     projections) keep the visual, because measure/insights record scoped
     diagnostics for them, but are reported as incomplete metadata.
     """
+    if "parentGroupName" in visual and (
+            not isinstance(visual["parentGroupName"], str)
+            or not visual["parentGroupName"]):
+        return "parentGroupName must be a non-empty string", []
+    has_visual = "visual" in visual
+    has_group = "visualGroup" in visual
+    if has_visual and has_group:
+        return "visual container cannot declare both visual and visualGroup", []
+    if has_group:
+        group = visual.get("visualGroup")
+        if not isinstance(group, dict):
+            return "visualGroup must be a JSON object", []
+        if group.get("groupMode") not in VALID_VISUAL_GROUP_MODES:
+            return "visualGroup.groupMode must be ScaleMode or ScrollMode", []
+        if "displayName" in group and not isinstance(group["displayName"], str):
+            return "visualGroup.displayName must be a string", []
+        return None, []
     node = visual.get("visual")
     if not isinstance(node, dict):
         return None, []  # reported separately as missing "visual"
@@ -418,7 +506,7 @@ def read_report_files(report_dir: str | Path) -> dict[str, Any]:
             if not isinstance(visual.get("position"), dict):
                 issues.append({"rule": "visual_metadata_incomplete", "page": page_id,
                                "visual": visual_dir.name, "missing": "position"})
-            if not isinstance(visual.get("visual"), dict):
+            if not isinstance(visual.get("visual"), dict) and not is_visual_group(visual):
                 issues.append({"rule": "visual_metadata_incomplete", "page": page_id,
                                "visual": visual_dir.name, "missing": "visual"})
             entity, major = _schema_major(visual.get("$schema"))
@@ -622,6 +710,26 @@ def _literals(node: object, prefix: str = "", limit: int = 50) -> list[dict]:
 
 
 def visual_context(item: dict) -> dict:
+    if is_visual_group(item):
+        group = item["visualGroup"]
+        out: dict[str, Any] = {
+            "visual_id": item["name"],
+            "visual_type": "visualGroup",
+            "container_kind": "visualGroup",
+            "group_mode": group["groupMode"],
+            "display_name": group.get("displayName", ""),
+            "position": item["position"],
+            "field_bindings": {},
+            "sort_definition": None,
+            "configured_visual_properties": [],
+            "configured_container_properties": [],
+            "evidence_limits": {"pixel_readability": "requires a fresh rendered image",
+                                "data_values": "requires an authorized semantic-model query",
+                                "missing_property": "may be inherited from theme or Desktop defaults"},
+        }
+        if isinstance(item.get("parentGroupName"), str):
+            out["parent_group"] = item["parentGroupName"]
+        return out
     visual = item.get("visual", {})
     roles = visual.get("query", {}).get("queryState", {})
     # Malformed roles/projections are already fatal visual_metadata_incomplete
@@ -633,15 +741,18 @@ def visual_context(item: dict) -> dict:
                if isinstance(projection, dict)]
         for name, spec in roles.items() if isinstance(spec, dict)
     }
-    return {"visual_id": item["name"], "visual_type": visual.get("visualType", ""),
-            "position": item["position"], "field_bindings": bindings,
-            "sort_definition": visual.get("query", {}).get("sortDefinition"),
-            "configured_visual_properties": _literals(visual.get("objects", {}), "visual.objects"),
-            "configured_container_properties": _literals(
-                visual.get("visualContainerObjects", {}), "visual.visualContainerObjects"),
-            "evidence_limits": {"pixel_readability": "requires a fresh rendered image",
-                                "data_values": "requires an authorized semantic-model query",
-                                "missing_property": "may be inherited from theme or Desktop defaults"}}
+    out = {"visual_id": item["name"], "visual_type": visual.get("visualType", ""),
+           "position": item["position"], "field_bindings": bindings,
+           "sort_definition": visual.get("query", {}).get("sortDefinition"),
+           "configured_visual_properties": _literals(visual.get("objects", {}), "visual.objects"),
+           "configured_container_properties": _literals(
+               visual.get("visualContainerObjects", {}), "visual.visualContainerObjects"),
+           "evidence_limits": {"pixel_readability": "requires a fresh rendered image",
+                               "data_values": "requires an authorized semantic-model query",
+                               "missing_property": "may be inherited from theme or Desktop defaults"}}
+    if isinstance(item.get("parentGroupName"), str):
+        out["parent_group"] = item["parentGroupName"]
+    return out
 
 
 def report_context(report: Path, *,
