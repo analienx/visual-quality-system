@@ -6,7 +6,13 @@
 
 ## Published versions
 
-### v0.4.0 — latest
+### v0.4.1 — latest
+
+**Published 4 December 2026.** Native Desktop stabilization on the `v0.4.x` line: complete multi-table data-readiness verification with full-model inventory cardinality reconciliation and sealed `.pbi/cache.abf` provenance, colored/dark/tall canvas calibration with rounded uniform scaling across regions and `compare_renders`, schema-valid PBIR `visualGroup` coordinate resolution, Microsoft `'bool'` property encoding, per-operation repair isolation (`held_operations`), and recursive nested Power Query M `let` analysis. **No G2, G4 or G6 report-level acceptance is claimed**; live two-report native Desktop certification remains a separate explicit gate.
+
+[Download v0.4.1](https://github.com/analienx/visual-quality-system/releases/tag/v0.4.1) · [SHA-256 checksums](https://github.com/analienx/visual-quality-system/releases/download/v0.4.1/SHA256SUMS) · [Detailed release notes and limits](RELEASE_NOTES_v0.4.1.md#published-source-and-verification)
+
+### v0.4.0 · 4 December 2026
 
 **Published 4 December 2026.** Intelligent three-stage Visual QA funnel (`Capture Once, Analyze Intelligently`) wired directly into `vqs run` / `vqs fix`: deterministic spacing, padding, margin & design-system auditing (`vqs spacing-audit`) with a constrained per-finding-verified repair solver, change-impact capture planning with allowlisted live snapshot attestation, live viewport checks, and multi-hop lineage enforcement, Pixel QA v2 + z-order occlusion + fail-closed state diffing, 9 targeted crop specialists with model-bound review cache (`vqs.review-cache/2`), `vqs visual-qa` / `vqs_visual_qa` (11 MCP tools), and an authoritative coordinator visual QA gate backed by in-process `CoordinatorCaptureProof` and full-page required-check validation. **No G2, G4 or G6 report-level acceptance is claimed**; live two-report native Desktop certification remains a separate explicit gate.
 
