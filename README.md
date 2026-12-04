@@ -1,7 +1,7 @@
 <div align="center">
   <img src="docs/media/showcase/vqs-brand.svg" width="100%" alt="Visual Quality System v0.4.1 — Power BI source checks, intelligent visual QA and candidate repair">
-  <h2>Fix the report. Verify the fix.</h2>
-  <p><strong>Give your AI agent a Power BI project. Inspect the source, audit spacing and pixels, repair a copy and verify what changed.</strong></p>
+  <h2>Better Power BI stories. Better visual quality. Safer repairs.</h2>
+  <p><strong>Use your own AI agent or CLI to improve what a report communicates, measure visual defects, repair supported issues in a copy and verify the outcome.</strong></p>
   <p>Local CLI/MCP · Intelligent visual QA &amp; spacing repair · Reversible candidate repairs · Owner-controlled adoption</p>
   <p>
     <a href="roadmap/README.md"><strong>Roadmap</strong></a> ·
@@ -27,7 +27,10 @@
 
 [**Download v0.4.1 and verify checksums**](https://github.com/analienx/visual-quality-system/releases/tag/v0.4.1) · [Release notes &amp; limits](docs/RELEASE_NOTES_v0.4.1.md) · [All releases](docs/RELEASES.md)
 
-VQS turns source-provable Power BI defects into **reversible repair candidates** without modifying the original report:
+VQS combines three complementary tasks: **visual story, visual quality and verified repair**. Source-level checks and supported static repair need no additional AI provider. The host agent supplies business context; VQS supplies grounded evidence and bounded changes.
+
+- **Visual story (`vqs premium`):** Advisory design-intent preflight for audience, question, focal visual, hierarchy and density; no invented business goals. [Design-intent guide](docs/PREMIUM_POWERBI.md).
+- **Verified repair (`vqs fix`):** One coordinated candidate workflow for supported fixes, with source checks, typed edits, validation and remeasurement. The original stays untouched.
 
 - **Intelligent visual QA (`vqs visual-qa` / `vqs_visual_qa`):** Layout, pixel, occlusion, and targeted visual checks gated by trusted capture proofs.
 - **Spacing &amp; design-system audit (`vqs spacing-audit`):** Detects margin, alignment, gutter, and sizing drift and builds verified repairs on a separate candidate.
@@ -42,13 +45,11 @@ Download the wheel from the release above, verify its checksum, then run:
 
 ```bash
 python -m pip install ./visual_quality_system-0.4.1-py3-none-any.whl
-vqs triage "path/to/Sales.pbip"
-vqs spacing-audit "path/to/Sales.pbip"
+# Read-only visual story/design preflight, when needed
+vqs premium "path/to/Sales.pbip"
 ```
 
-Triage and `spacing-audit` read report source locally and list prioritized layout, spacing, and design findings. Use
-`--format json --out quality.json` for the complete result, or `vqs visual-qa "path/to/Sales.pbip"` to run the full diagnostic QA funnel. To prepare a
-repair candidate, install the pinned Microsoft authoring CLI and run:
+For a story review, optionally create and complete a source-bound intent contract using `vqs premium --init-contract intent.json` with the report path. For automatic improvement, start with the coordinated repair command below; you do not need to run triage, spacing audit and visual QA separately first. Install the pinned Microsoft authoring CLI:
 
 ```bash
 npm install --global @microsoft/powerbi-report-authoring-cli@0.5.0
@@ -70,6 +71,8 @@ An agent can use the same engine through the `vqs-mcp` entrypoint (11 tools, inc
 
 Before choosing a design option or adopting a candidate, read [owner decisions, waivers and adoption](docs/OWNER_DECISIONS_AND_PR_GATE.md). On Windows, use **PowerShell**, not Command Prompt, for the generated adoption command. Only the owner can authorize adoption.
 
+**Native review boundary:** Released v0.4.1 still requires a configured reviewer for the coordinator's native visual acceptance path. Local source inspection and candidate repair do not require one. Standalone rendered QA is diagnostic, not trusted current-runtime acceptance. The [next-release initiative](https://github.com/analienx/visual-quality-system/issues/192) targets provider-independent local measurements, better story and repair integration, and measured reductions in repeated capture and agent work. Those improvements are not published yet.
+
 **Supported boundary:** v0.4.1 delivers **source-level** triage, spacing/design-system auditing, PR gating, safe candidate repair, and the fail-closed intelligent visual QA engine. It does not self-certify live Desktop rendering, interactions, live DAX parity, G2/G4/G6 signoff, or Word/DOCX; live two-report native Desktop certification remains a separate explicit gate. A blocked result is not a successful repair. [Read the exact limits](docs/RELEASE_NOTES_v0.4.1.md#limits--read-this-before-relying-on-the-release).
 
 | What you need | Where to go |
@@ -80,7 +83,7 @@ Before choosing a design option or adopting a candidate, read [owner decisions, 
 
 ## How VQS works
 
-**Microsoft tooling** helps author and validate Power BI reports. **VQS** measures defects, applies allowed changes to a separate candidate, records evidence and exposes what still needs an owner's decision. These tools complement each other.
+**Your agent** supplies the question, audience and priorities. **Microsoft tooling** helps author and validate Power BI reports. **VQS** measures defects, applies allowed changes to a separate candidate, records evidence and exposes what still needs an owner's decision. These tools complement each other.
 
 <a href="docs/diagrams/vqs-product-loop-mobile.svg"><img src="docs/diagrams/vqs-product-loop-mobile.svg" alt="v0.3.0 source workflow: inspect PBIP source, repair a separate copy, recheck static properties and show a candidate or unanswered owner questions; native acceptance remains a separate track" width="720"></a>
 

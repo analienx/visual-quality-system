@@ -6,7 +6,16 @@ VQS helps people and their agents improve Power BI reports with source-grounded 
 
 ## Release path
 
-### v0.3.0 — current release
+### v0.4.1 — current release
+
+**Published 4 December 2026.** Native readiness, cache provenance, dark/colored/tall canvas calibration, group coordinate authority, Microsoft boolean property support, repair isolation and nested Power Query analysis.
+[Release notes and verification](../docs/RELEASE_NOTES_v0.4.1.md) · [Download](https://github.com/analienx/visual-quality-system/releases/tag/v0.4.1).
+
+### v0.4.0 — previous feature release
+
+Intelligent visual QA, deterministic spacing and padding repairs, trusted capture proof, conservative incremental capture planning, pixel checks and specialist routing. [Release notes](../docs/RELEASE_NOTES_v0.4.0.md). Native two-report acceptance remains open.
+
+### v0.3.0 — earlier release
 
 **Published 1 December 2026.** Actionable `vqs triage` onboarding (WP-43),
 duplicate-analysis false-positive reduction (WP-40), independently opt-in
@@ -48,6 +57,12 @@ The source-only v0.3.0 release does not certify native Desktop rendering, live-d
 
 ## Product direction
 
+### Next feature release — agent-agnostic story, quality and repair
+
+[Initiative #192](https://github.com/analienx/visual-quality-system/issues/192) starts from published v0.4.1. The goal is to make the host agent effective without mandatory Muse or an additional AI provider: owner-grounded story checks, deterministic visual quality, bounded repairs, and measured verification with less repeated work. Local evidence must survive absent review providers, without weakening independent acceptance.
+
+The first bounded work packages are [WP-56 / #193](https://github.com/analienx/visual-quality-system/issues/193) (provider-independent local QA) and [WP-57 / #194](https://github.com/analienx/visual-quality-system/issues/194) (agent onboarding and truthful public positioning). Further integration, capture/token benchmarks, two unrelated native reports and independent review remain release work, not claims about the released package.
+
 <a href="../docs/diagrams/vqs-product-loop-mobile.svg"><img src="../docs/diagrams/vqs-product-loop-mobile.svg" alt="User and AI agent use Microsoft authoring and VQS to produce an evidenced candidate for review, or a blocked result needing a decision" width="720"></a>
 
 [**Open the diagram full size**](../docs/diagrams/vqs-product-loop-mobile.svg) · [Accessible text explanation](../docs/AGENT_AUTOFIX_ARCHITECTURE.md)
@@ -57,7 +72,7 @@ VQS inspects source, proposes bounded changes, repairs a copy and verifies what 
 <a id="v03-acceptance-track"></a>
 <a id="next-product-milestone-v020--prove-better-outcomes"></a>
 
-### Next product milestone: v0.3 / acceptance track — prove better outcomes
+### Historical v0.3 acceptance track — remaining evidence and dependencies
 
 **Status checked 18 November 2026.** The work below is the remaining v0.3 /
 acceptance track, excluded from the shipped v0.2.0 by
