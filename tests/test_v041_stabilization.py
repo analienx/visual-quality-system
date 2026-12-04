@@ -38,7 +38,13 @@ from vqs.pipeline import _overlap, _within_page, repair_candidate
 from vqs.powerbi.author import compile as gate
 from vqs.powerbi.cycles import ModelingError, check_model, m_edges, within_let_cycles
 from vqs.powerbi.measure import measure_report
-from vqs.powerbi.modeling import ModelingScope, StdioModelingClient
+from vqs.powerbi.modeling import (
+    ModelingError as LiveModelingError,
+)
+from vqs.powerbi.modeling import (
+    ModelingScope,
+    StdioModelingClient,
+)
 from vqs.repair.execute import RepairError, stage_candidate_workspace
 from vqs.review import bundle as review_bundle
 from vqs.visual.canvas import (
@@ -1454,4 +1460,215 @@ def test_s41_02_compare_renders_supports_rounded_scale_960x667_positive_and_nega
     assert page_bad["status"] == "fail", page_bad
     assert page_bad["pixels_unexplained"] == 40 * 40
     assert bad["pages_failed"] == ["P1"]
+
+
+# ---------------------------------------------------------------------------
+# Third independent review (#6195928786) S41-01 inventory reconciliation
+# ---------------------------------------------------------------------------
+
+def test_s41_01_full_model_reconciles_partial_getstats_with_list_negative_and_positive() -> None:
+    """Exact #6195928786 probe: TableCount=2, tableNames=['Dim Line'] + complete List."""
+    scope = ModelingScope(source_sha256="a" * 64)
+
+    def _run(
+        *,
+        stats_data: dict,
+        list_data: object,
+        prod_rows: int,
+        required_tables: tuple[str, ...] | None = ("Dim Line",),
+        require_full_model: bool = True,
+    ) -> tuple[dict, list[tuple[str, str]]]:
+        client = StdioModelingClient(target_pid=555)
+        client._model = "localhost:60000/ReconcileModel"
+        calls: list[tuple[str, str]] = []
+
+        def vendor(tool: str, req: dict) -> dict:
+            op = req["operation"]
+            calls.append((tool, op))
+            if tool == "model_operations" and op == "GetStats":
+                return {"operation": op, "data": stats_data}
+            if tool == "table_operations" and op == "List":
+                if isinstance(list_data, Exception):
+                    raise list_data
+                return {"operation": op, "data": list_data}
+            if tool == "dax_query_operations" and op == "Execute":
+                q = req["query"]
+                n = 6 if "Dim Line" in q else prod_rows
+                return {"operation": op, "data": {"rows": [{"[n]": n}]}}
+            raise AssertionError((tool, req))
+
+        client._call = vendor  # type: ignore[method-assign]
+        res = client.readiness(
+            scope,
+            required_tables=required_tables,
+            require_full_model=require_full_model,
+        )
+        return res, calls
+
+    complete_list = [
+        {"name": "Dim Line", "columnCount": 4},
+        {"name": "Production", "columnCount": 11},
+    ]
+
+    # Exact reproduced negative control: Dim Line=6, Production=0 -> MUST fail closed!
+    neg, neg_calls = _run(
+        stats_data={"TableCount": 2, "tableNames": ["Dim Line"]},
+        list_data=complete_list,
+        prod_rows=0,
+        required_tables=("Dim Line",),
+        require_full_model=True,
+    )
+    assert ("table_operations", "List") in neg_calls
+    assert neg["populated"] is False
+    assert "Production" in neg["empty_tables"]
+    assert neg["probed_tables"] == ["Dim Line", "Production"]
+    assert neg["table_counts"] == {"Dim Line": 6, "Production": 0}
+
+    # Also verify unscoped readiness triggers the exact same reconciliation.
+    neg_unscoped, _ = _run(
+        stats_data={"TableCount": 2, "tableNames": ["Dim Line"]},
+        list_data=complete_list,
+        prod_rows=0,
+        required_tables=None,
+        require_full_model=False,
+    )
+    assert neg_unscoped["populated"] is False
+    assert "Production" in neg_unscoped["empty_tables"]
+
+    # Also verify TableCount=2 contradicting a 1-entry Tables list reconciles via List.
+    neg_tables_short, _ = _run(
+        stats_data={"TableCount": 2, "Tables": [{"name": "Dim Line", "columnCount": 4}]},
+        list_data=complete_list,
+        prod_rows=0,
+        required_tables=("Dim Line",),
+        require_full_model=True,
+    )
+    assert neg_tables_short["populated"] is False
+    assert "Production" in neg_tables_short["empty_tables"]
+
+    # Corresponding all-populated positive control -> PASS with full-model coverage.
+    pos, pos_calls = _run(
+        stats_data={"TableCount": 2, "tableNames": ["Dim Line"]},
+        list_data=complete_list,
+        prod_rows=216,
+        required_tables=("Dim Line",),
+        require_full_model=True,
+    )
+    assert ("table_operations", "List") in pos_calls
+    assert pos["populated"] is True
+    assert pos["probed_tables"] == ["Dim Line", "Production"]
+    assert pos["table_counts"] == {"Dim Line": 6, "Production": 216}
+    assert pos["declared_table_count"] == 2
+    assert pos["coverage"] == "full_model"
+
+    # Explicit required-scope (require_full_model=False) preserves scoped behavior.
+    scoped_only, scoped_calls = _run(
+        stats_data={"TableCount": 2, "tableNames": ["Dim Line"]},
+        list_data=complete_list,
+        prod_rows=0,
+        required_tables=("Dim Line",),
+        require_full_model=False,
+    )
+    assert scoped_only["populated"] is True
+    assert scoped_only["probed_tables"] == ["Dim Line"]
+    assert scoped_only["coverage"] == "required_tables"
+    assert ("table_operations", "List") not in scoped_calls
+
+
+@pytest.mark.parametrize("case,list_data", [
+    ("incomplete_list_only_one_table", [{"name": "Dim Line", "columnCount": 4}]),
+    ("empty_list", []),
+    ("list_raises_modeling_error", LiveModelingError("List unavailable")),
+    ("duplicate_names_in_list", [{"name": "Dim Line"}, {"name": "dim line"}]),
+    ("malformed_entry_in_list", [{"name": "Dim Line"}, {"name": ""}]),
+    ("contradictory_omits_getstats_table", [{"name": "Other A"}, {"name": "Other B"}]),
+])
+def test_s41_01_incomplete_duplicate_malformed_or_contradictory_list_fails_closed(
+    case: str, list_data: object,
+) -> None:
+    """Never certify partial, duplicate, malformed, or contradictory inventory."""
+    scope = ModelingScope(source_sha256="a" * 64)
+    client = StdioModelingClient(target_pid=555)
+    client._model = "localhost:60000/BadInventory"
+    executed: list[str] = []
+
+    def vendor(tool: str, req: dict) -> dict:
+        op = req["operation"]
+        if tool == "model_operations" and op == "GetStats":
+            return {"operation": op, "data": {"TableCount": 2, "tableNames": ["Dim Line"]}}
+        if tool == "table_operations" and op == "List":
+            if isinstance(list_data, Exception):
+                raise list_data
+            return {"operation": op, "data": list_data}
+        if tool == "dax_query_operations" and op == "Execute":
+            executed.append(req["query"])
+            return {"operation": op, "data": {"rows": [{"[n]": 6}]}}
+        raise AssertionError((tool, req))
+
+    client._call = vendor  # type: ignore[method-assign]
+    res = client.readiness(
+        scope, required_tables=("Dim Line",), require_full_model=True,
+    )
+    assert res["populated"] is False, (case, res)
+    assert executed == [], (case, "must fail closed before probing partial inventory")
+
+
+def test_s41_01_unsupported_full_model_port_cannot_silently_downgrade() -> None:
+    """Partial scoped port lacking require_full_model MUST fail closed, never downgrade."""
+    scope = ModelingScope(source_sha256="a" * 64)
+
+    class PartialScopedPort:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def readiness(self, s: ModelingScope, *, required_tables=None):
+            self.calls += 1
+            return {"populated": True}
+
+    port = PartialScopedPort()
+    with pytest.raises(OSError, match="refusing to downgrade full-model readiness"):
+        _call_readiness(port, scope, ("Dim Line",), require_full_model=True)
+    assert port.calls == 0
+
+    # Validating enforced full-model readiness rejects partial coverage payloads.
+    base_payload = {
+        "populated": True,
+        "method": "modeling-mcp:repeat-query",
+        "probe_table": "Dim Line",
+        "query_hash": "a" * 64,
+        "rowcount": 1,
+        "data_rows": 6,
+        "probed_tables": ["Dim Line"],
+        "scope_echo": {"model": "localhost:60000/M", "source_sha256": "a" * 64},
+    }
+    with pytest.raises(OSError, match="full-model coverage not certified"):
+        _validated_readiness(
+            {**base_payload, "coverage": "required_tables"},
+            requested_scope=scope,
+            required_tables=("Dim Line",),
+            require_full_model=True,
+            enforce_full_model=True,
+        )
+    with pytest.raises(OSError, match="probed_tables count does not match declared_table_count"):
+        _validated_readiness(
+            {**base_payload, "coverage": "full_model", "declared_table_count": 2},
+            requested_scope=scope,
+            required_tables=("Dim Line",),
+            require_full_model=True,
+            enforce_full_model=True,
+        )
+    ok = _validated_readiness(
+        {
+            **base_payload,
+            "probed_tables": ["Dim Line", "Production"],
+            "coverage": "full_model",
+            "declared_table_count": 2,
+        },
+        requested_scope=scope,
+        required_tables=("Dim Line",),
+        require_full_model=True,
+        enforce_full_model=True,
+    )
+    assert ok["coverage"] == "full_model"
+    assert ok["declared_table_count"] == 2
 

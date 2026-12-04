@@ -903,10 +903,18 @@ def _call_readiness(
 
     Never catches execution-time ``TypeError``/``ValueError`` from the port
     call itself: only signature inspection is guarded, so a runtime error
-    cannot silently fall back to an unscoped probe.
+    cannot silently fall back to an unscoped probe. When full-model readiness
+    is required, refuses to downgrade to a partial scoped port that accepts
+    ``required_tables`` without ``require_full_model``.
     """
     fn = port.readiness
     supports_required, supports_full = _readiness_capabilities(fn)
+    if require_full_model and not supports_full and supports_required:
+        raise OSError(
+            "Readiness port supports required_tables scoping but lacks "
+            "require_full_model capability; refusing to downgrade full-model "
+            "readiness to a partial table scope"
+        )
     kwargs: dict[str, Any] = {}
     if required_tables and supports_required:
         kwargs["required_tables"] = required_tables
@@ -922,6 +930,8 @@ def _validated_readiness(
     expected_pid: int | None = None,
     required_tables: tuple[str, ...] | list[str] = (),
     enforce_required_tables: bool = True,
+    require_full_model: bool = False,
+    enforce_full_model: bool = False,
 ) -> dict[str, Any]:
     """Snapshot the existing populatedness probe; never coerce its claims."""
     if not isinstance(value, dict):
@@ -968,6 +978,9 @@ def _validated_readiness(
             raise OSError(
                 "Readiness evidence incomplete or invalid: malformed probed_tables")
         probed_folded = {t.strip().casefold() for t in raw_probed}
+        if len(probed_folded) != len(raw_probed):
+            raise OSError(
+                "Readiness evidence incomplete or invalid: duplicate probed_tables")
     req_to_verify: list[str] = []
     if enforce_required_tables and required_tables:
         req_to_verify.extend(
@@ -993,13 +1006,32 @@ def _validated_readiness(
             raise OSError(
                 "Readiness evidence incomplete: required table(s) not probed: "
                 + ", ".join(unprobed))
+    coverage = value.get("coverage")
+    declared_count = value.get("declared_table_count")
+    check_full = (
+        (require_full_model and enforce_full_model)
+        or coverage == "full_model"
+        or declared_count is not None
+    )
+    if check_full:
+        if require_full_model and enforce_full_model and coverage != "full_model":
+            raise OSError(
+                "Readiness evidence incomplete: full-model coverage not certified")
+        if type(declared_count) is not int or declared_count <= 0:
+            raise OSError(
+                "Readiness evidence incomplete: declared_table_count missing or "
+                "invalid for full-model readiness")
+        if probed_folded is None or len(probed_folded) != declared_count:
+            raise OSError(
+                "Readiness evidence incomplete: probed_tables count does not "
+                f"match declared_table_count ({declared_count})")
     out: dict[str, Any] = {
         "populated": True, "method": method, "probe_table": table,
         "query_hash": digest, "scope_echo": scope_copy,
         "rowcount": counts[0], "data_rows": counts[1],
     }
     for opt_key in ("table_counts", "probed_tables", "auxiliary_empty_tables",
-                    "required_tables"):
+                    "required_tables", "coverage", "declared_table_count"):
         if opt_key in value and value[opt_key] is not None:
             out[opt_key] = value[opt_key]
     raw_attest = value.get("data_snapshot_attestation")
@@ -1105,8 +1137,9 @@ def capture(report: str, renders: str, pid: int | None = None,
             modeling, target_pid=int(instance["pid"]), live_data=live_data)
         scope = ModelingScope(source_sha256=source_before)
         bound_tables, needs_full_model = _bound_report_scope(info, report_path)
-        supports_required = (
-            _readiness_capabilities(port.readiness)[0] if port is not None else False
+        supports_required, supports_full = (
+            _readiness_capabilities(port.readiness)
+            if port is not None else (False, False)
         )
         if port is not None:
             # Freshly opened PBIPs can initialize msmdsrv only after their
@@ -1126,6 +1159,8 @@ def capture(report: str, renders: str, pid: int | None = None,
                 expected_pid=int(instance["pid"]),
                 required_tables=bound_tables,
                 enforce_required_tables=supports_required,
+                require_full_model=needs_full_model,
+                enforce_full_model=supports_full,
             )
             if expected_scope is not None:
                 wanted = ModelingScope(
@@ -1262,12 +1297,15 @@ def capture(report: str, renders: str, pid: int | None = None,
                 expected_pid=int(instance["pid"]),
                 required_tables=bound_tables,
                 enforce_required_tables=supports_required,
+                require_full_model=needs_full_model,
+                enforce_full_model=supports_full,
             )
             if readiness_before is None:
                 raise OSError("Readiness evidence missing; no manifest written")
             if any(readiness_after.get(key) != readiness_before.get(key) for key in (
                     "rowcount", "data_rows", "query_hash", "probe_table",
-                    "scope_echo", "method", "probed_tables")):
+                    "scope_echo", "method", "probed_tables",
+                    "coverage", "declared_table_count")):
                 raise OSError("Data changed during capture; no manifest written")
             attested_after = readiness_after.get("data_snapshot_attestation")
             if (attested_before is None) != (attested_after is None):
@@ -1510,7 +1548,8 @@ def capture(report: str, renders: str, pid: int | None = None,
                 "probe_table": readiness_before.get("probe_table"),
                 "data_rows": readiness_before.get("data_rows")}
             for opt_key in ("table_counts", "probed_tables",
-                            "auxiliary_empty_tables", "required_tables"):
+                            "auxiliary_empty_tables", "required_tables",
+                            "coverage", "declared_table_count"):
                 if opt_key in readiness_before:
                     manifest["data_readiness"][opt_key] = readiness_before[opt_key]
             manifest["modeling"] = {"status": "ready"}
