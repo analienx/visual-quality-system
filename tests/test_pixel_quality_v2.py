@@ -232,3 +232,79 @@ def test_state_diff_detects_unexpectedly_frozen_visual_and_interaction_blank_reg
     # Malformed diff inputs fail closed.
     with pytest.raises(ValueError, match="mismatched"):
         diff_visual_states(before[:1], after)
+
+
+@pytest.mark.parametrize("frame_px", [0, 1, 2, 3])
+def test_wp58_title_and_thin_frame_cannot_hide_asymmetric_plot(frame_px):
+    navy = (20, 45, 100)
+    frame = (
+        (0, 0, 200, frame_px, navy),
+        (0, 140 - frame_px, 200, 140, navy),
+        (0, 0, frame_px, 140, navy),
+        (200 - frame_px, 0, 200, 140, navy),
+    )
+    raw = _canvas(200, 140, rects=(*frame,
+        (20, 10, 180, 20, navy),
+        (12, 40, 52, 118, navy),
+        (65, 50, 106, 118, navy),
+        (112, 60, 125, 118, navy),
+    ))
+    res = inspect_pixels(raw, 200, 140, 3, visual_type="clusteredColumnChart")
+    assert res["metrics"]["body_left_margin_fraction"] == pytest.approx(0.06)
+    assert res["metrics"]["body_right_margin_fraction"] == pytest.approx(0.375)
+    assert "unbalanced_visual_padding_review" in {f["kind"] for f in res["findings"]}
+    assert res["metrics"]["edge_clipping_sides"] == []
+
+
+@pytest.mark.parametrize("bg,ink", [((242,243,246),(20,45,100)), ((15,23,42),(230,233,240))])
+def test_wp58_thin_frame_preserves_real_inner_edge_clipping(bg, ink):
+    frame = ((0,0,200,2,ink), (0,138,200,140,ink),
+             (0,0,2,140,ink), (198,0,200,140,ink))
+    raw = _canvas(200, 140, bg=bg, rects=(*frame,
+        (20,10,120,20,ink), (20,40,198,70,ink), (20,90,150,115,ink)))
+    res = inspect_pixels(raw, 200, 140, 3, visual_type="clusteredBarChart")
+    assert "right" in res["metrics"]["edge_clipping_sides"]
+    assert "edge_clipping_review" in {f["kind"] for f in res["findings"]}
+
+
+def test_wp58_header_gap_measures_actual_rows_not_scan_limit():
+    navy = (20, 45, 100)
+    raw = _canvas(200, 140, rects=((20,10,120,20,navy), (20,88,180,118,navy)))
+    res = inspect_pixels(raw, 200, 140, 3, visual_type="clusteredBarChart")
+    assert res["metrics"]["title_to_body_gap_fraction"] == pytest.approx(68/140, abs=0.0001)
+    assert res["metrics"]["body_top_margin_fraction"] == pytest.approx(88/140, abs=0.0001)
+    kinds = {f["kind"] for f in res["findings"]}
+    assert "unbalanced_visual_padding_review" in kinds
+
+
+def test_wp58_no_header_invented_for_continuous_foreground():
+    raw = _canvas(200, 140, rects=((20,10,180,118,(20,45,100)),))
+    res = inspect_pixels(raw, 200, 140, 3, visual_type="clusteredColumnChart")
+    assert res["metrics"]["title_to_body_gap_fraction"] is None
+    assert res["metrics"]["body_top_margin_fraction"] is None
+
+
+def test_wp58_balanced_framed_body_does_not_trigger_padding_review():
+    ink = (20,45,100)
+    raw = _canvas(200,140,rects=(
+        (0,0,200,2,ink), (0,138,200,140,ink),
+        (0,0,2,140,ink), (198,0,200,140,ink),
+        (20,10,180,20,ink), (20,40,180,118,ink)))
+    res = inspect_pixels(raw,200,140,3,visual_type="clusteredColumnChart")
+    assert "unbalanced_visual_padding_review" not in {f["kind"] for f in res["findings"]}
+    assert res["metrics"]["left_margin_fraction"] == pytest.approx(0.1)
+
+
+def test_wp58_unrelated_budget_does_not_hide_clipping_and_body_padding():
+    ink = (20, 45, 100)
+    raw = _canvas(200, 140, rects=(
+        (20, 10, 180, 20, ink), (70, 40, 200, 70, ink),
+        (70, 90, 150, 115, ink),
+    ))
+    res = inspect_pixels(raw, 200, 140, 3, visual_type="clusteredBarChart",
+                         requirements={"min_content_width": 0.6})
+    assert res["status"] == "review_required"
+    kinds = {f["kind"] for f in res["findings"]}
+    assert "edge_clipping_review" in kinds
+    assert "unbalanced_visual_padding_review" in kinds
+    assert "content_budget_violation" not in kinds
