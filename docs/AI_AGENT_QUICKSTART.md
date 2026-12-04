@@ -1,6 +1,6 @@
-# Fix a Power BI report with an AI agent — 5-minute setup
+# Improve a Power BI report with your AI agent — 5-minute setup
 
-**Give the agent the report and a goal. It should fix supported defects, not bury you in analysis.** VQS performs source-bound diagnostics, synthesizes safe typed repairs, writes an isolated candidate, verifies what actually changed and records what still needs native Desktop evidence. The agent runs that workflow and reports results. **Show the owner any offered design choices; promotion and changes to business meaning also require their authorization.**
+**Give your existing agent the report and a goal: improve its visual story, visual quality, or both, and repair supported defects.** VQS performs source-bound diagnostics, synthesizes safe typed repairs, writes an isolated candidate, verifies what actually changed and records what still needs native Desktop evidence. The agent runs that workflow and reports results. **Show the owner any offered design choices; promotion and changes to business meaning also require their authorization.**
 
 **[How the complete auto-fix architecture works — components, why each exists, and the end-to-end sequence](AGENT_AUTOFIX_ARCHITECTURE.md)**
 
@@ -30,6 +30,18 @@ is **not** a source-proven automatic edit; ask for the design decision rather
 than inventing one. The VQS v0.4.1 MCP server provides eleven tools including
 `vqs_visual_qa` and `vqs_theme`, preserves legacy compatibility and requires a separate
 candidate for theme application. Promotion requires separate authorization.
+
+### Choose the smallest workflow that meets your goal
+
+| Goal | Start here |
+| --- | --- |
+| Review the visual story without edits | `vqs premium "C:/Reports/Sales.pbip"`; supply owner-authored intent when known. |
+| Find and repair supported defects | `vqs fix "C:/Reports/Sales.pbip" --run-id sales-1`, or MCP `vqs_run` with `mode=repair`, `scope=static`, `report_dir` and a private `run_root`. |
+| Check a rendered defect or actual interaction | Use the authorized native path only when the question requires pixels, live data or interaction evidence. |
+
+The first two workflows do not require an additional AI provider, AI API key or Muse setup. The released native acceptance path still needs an explicitly configured reviewer. Read [visual story preflight](PREMIUM_POWERBI.md) for what the intent contract can prove; a source-only advisory cannot prove that the rendered story works.
+
+**Avoid duplicate work:** let the coordinator run its own inspect, propose, repair, verify and remeasure stages. Read the compact result first, then obtain the full saved result only for unresolved findings, owner questions or verification detail. Do not recapture unchanged pages or rerun unchanged proposals merely to collect more context; reuse only where the existing capture planner can prove data, source, viewport and lineage bindings. Missing proof requires fresh evidence, not assumed reuse.
 
 <a id="1-install-the-local-vqs-engine-once"></a>
 
@@ -92,7 +104,7 @@ Use your actual `*.Report` folder inside the PBIP project. This command asks VQS
 
 ## 3. One prompt: let the agent handle the work
 
-> **Fix my Power BI report** at `C:/Reports/Sales.pbip` using VQS. You can autonomously inspect it, prioritize the most impactful *supported* UX and correctness defects, synthesize an allowlisted repair plan, apply changes in **new disposable candidates**, verify exact source/model diffs and rerun quality checks. Use `vqs_run` with **`mode=repair`** and `scope=static` (or `vqs run --mode repair --scope static`) and keep evidence private. If a safe source-grounded theme would improve the report, preview/apply/audit it through the VQS CLI as an isolated candidate. When authorized Windows Power BI Desktop is available, inspect native renderings, supported interactions and live DAX. Iterate on evidence up to two times, never alter the original, never invent a repair, and never override an authoring validator failure. Return **Fixed / Verified / Still blocked** and the candidate path, not a long diagnostic report. Show me owner-dependent options and ask before selecting one, changing business meaning, sharing private data, or promoting the original.
+> **Improve the visual story and visual quality of my Power BI report, and fix supported defects** at `C:/Reports/Sales.pbip` using VQS. You can autonomously inspect it, use my stated business question and audience to prioritize story clarity and the most impactful *supported* UX and correctness defects, synthesize an allowlisted repair plan, apply changes in **new disposable candidates**, verify exact source/model diffs and rerun quality checks. Use the existing host agent, without configuring an extra AI reviewer for source-only work. Use `vqs_run` with **`mode=repair`** and `scope=static` (or `vqs run --mode repair --scope static`) and keep evidence private. If a safe source-grounded theme would improve the report, preview/apply/audit it through the VQS CLI as an isolated candidate. When authorized Windows Power BI Desktop is available, inspect native renderings, supported interactions and live DAX. Iterate on evidence up to two times, never alter the original, never invent a repair, and never override an authoring validator failure. Return **Fixed / Verified / Still blocked** and the candidate path, not a long diagnostic report. Show me owner-dependent options and ask before selecting one, changing business meaning, sharing private data, or promoting the original.
 
 This is the **recommended default**. Approval for autonomous *candidate* edits need not be repeated at each safe step. Approval for production, DAX/RLS changes, customer-data disclosure or overwriting the original is **not included**.
 
@@ -129,4 +141,4 @@ explicit owner-authorized operation.
 - Wrong Desktop PID, unsaved state, stale source, inaccessible native controls or unsupported map sign-in must stop the affected check—not silently turn it green.
 - `AGENTS.md` is for **developing VQS itself**, not end-user setup. The [CLI guide](CLI.md), [native user guide](USER_GUIDE.md) and [release acceptance matrix](ACCEPTANCE_MATRIX.md) give implementation and testing details.
 
-**Bottom line:** one user request → agent-led `mode=repair` → safe isolated edits → measured verification → concise result; independent promotion remains controlled.
+**Bottom line:** one user request with a story/quality goal → agent-led `mode=repair` → safe isolated edits → measured verification → concise result; independent promotion remains controlled.
