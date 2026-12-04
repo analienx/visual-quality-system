@@ -1,5 +1,35 @@
 # Changelog
 
+## v0.4.0 - intelligent visual QA, spacing & padding audit, and trusted runtime gating
+
+**Published 4 December 2026. No G2, G4 or G6 report-level acceptance is claimed.**
+Live two-report native Desktop certification remains a separate explicit gate.
+Full detail and limits: [release notes](docs/RELEASE_NOTES_v0.4.0.md).
+
+- **Authoritative coordinator visual QA gate & trusted capture proof (WP-51–WP-55, PR #186):**
+  wires `run_visual_qa` directly into `vqs run` / `vqs fix` `_handoff_stage`, sealing
+  `visual-qa.json` and `capture-receipt.json`, replacing boolean freshness flags with an
+  in-process HMAC-bound `CoordinatorCaptureProof`, and enforcing mandatory full-page &
+  required composition/legacy check coverage (preserving PBIR-verified matrix-free
+  `not_applicable`) on every entry path.
+- **Change-impact capture planning & verified lineage (`vqs/capture_plan.py`, `vqs/capture.py`):**
+  computes deterministic PBIR/model/runtime page fingerprints, requires allowlisted live
+  `vqs.data-snapshot-attestation/1` + live Bridge-measured viewport + verified multi-hop
+  parent lineage for cross-revision reuse (failing closed to `full_capture` otherwise), and
+  adds model-bound `vqs.review-cache/2` review deduplication.
+- **Deterministic spacing, design-system & source-fidelity audit (`vqs spacing-audit`, `vqs/visual/spacing_audit.py`, `vqs/repair/spacing_repair.py`):**
+  checks margins, `1–8px` edge drift, horizontal & vertical gutters, peer sizing, container
+  padding, modal design-system drift, and source-bound axis/unit/filter fidelity; synthesizes
+  per-finding-verified spacing repairs for isolated candidates in runtime scopes.
+- **Pixel QA v2, z-order occlusion & fail-closed state diffing (`vqs/visual/pixel_quality.py`, `vqs/visual/state_diff.py`):**
+  measures header-to-body gap, body margins, type-aware padding skew, edge clipping, local
+  WCAG contrast, error/`(Blank)` states, table scrollbars, opaque foreground occlusion, and
+  fail-closed cross-filter state diffs.
+- **Targeted specialists & CLI/MCP surfaces (`vqs visual-qa`, `vqs_visual_qa`, `--specialist-provider`):**
+  adds 9 target-crop specialists with task-specific coverage when paired with a verified
+  whole-page sweep, `vqs spacing-audit`, `vqs visual-qa`, `vqs_visual_qa` (11 MCP tools),
+  and `--specialist-provider` / `--reviewer` flags across CLI and MCP.
+
 ## v0.3.0 - actionable triage, sealed receipts, and verified PR gate
 
 **Published 1 December 2026. Power BI static source scope only. No G2, G4 or G6
