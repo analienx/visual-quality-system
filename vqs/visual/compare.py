@@ -33,7 +33,12 @@ from pathlib import Path
 from typing import Any
 
 from ..evidence import _decode_png, _unfilter_scanlines, digest, safe_render_name
-from .canvas import CanvasUnproven, locate_desktop_canvas
+from .canvas import (
+    CanvasUnproven,
+    format_effective_scale,
+    locate_desktop_canvas,
+    verify_canvas_scale,
+)
 
 SCHEMA = "vqs.render-comparison/1"
 MANIFEST = "capture-manifest.json"
@@ -311,13 +316,31 @@ def _rects(report: Path) -> dict[tuple[str, str], dict[str, float]]:
     return out
 
 
-def _scaled_box(box: dict[str, float], scale: Fraction, margin: int,
-                limit: tuple[int, int]) -> tuple[int, int, int, int]:
-    """A PBIR rect in canvas pixels, clamped to the canvas."""
-    left = int(Fraction(box["x"]) * scale) - margin
-    top = int(Fraction(box["y"]) * scale) - margin
-    right = int(Fraction(box["x"] + box["width"]) * scale) + margin
-    bottom = int(Fraction(box["y"] + box["height"]) * scale) + margin
+def _floor(value: Fraction) -> int:
+    return value.numerator // value.denominator
+
+
+def _ceil(value: Fraction) -> int:
+    return -(-value.numerator // value.denominator)
+
+
+def _scaled_box(
+    box: dict[str, float],
+    scale_x: Fraction,
+    margin: int,
+    limit: tuple[int, int],
+    scale_y: Fraction | None = None,
+) -> tuple[int, int, int, int]:
+    """A PBIR rect in canvas pixels, outward-rasterized and clamped to canvas."""
+    sy = scale_x if scale_y is None else scale_y
+    x = Fraction(str(box["x"]))
+    y = Fraction(str(box["y"]))
+    w = Fraction(str(box["width"]))
+    h = Fraction(str(box["height"]))
+    left = _floor(x * scale_x) - margin
+    top = _floor(y * sy) - margin
+    right = _ceil((x + w) * scale_x) + margin
+    bottom = _ceil((y + h) * sy) + margin
     return (max(0, left), max(0, top),
             min(limit[0], max(0, right)), min(limit[1], max(0, bottom)))
 
@@ -458,13 +481,27 @@ def compare_renders(baseline_renders: str | Path, candidate_renders: str | Path,
         page_canvas = baseline_inventory[page]
         base = _canvas_window(base_image, page_canvas, f"baseline/{page}", base_hash)
         cand = _canvas_window(cand_image, page_canvas, f"candidate/{page}", cand_hash)
-        scale = Fraction(base[0]["effective_scale"])
-        if Fraction(cand[0]["effective_scale"]) != scale:
+        b_cw, b_ch = base[0]["crop"][2], base[0]["crop"][3]
+        c_cw, c_ch = cand[0]["crop"][2], cand[0]["crop"][3]
+        try:
+            b_sx, b_sy, _ = verify_canvas_scale(
+                b_cw, b_ch, page_canvas[0], page_canvas[1])
+            c_sx, c_sy, _ = verify_canvas_scale(
+                c_cw, c_ch, page_canvas[0], page_canvas[1])
+        except CanvasUnproven as exc:
+            raise ComparisonBlocked(f"{page}: {exc}") from exc
+        if (base[0].get("effective_scale") != format_effective_scale(b_sx, b_sy)
+                or cand[0].get("effective_scale") != format_effective_scale(c_sx, c_sy)):
+            raise ComparisonBlocked(
+                f"{page}: located effective_scale disagrees with measured "
+                f"canvas dimensions ({base[0].get('effective_scale')} / "
+                f"{cand[0].get('effective_scale')})")
+        if (b_sx, b_sy) != (c_sx, c_sy):
             raise ComparisonBlocked(
                 f"{page}: measured canvas scale differs between captures "
                 f"({base[0]['effective_scale']} vs "
                 f"{cand[0]['effective_scale']})")
-        crop_limit = (base[0]["crop"][2], base[0]["crop"][3])
+        crop_limit = (b_cw, b_ch)
         # A visual the candidate edited may legitimately change pixels in
         # both its old and its new rectangle.
         allowed = []
@@ -473,7 +510,8 @@ def compare_renders(baseline_renders: str | Path, candidate_renders: str | Path,
             for rects in (base_rects, cand_rects):
                 box = rects.get((page, visual))
                 if box is not None:
-                    allowed.append(_scaled_box(box, scale, margin, crop_limit))
+                    allowed.append(_scaled_box(
+                        box, b_sx, margin, crop_limit, scale_y=b_sy))
         entry = _compare_page(page, base, cand, allowed)
         entry["edited_visuals"] = touched
         entry["attributed_rects"] = [list(r) for r in allowed]

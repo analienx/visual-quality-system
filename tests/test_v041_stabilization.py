@@ -23,7 +23,12 @@ from pathlib import Path
 import pytest
 
 from tests.test_s16_candidate_model import _project as _s16_project
-from vqs.capture import _validated_readiness
+from vqs.capture import (
+    _bound_report_scope,
+    _bound_report_tables,
+    _call_readiness,
+    _validated_readiness,
+)
 from vqs.pbir import (
     read_report_files,
     report_context,
@@ -1056,4 +1061,397 @@ def test_s41_03_rotated_or_dangling_group_fails_closed(tmp_path: Path) -> None:
                for i in found["issues"]), found["issues"]
     with pytest.raises(ValueError, match="visual_group_invalid"):
         report_context(rotated)
+
+
+# ---------------------------------------------------------------------------
+# Second independent review (#6195048187) residual regressions: S41-01 & S41-02
+# ---------------------------------------------------------------------------
+
+def test_s41_01_readiness_probes_all_33_required_tables_and_catches_empty_33rd() -> None:
+    """S41-01 residual: 33 required tables must NEVER be silently truncated at 32."""
+    tables = [f"T{i:02d}" for i in range(32)] + ["ZZ Fact"]
+    scope = ModelingScope(source_sha256="a" * 64)
+
+    def _run(zz_rows: int) -> dict:
+        client = StdioModelingClient(target_pid=555)
+        client._model = "localhost:60000/WideModel"
+
+        def vendor(tool: str, req: dict) -> dict:
+            op = req["operation"]
+            if op == "GetStats":
+                return {
+                    "operation": op,
+                    "data": {"Tables": [{"name": t, "columnCount": 4} for t in tables]},
+                }
+            if op == "Execute":
+                n = zz_rows if "ZZ Fact" in req["query"] else 6
+                return {"operation": op, "data": {"rows": [{"[n]": n}]}}
+            raise AssertionError((tool, req))
+
+        client._call = vendor  # type: ignore[method-assign]
+        return client.readiness(scope, required_tables=tuple(tables))
+
+    # Negative control: 32 populated + empty 33rd table MUST fail closed.
+    bad = _run(zz_rows=0)
+    assert bad["populated"] is False
+    assert "ZZ Fact" in bad["empty_tables"]
+    assert len(bad["probed_tables"]) == 33
+    assert bad["table_counts"]["ZZ Fact"] == 0
+
+    # Positive control: all 33 populated -> PASS with all 33 probed.
+    good = _run(zz_rows=144)
+    assert good["populated"] is True
+    assert len(good["probed_tables"]) == 33
+    assert "ZZ Fact" in good["probed_tables"]
+
+    # Safety bound negative control: exceeding _MAX_READINESS_TABLES fails closed.
+    huge_tables = [f"Wide{i:03d}" for i in range(300)]
+    client = StdioModelingClient(target_pid=555)
+    client._model = "localhost:60000/HugeModel"
+
+    def huge_vendor(tool: str, req: dict) -> dict:
+        if req["operation"] == "GetStats":
+            return {
+                "operation": "GetStats",
+                "data": {"Tables": [{"name": t, "columnCount": 2} for t in huge_tables]},
+            }
+        raise AssertionError("must fail closed before probing")
+
+    client._call = huge_vendor  # type: ignore[method-assign]
+    bounded = client.readiness(scope)
+    assert bounded["populated"] is False
+    assert "bound" in bounded["detail"].lower()
+
+
+@pytest.mark.parametrize("table_entry,expect_populated", [
+    ({"name": "_StagingFact", "columnCount": 8}, False),
+    ({"name": "_StagingFact"}, False),
+    ({"name": "_Measures", "columnCount": 8}, False),
+    ({"name": "_Measures", "columnCount": 0}, True),
+    ({"name": "_Measures"}, True),
+])
+def test_s41_01_underscore_prefixed_data_table_not_excused_as_auxiliary(
+    table_entry: dict, expect_populated: bool,
+) -> None:
+    """S41-01 residual: leading underscore never excuses a data-bearing table."""
+    client = StdioModelingClient(target_pid=555)
+    client._model = "localhost:60000/AuxModel"
+    tname = table_entry["name"]
+
+    def vendor(tool: str, req: dict) -> dict:
+        op = req["operation"]
+        if op == "GetStats":
+            return {
+                "operation": op,
+                "data": {"Tables": [{"name": "Dim Line", "columnCount": 4}, table_entry]},
+            }
+        if op == "Execute":
+            n = 6 if "Dim Line" in req["query"] else 0
+            return {"operation": op, "data": {"rows": [{"[n]": n}]}}
+        raise AssertionError((tool, req))
+
+    client._call = vendor  # type: ignore[method-assign]
+    res = client.readiness(ModelingScope(source_sha256="a" * 64))
+    assert res["populated"] is expect_populated, res
+    if not expect_populated:
+        assert tname in res["empty_tables"]
+        assert tname not in res["auxiliary_empty_tables"]
+    else:
+        assert tname in res["auxiliary_empty_tables"]
+
+
+def test_s41_01_bound_report_tables_extracts_nested_aggregation_hierarchy_and_measure_deps(
+    tmp_path: Path,
+) -> None:
+    """S41-01 residual: nested Aggregation/HierarchyLevel and TMDL measure deps."""
+    info = {
+        "pages": [{
+            "id": "P1",
+            "visuals": [{
+                "visual_id": "v1",
+                "field_bindings": {
+                    "Category": [{
+                        "field": {
+                            "Column": {
+                                "Expression": {"SourceRef": {"Entity": "Dim Line"}},
+                                "Property": "Line",
+                            },
+                        },
+                    }],
+                    "Y": [{
+                        "field": {
+                            "Aggregation": {
+                                "Expression": {
+                                    "Column": {
+                                        "Expression": {"SourceRef": {"Entity": "Production"}},
+                                        "Property": "Units",
+                                    },
+                                },
+                                "Function": 0,
+                            },
+                        },
+                    }],
+                    "Date": [{
+                        "field": {
+                            "HierarchyLevel": {
+                                "Expression": {
+                                    "Hierarchy": {
+                                        "Expression": {"SourceRef": {"Entity": "Calendar"}},
+                                        "Hierarchy": "Date Hierarchy",
+                                    },
+                                },
+                                "Level": "Year",
+                            },
+                        },
+                    }],
+                },
+            }],
+        }],
+    }
+    assert _bound_report_tables(info) == ("Calendar", "Dim Line", "Production")
+
+    # Measure-only visual with local TMDL resolves transitive fact tables;
+    # without local TMDL, conservatively requests full-model readiness.
+    tmdl = (
+        "table _Measures\n"
+        "\tmeasure 'Total Output' = [Base Output] + COUNTROWS('Quality')\n"
+        "\tmeasure 'Base Output' = SUM('Production'[Units])\n"
+    )
+    report, model = _s16_project(tmp_path / "meas_proj", tmdl)
+    (model / "definition" / "tables" / "Production.tmdl").write_text(
+        "table Production\n\tcolumn Units\n", encoding="utf-8",
+    )
+    (model / "definition" / "tables" / "Quality.tmdl").write_text(
+        "table Quality\n\tcolumn DefectId\n", encoding="utf-8",
+    )
+    meas_info = {
+        "pages": [{
+            "id": "P1",
+            "visuals": [{
+                "visual_id": "kpi1",
+                "field_bindings": {
+                    "Values": [{
+                        "field": {
+                            "Measure": {
+                                "Expression": {"SourceRef": {"Entity": "_Measures"}},
+                                "Property": "Total Output",
+                            },
+                        },
+                    }],
+                },
+            }],
+        }],
+    }
+    tables_with_tmdl, needs_full_with_tmdl = _bound_report_scope(meas_info, report)
+    assert tables_with_tmdl == ("Production", "Quality", "_Measures")
+    assert needs_full_with_tmdl is False
+
+    tables_no_tmdl, needs_full_no_tmdl = _bound_report_scope(meas_info, None)
+    assert tables_no_tmdl == ("_Measures",)
+    assert needs_full_no_tmdl is True
+
+    # Confirm require_full_model=True catches an empty unreferenced fact table.
+    client = StdioModelingClient(target_pid=555)
+    client._model = "localhost:60000/MeasModel"
+
+    def vendor(tool: str, req: dict) -> dict:
+        op = req["operation"]
+        if op == "GetStats":
+            return {
+                "operation": op,
+                "data": {"Tables": [
+                    {"name": "_Measures", "columnCount": 0},
+                    {"name": "Dim Line", "columnCount": 4},
+                    {"name": "Production", "columnCount": 11},
+                ]},
+            }
+        if op == "Execute":
+            q = req["query"]
+            n = 6 if "Dim Line" in q else 0
+            return {"operation": op, "data": {"rows": [{"[n]": n}]}}
+        raise AssertionError((tool, req))
+
+    client._call = vendor  # type: ignore[method-assign]
+    res = client.readiness(
+        ModelingScope(source_sha256="a" * 64),
+        required_tables=("_Measures", "Dim Line"),
+        require_full_model=True,
+    )
+    assert res["populated"] is False
+    assert "Production" in res["empty_tables"]
+
+
+def test_s41_01_call_readiness_propagates_runtime_typeerror_and_validates_coverage() -> None:
+    """S41-01 residual: no unscoped retry on TypeError; require full probed coverage."""
+    scope = ModelingScope(source_sha256="a" * 64)
+
+    class FailingScopedPort:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def readiness(self, s: ModelingScope, *, required_tables=None):
+            self.calls += 1
+            raise TypeError("internal scoped readiness bug")
+
+    port = FailingScopedPort()
+    with pytest.raises(TypeError, match="internal scoped readiness bug"):
+        _call_readiness(port, scope, ("Dim Line", "Production"))
+    assert port.calls == 1
+
+    base_payload = {
+        "populated": True,
+        "method": "modeling-mcp:repeat-query",
+        "probe_table": "Dim Line",
+        "query_hash": "a" * 64,
+        "rowcount": 1,
+        "data_rows": 6,
+        "scope_echo": {"model": "localhost:60000/M", "source_sha256": "a" * 64},
+    }
+    # Missing required table from probed_tables MUST fail closed.
+    with pytest.raises(OSError, match="required table\\(s\\) not probed: Production"):
+        _validated_readiness(
+            {**base_payload, "probed_tables": ["Dim Line"]},
+            requested_scope=scope,
+            required_tables=("Dim Line", "Production"),
+        )
+    # Missing probed_tables altogether when required_tables enforced MUST fail closed.
+    with pytest.raises(OSError, match="probed_tables missing"):
+        _validated_readiness(
+            base_payload,
+            requested_scope=scope,
+            required_tables=("Dim Line", "Production"),
+        )
+    # Self-inconsistent payload declaring required_tables omitted from probed_tables.
+    with pytest.raises(OSError, match="required table\\(s\\) not probed: Production"):
+        _validated_readiness(
+            {
+                **base_payload,
+                "required_tables": ["Dim Line", "Production"],
+                "probed_tables": ["Dim Line"],
+            },
+            requested_scope=scope,
+            enforce_required_tables=False,
+        )
+    # Complete coverage passes cleanly.
+    ok = _validated_readiness(
+        {**base_payload, "probed_tables": ["Dim Line", "Production"]},
+        requested_scope=scope,
+        required_tables=("Dim Line", "Production"),
+    )
+    assert ok["probed_tables"] == ["Dim Line", "Production"]
+
+
+def test_s41_02_compare_renders_supports_rounded_scale_960x667_positive_and_negative(
+    tmp_path: Path,
+) -> None:
+    """S41-02 residual: compare_renders handles rounded 960x667 (2/3x667/1000) canvas."""
+    from vqs.pbir import source_digest
+    from vqs.visual.compare import compare_renders
+
+    canvas = (1440, 1000)
+    visuals_base = {
+        "v1": {
+            "name": "v1",
+            "position": {"x": 60, "y": 80, "width": 300, "height": 180, "z": 100},
+            "visual": {"visualType": "card"},
+        },
+        "v2": {
+            "name": "v2",
+            "position": {"x": 480, "y": 80, "width": 300, "height": 180, "z": 200},
+            "visual": {"visualType": "card"},
+        },
+    }
+    visuals_cand = {
+        "v1": {
+            "name": "v1",
+            "position": {"x": 60, "y": 80, "width": 300, "height": 180, "z": 100},
+            "visual": {
+                "visualType": "card",
+                "objects": {"general": [{"properties": {
+                    "vqsTestMarker": {"expr": {"Literal": {"Value": "'edited'"}}},
+                }}]},
+            },
+        },
+        "v2": visuals_base["v2"],
+    }
+    base_rep = _single_page_report(tmp_path / "base_rep", canvas, visuals_base)
+    cand_rep = _single_page_report(tmp_path / "cand_rep", canvas, visuals_cand)
+
+    def _framed_with_mark(path: Path, mark: tuple[int, int, int, int] | None = None) -> Path:
+        width, height, page_w, page_h = 1200, 800, 960, 667
+        top_margin = (height - page_h) // 2  # 66
+        bot_edge = top_margin + page_h
+        rows: list[bytearray] = []
+        for y in range(height):
+            row = bytearray([255, 255, 255] * width)
+            if top_margin <= y < bot_edge:
+                cy = y - top_margin
+                for x in range(page_w):
+                    row[3 * x:3 * x + 3] = bytes([240, 245, 246])
+                if cy == 80:
+                    for x in range(40, 220):
+                        row[3 * x:3 * x + 3] = bytes([27, 48, 60])
+                if mark is not None:
+                    mx0, my0, mx1, my1 = mark
+                    if my0 <= cy < my1:
+                        for x in range(mx0, mx1):
+                            row[3 * x:3 * x + 3] = bytes([200, 30, 40])
+            elif bot_edge <= y < min(height, bot_edge + 12):
+                v = min(255, 228 + (y - bot_edge) * 2)
+                for x in range(page_w):
+                    row[3 * x:3 * x + 3] = bytes([v, v, v])
+            row[3 * page_w:3 * page_w + 3] = bytes([179, 176, 173])
+            row[3 * (page_w + 1):3 * (page_w + 2)] = bytes([179, 176, 173])
+            rows.append(row)
+        return _write_rgb_png(path, width, height, rows)
+
+    def _write_renders(
+        renders: Path, report: Path, mark: tuple[int, int, int, int] | None = None,
+    ) -> Path:
+        renders.mkdir(parents=True, exist_ok=True)
+        png = _framed_with_mark(renders / "P1.png", mark=mark)
+        manifest = {
+            "source_sha256": source_digest(report),
+            "page_images": {"P1": "P1.png"},
+            "files": {"P1.png": hashlib.sha256(png.read_bytes()).hexdigest()},
+            "pixels": {"P1": [1200, 800]},
+            "canvas": list(canvas),
+            "scale": 1,
+            "bridge_version": [1, 0, 0],
+            "desktop": {"desktop_version": "2.159"},
+            "calibration": {"canvas_width": canvas[0], "canvas_height": canvas[1], "scale": 1},
+            "modeling": {"status": "ready"},
+            "data_readiness": {
+                "populated": True, "rowcount": 1, "data_rows": 42,
+                "query_hash": "c" * 64, "method": "modeling-mcp:repeat-query",
+            },
+        }
+        (renders / "capture-manifest.json").write_text(
+            json.dumps(manifest, indent=2), encoding="utf-8")
+        return renders
+
+    # v1 PBIR (60, 80, 300, 180) at 960x667 -> x: [40, 240), y: [53, 174).
+    b_renders = _write_renders(tmp_path / "r_base", base_rep)
+    c_inside = _write_renders(tmp_path / "r_inside", cand_rep, mark=(60, 70, 120, 120))
+    ok = compare_renders(
+        b_renders, c_inside, baseline_report=base_rep, candidate_report=cand_rep,
+    )
+    page_ok = ok["pages"][0]
+    assert page_ok["effective_scale"] == "2/3x667/1000"
+    assert page_ok["status"] == "pass", page_ok
+    assert page_ok["pixels_changed"] == 60 * 50
+    assert page_ok["pixels_unexplained"] == 0
+    assert page_ok["edited_visuals"] == ["v1"]
+    assert page_ok["attributed_rects"] == [[40, 53, 240, 174], [40, 53, 240, 174]]
+
+    # Negative control: pixel change inside unedited v2 (x: 320..520) MUST fail.
+    c_outside = _write_renders(tmp_path / "r_outside", cand_rep, mark=(350, 70, 390, 110))
+    bad = compare_renders(
+        b_renders, c_outside, baseline_report=base_rep, candidate_report=cand_rep,
+    )
+    page_bad = bad["pages"][0]
+    assert page_bad["effective_scale"] == "2/3x667/1000"
+    assert page_bad["status"] == "fail", page_bad
+    assert page_bad["pixels_unexplained"] == 40 * 40
+    assert bad["pages_failed"] == ["P1"]
 

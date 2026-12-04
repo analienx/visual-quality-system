@@ -552,18 +552,23 @@ class StdioModelingClient:
         scope: ModelingScope,
         *,
         required_tables: tuple[str, ...] | list[str] | None = None,
+        require_full_model: bool = False,
     ) -> dict[str, Any]:
         """Prove analytical tables are populated and repeatable (S41-01).
 
         Probes every required report-bound table (when ``required_tables`` is
-        supplied) or every discovered model table (up to 32) twice via
-        ``COUNTROWS``. A populated dimension or helper table can never conceal
-        an empty analytical/fact table: any empty non-auxiliary table fails
-        closed with ``populated=False``. Explicitly classified auxiliary
-        measure-holder tables (e.g. ``_Measures`` or ``columnCount == 0``) may
-        be empty only when at least one non-auxiliary analytical table is
-        proven populated and repeatable. Count-only stats without discoverable
-        named tables stay unpopulated (F06).
+        supplied) — plus every remaining model table when
+        ``require_full_model`` is True — or every discovered model table twice
+        via ``COUNTROWS``. Never silently truncates required or discovered
+        tables: exceeding the safety bound fails closed with
+        ``populated=False``. A populated dimension or helper table can never
+        conceal an empty analytical/fact table: any empty non-auxiliary table
+        fails closed with ``populated=False``. Explicitly classified auxiliary
+        measure-holder tables (e.g. ``columnCount == 0``, or an explicit
+        measure-holder name only when column metadata is absent) may be empty
+        only when at least one non-auxiliary analytical table is proven
+        populated and repeatable. Count-only stats without discoverable named
+        tables stay unpopulated (F06).
         """
         if self._model is None:
             self.connect()
@@ -592,28 +597,47 @@ class StdioModelingClient:
                     "data_rows": None}
         by_folded = {n.casefold(): n for n in names}
         probe_order: list[str] = []
+        seen_probe: set[str] = set()
         if req_list:
             missing: list[str] = []
             for req in req_list:
                 matched = by_folded.get(req.casefold())
                 if matched is None:
                     missing.append(req)
-                elif matched not in probe_order:
+                elif matched not in seen_probe:
+                    seen_probe.add(matched)
                     probe_order.append(matched)
             if missing:
                 return {"populated": False, **base,
                         "missing_tables": missing,
                         "detail": "required report table(s) missing from live model: "
                                   + ", ".join(missing)}
+            if require_full_model:
+                for name in names:
+                    if name not in seen_probe:
+                        seen_probe.add(name)
+                        probe_order.append(name)
         else:
-            probe_order = list(names[:32])
+            for name in names:
+                if name not in seen_probe:
+                    seen_probe.add(name)
+                    probe_order.append(name)
+        if len(probe_order) > _MAX_READINESS_TABLES:
+            return {"populated": False, **base,
+                    "required_table_count": len(probe_order),
+                    "max_readiness_tables": _MAX_READINESS_TABLES,
+                    "detail": (
+                        f"readiness requires probing {len(probe_order)} tables, "
+                        f"exceeding the {_MAX_READINESS_TABLES}-table bound; "
+                        "cannot certify complete table coverage"
+                    )}
         table_counts: dict[str, int | None] = {}
         populated_tables: dict[str, int] = {}
         auxiliary_empty: list[str] = []
         empty_analytical: list[str] = []
         no_number_analytical: list[str] = []
         probe_answers: dict[str, list[Any]] = {}
-        for probe_table in probe_order[:32]:
+        for probe_table in probe_order:
             quoted = probe_table.replace("'", "''")
             probe = f"EVALUATE ROW(\"n\", COUNTROWS('{quoted}'))"
             first = self._rows_of(self._execute(probe, scope, 10))
@@ -651,6 +675,7 @@ class StdioModelingClient:
             return {"populated": False, **base,
                     "probe_table": first_bad,
                     "table_counts": table_counts,
+                    "probed_tables": sorted(table_counts),
                     "populated_tables": populated_tables,
                     "empty_tables": unpopulated,
                     "auxiliary_empty_tables": auxiliary_empty,
@@ -659,6 +684,7 @@ class StdioModelingClient:
             return {"populated": False, **base,
                     "probe_table": probe_order[0],
                     "table_counts": table_counts,
+                    "probed_tables": sorted(table_counts),
                     "auxiliary_empty_tables": auxiliary_empty,
                     "detail": "only empty auxiliary tables found; no populated analytical table proven"}
         primary_table = next(iter(populated_tables))
@@ -694,6 +720,8 @@ class StdioModelingClient:
         return {"rows": rows, "rowcount": len(rows), "context": context}
 
 
+_MAX_READINESS_TABLES = 256
+
 _AUXILIARY_TABLE_NAMES = frozenset({
     "measures", "measure table", "measuretable",
     "key measures", "keymeasures", "metrics",
@@ -702,18 +730,22 @@ _AUXILIARY_TABLE_NAMES = frozenset({
 
 
 def _is_auxiliary_table(name: str, meta: dict[str, Any] | None = None) -> bool:
-    """True only for explicitly classified auxiliary/measure-holder tables."""
+    """True only for explicitly classified auxiliary/measure-holder tables.
+
+    When live table metadata reports column structure (``columnCount`` or
+    ``columns``), require zero columns so no data-bearing table can ever be
+    excused by name or leading underscore. Only when metadata omits column
+    structure may the narrow measure-holder name allowlist apply.
+    """
     if isinstance(meta, dict):
         col_count = meta.get("columnCount", meta.get("ColumnCount"))
-        if type(col_count) is int and col_count == 0:
-            return True
+        if type(col_count) is int:
+            return col_count == 0
         cols = meta.get("columns", meta.get("Columns"))
-        if isinstance(cols, list) and len(cols) == 0:
-            return True
-    cleaned = name.strip()
-    if cleaned.startswith("_"):
-        return True
-    return cleaned.casefold() in _AUXILIARY_TABLE_NAMES
+        if isinstance(cols, list):
+            return len(cols) == 0
+    cleaned = name.strip().lstrip("_").strip().casefold()
+    return cleaned in _AUXILIARY_TABLE_NAMES
 
 
 def _table_inventory_with_meta(
