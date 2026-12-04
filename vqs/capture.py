@@ -651,7 +651,12 @@ def _prime_owned_model(report_path: Path, instance: dict, page_id: str,
                 "evidence": "discarded-before-authoritative-capture"}
 
 
-def _validated_readiness(value: object, *, requested_scope: Any) -> dict[str, Any]:
+def _validated_readiness(
+    value: object,
+    *,
+    requested_scope: Any,
+    expected_pid: int | None = None,
+) -> dict[str, Any]:
     """Snapshot the existing populatedness probe; never coerce its claims."""
     if not isinstance(value, dict):
         raise OSError("Readiness evidence incomplete or invalid: expected an object")
@@ -685,9 +690,29 @@ def _validated_readiness(value: object, *, requested_scope: Any) -> dict[str, An
             or any(getattr(observed, field) != getattr(requested_scope, field)
                    for field in ("roles", "filters", "period"))):
         raise OSError("Readiness evidence incomplete or invalid: unbound or mismatched scope")
-    return {"populated": True, "method": method, "probe_table": table,
-            "query_hash": digest, "scope_echo": scope_copy,
-            "rowcount": counts[0], "data_rows": counts[1]}
+    out: dict[str, Any] = {
+        "populated": True, "method": method, "probe_table": table,
+        "query_hash": digest, "scope_echo": scope_copy,
+        "rowcount": counts[0], "data_rows": counts[1],
+    }
+    raw_attest = value.get("data_snapshot_attestation")
+    if raw_attest is not None:
+        from .capture_plan import validate_snapshot_attestation
+
+        try:
+            attest_copy = json.loads(json.dumps(raw_attest, allow_nan=False, ensure_ascii=False))
+        except (ValueError, TypeError) as exc:
+            raise OSError("Readiness evidence incomplete or invalid: attestation is not JSON") from exc
+        validated_attest, att_err = validate_snapshot_attestation(
+            attest_copy,
+            expected_pid=expected_pid,
+            expected_source_sha256=requested_scope.source_sha256,
+            expected_model=observed.model,
+        )
+        if att_err is not None or validated_attest is None:
+            raise OSError(f"Readiness evidence incomplete or invalid: {att_err}")
+        out["data_snapshot_attestation"] = validated_attest
+    return out
 
 
 def capture(report: str, renders: str, pid: int | None = None,
@@ -698,7 +723,11 @@ def capture(report: str, renders: str, pid: int | None = None,
             modeling: Any = None,
             lease_dir: str | None = None,
             owned_candidate: bool = False,
-            live_data: bool = False) -> dict:
+            live_data: bool = False,
+            baseline_bundle: str | None = None,
+            parent_bundle_dirs: list[str] | tuple[str, ...] | None = None,
+            data_snapshot_sha256: str | None = None,
+            viewport: str | None = None) -> dict:
     """Capture every page and write the manifest; raise on any gap.
 
     New gates (all default-safe for existing callers): proven Bridge
@@ -777,7 +806,11 @@ def capture(report: str, renders: str, pid: int | None = None,
                 model_warmup = _prime_owned_model(
                     report_path, instance, expected[0], scale,
                     wait_seconds, source_before)
-            readiness_before = _validated_readiness(port.readiness(scope), requested_scope=scope)
+            readiness_before = _validated_readiness(
+                port.readiness(scope),
+                requested_scope=scope,
+                expected_pid=int(instance["pid"]),
+            )
             if expected_scope is not None:
                 wanted = ModelingScope(
                     model=expected_scope.get("model"),
@@ -791,11 +824,57 @@ def capture(report: str, renders: str, pid: int | None = None,
                 if mismatched:
                     raise OSError("Live scope differs from expected: "
                                   + ", ".join(mismatched))
-        code, output = _bridge(
-            ["screenshot-all", "--pid", str(instance["pid"]),
-             "--output-dir", str(renders_path), "--scale", str(scale),
-             "--wait-seconds", str(wait_seconds)],
-            timeout=wait_seconds + 300)
+        desktop_version, version_source = _desktop_version(instance)
+        from .capture_plan import _ATTESTATION_CORE_FIELDS, plan_capture
+
+        # S05: Reuse planning ONLY accepts an independent live runtime viewport
+        # reported by the bound Desktop Bridge instance — never a caller string
+        # and never copied baseline metadata.
+        raw_inst_vp = instance.get("viewport")
+        live_instance_viewport = (
+            raw_inst_vp.strip()
+            if isinstance(raw_inst_vp, str) and raw_inst_vp.strip()
+            else None
+        )
+        caller_viewport = (
+            viewport.strip() if isinstance(viewport, str) and viewport.strip() else None
+        )
+        if (caller_viewport is not None
+                and live_instance_viewport is not None
+                and caller_viewport != live_instance_viewport):
+            raise OSError(
+                f"Supplied viewport {caller_viewport!r} contradicts live Desktop "
+                f"measured viewport {live_instance_viewport!r}; no manifest written"
+            )
+        attested_before = (
+            readiness_before.get("data_snapshot_attestation")
+            if isinstance(readiness_before, dict)
+            and isinstance(readiness_before.get("data_snapshot_attestation"), dict)
+            else None
+        )
+        if (data_snapshot_sha256 is not None
+                and attested_before is not None
+                and data_snapshot_sha256 != attested_before["snapshot_sha256"]):
+            raise OSError(
+                "Supplied data_snapshot_sha256 contradicts modeling port attestation; "
+                "no manifest written"
+            )
+        plan = plan_capture(
+            report_path,
+            baseline_bundle=baseline_bundle,
+            parent_bundle_dirs=parent_bundle_dirs,
+            scale=scale,
+            state=state,
+            interactions=interactions,
+            readiness=readiness_before,
+            data_snapshot_attestation=attested_before,
+            data_snapshot_sha256=data_snapshot_sha256,
+            desktop_version=desktop_version,
+            bridge_version=bridge_version,
+            viewport=live_instance_viewport,
+            _trusted_live_modeling=(port is not None),
+        )
+
         def verify_identity() -> None:
             if source_digest(report_path) != source_before:
                 raise OSError("Report changed during page retry; refusing evidence")
@@ -805,25 +884,93 @@ def capture(report: str, renders: str, pid: int | None = None,
                               str(instance.get("currentFilePath", ""))):
                 raise OSError("Desktop target path changed during page retry")
 
-        mapping, attempts = _capture_failed_pages(
-            expected=expected, initial=output, initial_code=code,
-            instance=instance, renders_path=renders_path, scale=scale,
-            wait_seconds=wait_seconds, verify_identity=verify_identity)
+        if plan["strategy"] == "full_capture":
+            code, output = _bridge(
+                ["screenshot-all", "--pid", str(instance["pid"]),
+                 "--output-dir", str(renders_path), "--scale", str(scale),
+                 "--wait-seconds", str(wait_seconds)],
+                timeout=wait_seconds + 300)
+            mapping, attempts = _capture_failed_pages(
+                expected=expected, initial=output, initial_code=code,
+                instance=instance, renders_path=renders_path, scale=scale,
+                wait_seconds=wait_seconds, verify_identity=verify_identity)
+        else:
+            if live_instance_viewport is None:
+                raise OSError(
+                    "Reuse strategy requires independent live runtime viewport measurement; "
+                    "no manifest written"
+                )
+            mapping = {}
+            attempts_pages: dict[str, Any] = {}
+            for page_id in plan["pages_reusable"]:
+                decision = plan["decisions"][page_id]
+                src_png = Path(decision["image_path"])
+                dst_png = renders_path / f"{page_id}.png"
+                shutil.copy2(src_png, dst_png)
+                if _sha256(dst_png) != decision["sha256"]:
+                    raise OSError(
+                        f"Carried baseline capture drifted during copy for {page_id}")
+                mapping[page_id] = {
+                    "outputPath": str(dst_png),
+                    "viewport": live_instance_viewport,
+                }
+                attempts_pages[page_id] = {
+                    "status": "carried_verified",
+                    "method": "baseline-bundle-reuse",
+                    "attempts": 0,
+                    "carried_from_bundle_sha256": decision["carried_from_bundle_sha256"],
+                }
+            if plan["pages_to_capture"]:
+                partial_map, partial_attempts = _capture_failed_pages(
+                    expected=plan["pages_to_capture"],
+                    initial='{"status":"partial","screenshots":[],"failures":[]}',
+                    initial_code=0,
+                    instance=instance, renders_path=renders_path, scale=scale,
+                    wait_seconds=wait_seconds, verify_identity=verify_identity)
+                mapping.update(partial_map)
+                attempts_pages.update(partial_attempts.get("pages", {}))
+            attempts = {
+                "initial_status": plan["strategy"],
+                "initial_exit_code": 0,
+                "pages": attempts_pages,
+            }
         (renders_path / "capture-attempts.json").write_text(
             json.dumps(attempts, indent=2), encoding="utf-8")
         if port is not None:
-            readiness_after = _validated_readiness(port.readiness(scope), requested_scope=scope)
+            readiness_after = _validated_readiness(
+                port.readiness(scope),
+                requested_scope=scope,
+                expected_pid=int(instance["pid"]),
+            )
             if readiness_before is None:
                 raise OSError("Readiness evidence missing; no manifest written")
             if any(readiness_after[key] != readiness_before[key] for key in (
                     "rowcount", "data_rows", "query_hash", "probe_table", "scope_echo", "method")):
                 raise OSError("Data changed during capture; no manifest written")
+            attested_after = readiness_after.get("data_snapshot_attestation")
+            if (attested_before is None) != (attested_after is None):
+                raise OSError("Data snapshot attestation drifted during capture; no manifest written")
+            if (attested_before is not None and attested_after is not None
+                    and any(attested_after[k] != attested_before[k] for k in _ATTESTATION_CORE_FIELDS)):
+                raise OSError("Data snapshot changed during capture; no manifest written")
         recheck = select_instance(str(report_path), instance["pid"],
                                   wait_seconds,
                                   owned_candidate=owned_candidate)
         if str(recheck.get("pid")) != str(instance["pid"]):
             raise OSError("Capture target PID changed during capture; "
                           "no manifest written")
+        if live_instance_viewport is not None:
+            raw_recheck_vp = recheck.get("viewport")
+            recheck_vp = (
+                raw_recheck_vp.strip()
+                if isinstance(raw_recheck_vp, str) and raw_recheck_vp.strip()
+                else None
+            )
+            if recheck_vp != live_instance_viewport:
+                raise OSError(
+                    f"Desktop live viewport drifted during capture ({live_instance_viewport!r} "
+                    f"-> {recheck_vp!r}); no manifest written"
+                )
         page_images = {}
         files = {}
         pixels: dict[str, list[int]] = {}
@@ -899,11 +1046,76 @@ def capture(report: str, renders: str, pid: int | None = None,
                 canvas_width=canvas_width, canvas_height=canvas_height,
                 scale=scale, ordered_pages=expected,
                 pixels_by_page=pixels, viewports_by_page=shot_viewports)
-        desktop_version, version_source = _desktop_version(instance)
+        final_fingerprints = plan["fingerprints"]
+        measured_viewport = (
+            calibration.get("viewport")
+            if isinstance(calibration, dict) and isinstance(calibration.get("viewport"), str)
+            and calibration["viewport"].strip()
+            else None
+        )
+        # R09 + S05: Never seal a supplied or live viewport that contradicts Bridge's
+        # measured viewport (or cannot be verified against a measured Bridge viewport).
+        if caller_viewport is not None:
+            if measured_viewport is None:
+                raise OSError(
+                    f"Supplied viewport {caller_viewport!r} could not be verified "
+                    "against Bridge measured viewport; no manifest written"
+                )
+            if caller_viewport != measured_viewport:
+                raise OSError(
+                    f"Supplied viewport {caller_viewport!r} contradicts Bridge "
+                    f"measured viewport {measured_viewport!r}; no manifest written"
+                )
+        if (plan["strategy"] == "full_capture"
+                and live_instance_viewport is None
+                and measured_viewport is not None):
+            from .capture_plan import compute_page_fingerprints
+
+            final_fingerprints = compute_page_fingerprints(
+                report_path,
+                scale=scale,
+                state=state,
+                interactions=interactions,
+                readiness=readiness_before,
+                data_snapshot_attestation=attested_before,
+                desktop_version=desktop_version,
+                bridge_version=bridge_version,
+                viewport=measured_viewport,
+                _trusted_live_modeling=(port is not None),
+            )
+        elif (measured_viewport is not None
+                and final_fingerprints.get("viewport") is not None
+                and final_fingerprints.get("viewport") != measured_viewport):
+            raise OSError(
+                f"Capture plan viewport {final_fingerprints.get('viewport')!r} contradicts "
+                f"Bridge measured viewport {measured_viewport!r}; no manifest written"
+            )
+        page_provenance: dict[str, Any] = {}
+        for page_id in expected:
+            decision = plan["decisions"][page_id]
+            origin = (
+                "carried_verified"
+                if decision["action"] == "reusable_verified"
+                else "fresh_capture"
+            )
+            entry: dict[str, Any] = {
+                "origin": origin,
+                "page_fingerprint": final_fingerprints["pages"][page_id],
+                "sha256": files[page_images[page_id]],
+            }
+            if origin == "carried_verified":
+                entry["carried_from_bundle_sha256"] = decision["carried_from_bundle_sha256"]
+                entry["original_source_sha256"] = decision["original_source_sha256"]
+                entry["carried_from_page_fingerprint"] = decision["carried_from_page_fingerprint"]
+                entry["data_snapshot_sha256"] = decision["data_snapshot_sha256"]
+            page_provenance[page_id] = entry
         manifest: dict[str, Any] = {
             "source_sha256": source_after,
             "page_images": page_images,
             "files": files,
+            "page_fingerprints": final_fingerprints,
+            "page_provenance": page_provenance,
+            "capture_strategy": plan["strategy"],
             "desktop": {"pid": instance["pid"],
                         "report": instance.get("currentFilePath"),
                         "scale": scale,

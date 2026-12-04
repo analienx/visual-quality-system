@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import importlib
 import json
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -71,12 +72,24 @@ def resolve_reviewer(spec: Any) -> tuple[Any | None, str | None]:
     """Resolve a reviewer spec to (port, reviewer_id); None stays None.
 
     Objects are duck-checked (callable ``review`` + non-empty
-    ``reviewer_id``); strings resolve as dotted paths. Anything else
-    raises ReviewError instead of degrading into manual review.
+    ``reviewer_id``); built-in shorthands ``muse``, ``muse:legacy``, and
+    ``muse:page_composition`` instantiate ``MuseVisionReviewer``; other
+    strings resolve as dotted paths. Anything else raises ReviewError
+    instead of degrading into manual review.
     """
     if spec is None:
         return None, None
-    port = _dotted(spec) if isinstance(spec, str) else spec
+    if isinstance(spec, str):
+        norm = spec.strip()
+        if norm in ("muse", "muse:legacy", "muse:page_composition"):
+            from .muse import MuseVisionReviewer
+
+            mode = "page_composition" if norm == "muse:page_composition" else "legacy"
+            port: Any = MuseVisionReviewer(mode=mode)
+        else:
+            port = _dotted(spec)
+    else:
+        port = spec
     reviewer_id = getattr(port, "reviewer_id", None)
     review = getattr(port, "review", None)
     if (not isinstance(reviewer_id, str) or not reviewer_id.strip()
@@ -86,8 +99,77 @@ def resolve_reviewer(spec: Any) -> tuple[Any | None, str | None]:
     return port, reviewer_id.strip()
 
 
-def _check_observations(payload: Any, pages: list[str]) -> list[dict]:
-    """Validate typed observations; ReviewError on any contract breach."""
+def resolve_specialist_provider(spec: Any) -> Any | None:
+    """Resolve a specialist provider spec to an object with callable ``review_task``.
+
+    Supports ``None``, duck-typed provider objects, built-in shorthand
+    ``muse:high:<model>`` (instantiating ``MuseHighSpecialist``), or dotted
+    ``module:attr`` paths. Raises ``ReviewError`` on any invalid spec.
+    """
+    if spec is None:
+        return None
+    if isinstance(spec, str):
+        norm = spec.strip()
+        if norm.startswith("muse:high:"):
+            model = norm[len("muse:high:"):].strip()
+            if not model:
+                raise ReviewError("muse:high:<model> requires a non-empty model name")
+            from .providers.muse import MuseHighSpecialist
+
+            provider: Any = MuseHighSpecialist(model=model)
+        else:
+            provider = _dotted(norm)
+    else:
+        provider = spec
+    if not callable(getattr(provider, "review_task", None)):
+        raise ReviewError("specialist provider must expose a callable review_task(task, page, crop)")
+    return provider
+
+
+_MATRIX_VISUAL_TYPES = frozenset({"table", "tableex", "matrix", "pivottable"})
+
+
+def verify_neutral_observations(
+    observations: list[dict[str, Any]],
+    bundle_dir: str | Path,
+) -> list[dict[str, Any]]:
+    """Verify ``not_applicable`` observations against sealed PBIR inventory.
+
+    A neutral result is valid ONLY for ``table_matrix_overflow`` on a page whose
+    source-bound ``inventory.json`` contains no table, matrix, or pivotTable.
+    Rejects ``not_applicable`` on matrix-bearing pages or any other check.
+    """
+    neutral = [item for item in observations if item.get("verdict") == "not_applicable"]
+    if not neutral:
+        return []
+    try:
+        inventory = json.loads(
+            (Path(bundle_dir) / "inventory.json").read_text(encoding="utf-8")
+        )
+        indexed = {page["id"]: page for page in inventory["pages"]}
+        for item in neutral:
+            visuals = indexed[item["page_id"]]["visuals"]
+            if (item["check"] != "table_matrix_overflow"
+                    or not isinstance(visuals, list)
+                    or any(str(visual["visual_type"]).casefold()
+                           in _MATRIX_VISUAL_TYPES
+                           for visual in visuals)):
+                raise ValueError("neutral result conflicts with PBIR")
+    except (OSError, KeyError, TypeError, ValueError) as exc:
+        raise ReviewError(
+            "not_applicable requires a verified matrix-free page"
+        ) from exc
+    return neutral
+
+
+def _check_observations(
+    payload: Any,
+    pages: list[str],
+    *,
+    required_checks: Sequence[str] | None = None,
+    bundle_dir: str | Path | None = None,
+) -> list[dict]:
+    """Validate typed observations and full page/check coverage; ReviewError on breach."""
     if not isinstance(payload, dict):
         raise ReviewError("reviewer must return an observations object")
     observations = payload.get("observations")
@@ -122,12 +204,38 @@ def _check_observations(payload: Any, pages: list[str]) -> list[dict]:
     if unreviewed_pages:
         raise ReviewError("reviewer omitted required page observations: "
                           + ", ".join(sorted(unreviewed_pages)))
+    verified_na_by_page: dict[str, set[str]] = {pid: set() for pid in pages}
+    if any(item["verdict"] == "not_applicable" for item in clean):
+        if bundle_dir is not None:
+            for item in verify_neutral_observations(clean, bundle_dir):
+                verified_na_by_page[item["page_id"]].add(item["check"])
+        elif required_checks:
+            raise ReviewError("not_applicable requires a verified matrix-free page")
+    if required_checks:
+        req = tuple(c.strip() for c in required_checks if isinstance(c, str) and c.strip())
+        if req:
+            covered_by_page: dict[str, set[str]] = {
+                pid: set(verified_na_by_page[pid]) for pid in pages
+            }
+            for item in clean:
+                if item["verdict"] in ("pass", "fail", "blocked"):
+                    covered_by_page[item["page_id"]].add(item["check"])
+            for pid in pages:
+                missing = [chk for chk in req if chk not in covered_by_page[pid]]
+                if missing:
+                    raise ReviewError(
+                        f"reviewer omitted required check(s) on {pid}: "
+                        + ", ".join(missing)
+                    )
     try:
         json.dumps(clean, sort_keys=True, ensure_ascii=False)
     except (TypeError, ValueError) as exc:
         raise ReviewError(
             f"reviewer observations are not JSON-sealable: {exc}") from exc
     return clean
+
+
+validate_observations = _check_observations
 
 
 def review_bundle(*, bundle_dir: str, reviewer: Any, reviewer_id: str,
@@ -174,25 +282,7 @@ def review_bundle(*, bundle_dir: str, reviewer: Any, reviewer_id: str,
     # A neutral result is valid only for a matrix check on a page whose
     # source-bound inventory contains no table/matrix. Do not trust a model
     # or external reviewer to declare its own N/A without source proof.
-    neutral = [item for item in observations
-               if item["verdict"] == "not_applicable"]
-    if neutral:
-        try:
-            inventory = json.loads(
-                (Path(bundle_dir) / "inventory.json").read_text(
-                    encoding="utf-8"))
-            indexed = {page["id"]: page for page in inventory["pages"]}
-            for item in neutral:
-                visuals = indexed[item["page_id"]]["visuals"]
-                if (item["check"] != "table_matrix_overflow"
-                        or not isinstance(visuals, list)
-                        or any(str(visual["visual_type"]).casefold()
-                               in {"table", "matrix", "pivottable"}
-                               for visual in visuals)):
-                    raise ValueError("neutral result conflicts with PBIR")
-        except (OSError, KeyError, TypeError, ValueError) as exc:
-            raise ReviewError(
-                "not_applicable requires a verified matrix-free page") from exc
+    neutral = verify_neutral_observations(observations, bundle_dir)
     # Preserve the existing three-key tally for consumers with no N/A.
     tally = {verdict: sum(1 for item in observations
                           if item["verdict"] == verdict)

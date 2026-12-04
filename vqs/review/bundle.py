@@ -99,7 +99,12 @@ def pack(report: str, renders: str, out: str, fixer_id: str) -> dict:
                       for page in pages}}
 
 
-def verify(bundle: str, report: str | None = None) -> dict:
+def verify(
+    bundle: str,
+    report: str | None = None,
+    *,
+    parent_bundle_dirs: list[str] | tuple[str, ...] | None = None,
+) -> dict:
     """Re-hash and cross-check a bundle; raise on any mismatch.
 
     R6-DEC-06: on success the returned authority object carries the
@@ -304,6 +309,31 @@ def verify(bundle: str, report: str | None = None) -> dict:
                     problems.append(
                         f"render pixels differ from scaled source "
                         f"canvas: {page_id}")
+    has_carried_pages = False
+    if "page_provenance" in manifest:
+        from ..capture_plan import validate_page_provenance
+
+        provisional_identity = canonical_json_sha256({
+            "header": {key: header.get(key) for key in
+                       ("schema", "kind", "fixer_id", "source_sha256",
+                        "policy_version", "pages", "created_utc")},
+            "files": {name: member_hashes[name]
+                      for name in sorted(member_hashes)}})
+        problems.extend(validate_page_provenance(
+            manifest["page_provenance"],
+            expected_pages=header.get("pages") or [],
+            page_images=mapping,
+            files=files,
+            page_fingerprints=manifest.get("page_fingerprints"),
+            manifest_source_sha256=manifest.get("source_sha256"),
+            bundle_sha256=provisional_identity,
+            parent_bundle_dirs=parent_bundle_dirs,
+        ))
+        if isinstance(manifest["page_provenance"], dict):
+            has_carried_pages = any(
+                isinstance(entry, dict) and entry.get("origin") == "carried_verified"
+                for entry in manifest["page_provenance"].values()
+            )
     if report is not None:
         try:
             live = source_digest(Path(report))
@@ -348,6 +378,11 @@ def verify(bundle: str, report: str | None = None) -> dict:
                     "policy_version", "pages", "created_utc")},
         "files": {name: member_hashes[name]
                   for name in sorted(member_hashes)}})
+    lineage_status = (
+        "all_fresh"
+        if not has_carried_pages
+        else ("parent_bundle_verified" if parent_bundle_dirs is not None else "parent_bundle_unverified")
+    )
     return {"status": "valid", "authority": "vqs.bundle.verify/1",
             "source_sha256": header["source_sha256"],
             "pages": list(header["pages"]), "fixer_id": header["fixer_id"],
@@ -356,6 +391,7 @@ def verify(bundle: str, report: str | None = None) -> dict:
             "review_image_basis": ("verified_canvas" if clean_renders
                                    else "raw_desktop_window"),
             "calibration": dict(calibration),
+            "lineage_status": lineage_status,
             "bundle_sha256": identity}
 
 

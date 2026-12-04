@@ -6,6 +6,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from typing import Any
 
 from .evidence import image_evidence, review_template
 from .install import package_version
@@ -299,20 +300,146 @@ def _cycles(model: Path) -> int:
 
 
 def _capture(report: Path, renders: Path, pid: int | None, scale: int,
-             wait_seconds: int, live_data: bool = False) -> int:
-    """Capture every page via Bridge; exit 2 with reason when blocked."""
+             wait_seconds: int, live_data: bool = False,
+             baseline_bundle: Path | None = None,
+             data_snapshot_sha256: str | None = None,
+             viewport: str | None = None) -> int:
+    """Capture every required page via Bridge; exit 2 with reason when blocked."""
     from vqs.capture import capture
 
     try:
         manifest = capture(str(report), str(renders), pid=pid,
                            scale=scale, wait_seconds=wait_seconds,
-                           live_data=live_data)
+                           live_data=live_data,
+                           baseline_bundle=(str(baseline_bundle)
+                                            if baseline_bundle is not None
+                                            else None),
+                           data_snapshot_sha256=data_snapshot_sha256,
+                           viewport=viewport)
     except (OSError, LookupError, ValueError, TypeError) as exc:
         print(json.dumps({"status": "blocked",
                           "reason": f"{type(exc).__name__}: {exc}"}))
         return 2
     print(json.dumps(manifest, indent=2, ensure_ascii=False))
     return 0
+
+
+def _plan_capture(args: argparse.Namespace) -> int:
+    """Emit a deterministic change-impact capture plan (read-only, no Desktop needed)."""
+    from vqs.capture_plan import plan_capture
+
+    try:
+        plan = plan_capture(
+            args.report,
+            baseline_bundle=args.baseline_bundle,
+            scale=args.scale,
+            desktop_version=args.desktop_version,
+            data_snapshot_sha256=args.data_snapshot_sha256,
+            viewport=args.viewport,
+        )
+    except (OSError, ValueError, TypeError) as exc:
+        print(json.dumps({"status": "blocked", "reason": f"{type(exc).__name__}: {exc}"}))
+        return 2
+    print(json.dumps(plan, indent=2, ensure_ascii=False))
+    return 0
+
+
+def _load_optional_json(path: Path | None, label: str) -> Any:
+    if path is None:
+        return None
+    try:
+        return json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"{label} unreadable: {exc}") from exc
+
+
+def _spacing_audit(args: argparse.Namespace) -> int:
+    """Run deterministic G0 spacing, grid, design-system, and source-fidelity audit."""
+    from vqs.visual.spacing_audit import audit_report_spacing
+
+    try:
+        policy = _load_optional_json(args.policy, "spacing policy")
+        raw_bounds = _load_optional_json(args.data_bounds, "data bounds")
+        measure_formats = _load_optional_json(args.measure_formats, "measure formats")
+        parsed_bounds = None
+        if raw_bounds is not None:
+            if not isinstance(raw_bounds, dict):
+                raise TypeError("data bounds JSON must be an object keyed by 'page:visual'")
+            parsed_bounds = {}
+            for key, val in raw_bounds.items():
+                if not isinstance(key, str) or ":" not in key or not isinstance(val, dict):
+                    raise ValueError(f"invalid data_bounds entry: {key!r}")
+                pid, vid = key.split(":", 1)
+                parsed_bounds[(pid, vid)] = val
+        result = audit_report_spacing(
+            args.report,
+            policy=policy,
+            data_bounds=parsed_bounds,
+            measure_formats=measure_formats,
+        )
+    except (OSError, ValueError, TypeError) as exc:
+        print(json.dumps({"status": "blocked", "reason": f"{type(exc).__name__}: {exc}"}))
+        return 2
+    rendered = json.dumps(result, indent=2, ensure_ascii=False)
+    if args.out is not None:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(rendered + "\n", encoding="utf-8")
+    else:
+        print(rendered)
+    return {"clean": 0, "review_required": 1, "fail": 1, "unknown": 2}.get(result["status"], 2)
+
+
+def _visual_qa(args: argparse.Namespace) -> int:
+    """Run coordinated intelligent Visual QA (capture plan, spacing, pixels, occlusion, routing, unified findings)."""
+    from vqs.pipeline import visual_qa_report
+    from vqs.review.port import ReviewError, resolve_reviewer
+
+    try:
+        spacing_policy = _load_optional_json(args.spacing_policy, "spacing policy")
+        pixel_policy = _load_optional_json(args.pixel_policy, "pixel policy")
+        data_bounds = _load_optional_json(args.data_bounds, "data bounds")
+        measure_formats = _load_optional_json(args.measure_formats, "measure formats")
+        state_before = (
+            json.loads(args.state_before_crops.read_text(encoding="utf-8-sig"))
+            if args.state_before_crops is not None else None
+        )
+        state_after = (
+            json.loads(args.state_after_crops.read_text(encoding="utf-8-sig"))
+            if args.state_after_crops is not None else None
+        )
+        page_reviewer, _reviewer_id = resolve_reviewer(args.reviewer)
+    except (OSError, ValueError, ReviewError) as exc:
+        print(json.dumps({"status": "blocked", "reason": str(exc)}))
+        return 2
+    envelope = visual_qa_report(
+        str(args.report),
+        bundle_dir=str(args.bundle) if args.bundle is not None else None,
+        regions_dir=str(args.regions) if args.regions is not None else None,
+        baseline_bundle=str(args.baseline_bundle) if args.baseline_bundle is not None else None,
+        state_before_crops=state_before,
+        state_after_crops=state_after,
+        state_source_visual_id=args.state_source_visual,
+        expected_filtered_targets=args.expected_filtered_target or (),
+        spacing_policy=spacing_policy,
+        pixel_policy=pixel_policy,
+        data_bounds=data_bounds,
+        measure_formats=measure_formats,
+        provider=args.specialist_provider,
+        page_reviewer=page_reviewer,
+        enable_muse_page_composition=bool(args.enable_muse_page_composition),
+        cache_path=str(args.cache) if args.cache is not None else None,
+        scale=args.scale,
+        desktop_version=args.desktop_version,
+        viewport=args.viewport,
+        data_snapshot_sha256=args.data_snapshot_sha256,
+    )
+    rendered = json.dumps(envelope, indent=2, ensure_ascii=False, default=str)
+    if args.out is not None:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(rendered + "\n", encoding="utf-8")
+    else:
+        print(rendered)
+    return {"pass": 0, "fail": 1, "blocked": 2}.get(envelope.get("verdict", "blocked"), 2)
 
 
 def _verdict_exit(envelope: dict) -> int:
@@ -747,6 +874,7 @@ def _run(args) -> int:
         fixer_id=args.fixer_id, pid=args.pid,
         authoring_backend=args.authoring_backend,
         live_answers=args.live_answers, reviewer=args.reviewer,
+        specialist_provider=getattr(args, "specialist_provider", None),
         decisions=decisions)
     if args.report_out is not None:
         try:
@@ -1163,6 +1291,66 @@ def main(argv: list[str] | None = None) -> int:
                              help="Prove populated Microsoft Modeling MCP data "
                                   "on exact Desktop PID (run-owned clones "
                                   "get a transient warm-up render)")
+    capture_cmd.add_argument("--baseline-bundle", type=Path, default=None,
+                             help="Verified baseline review bundle for incremental "
+                                  "per-page capture reuse")
+    capture_cmd.add_argument("--data-snapshot-sha256", default=None,
+                             help="64-hex data snapshot digest required to authorize verified page reuse")
+    capture_cmd.add_argument("--viewport", default=None,
+                             help="Expected Bridge viewport WxH@Dx for capture fingerprinting")
+    plan_cap_cmd = commands.add_parser(
+        "plan-capture", help="Plan minimal verified page captures from PBIR fingerprints")
+    plan_cap_cmd.add_argument("report", type=Path, help="Enhanced-format *.Report folder")
+    plan_cap_cmd.add_argument("--baseline-bundle", type=Path, default=None,
+                              help="Optional verified baseline bundle to reuse unchanged pages from")
+    plan_cap_cmd.add_argument("--scale", type=int, default=2)
+    plan_cap_cmd.add_argument("--desktop-version", default=None)
+    plan_cap_cmd.add_argument("--data-snapshot-sha256", default=None)
+    plan_cap_cmd.add_argument("--viewport", default=None)
+    spacing_cmd = commands.add_parser(
+        "spacing-audit", help="Run deterministic G0 spacing, grid, style-drift, and fidelity audit")
+    spacing_cmd.add_argument("report", type=Path, help="Enhanced-format *.Report folder")
+    spacing_cmd.add_argument("--policy", type=Path, default=None,
+                             help="Optional source-bound vqs.spacing-policy/1 JSON")
+    spacing_cmd.add_argument("--data-bounds", type=Path, default=None,
+                             help="Optional JSON mapping 'page:visual' to {'min': ..., 'max': ...}")
+    spacing_cmd.add_argument("--measure-formats", type=Path, default=None,
+                             help="Optional JSON mapping 'Table.Measure' to TMDL format string")
+    spacing_cmd.add_argument("--out", type=Path, default=None,
+                             help="Write audit JSON to file instead of stdout")
+    vqa_cmd = commands.add_parser(
+        "visual-qa", help="Run coordinated intelligent Visual QA (spacing, pixels, occlusion, routing, repairs)")
+    vqa_cmd.add_argument("report", type=Path, help="Enhanced-format *.Report folder")
+    vqa_cmd.add_argument("--bundle", type=Path, default=None,
+                         help="Verified review bundle directory for pixel QA and intersection occlusion")
+    vqa_cmd.add_argument("--regions", type=Path, default=None,
+                         help="Optional pre-built verified regions directory")
+    vqa_cmd.add_argument("--baseline-bundle", type=Path, default=None,
+                         help="Optional baseline bundle for change-impact capture planning")
+    vqa_cmd.add_argument("--cache", type=Path, default=None,
+                         help="Optional review deduplication cache JSON file")
+    vqa_cmd.add_argument("--spacing-policy", type=Path, default=None)
+    vqa_cmd.add_argument("--pixel-policy", type=Path, default=None)
+    vqa_cmd.add_argument("--data-bounds", type=Path, default=None)
+    vqa_cmd.add_argument("--measure-formats", type=Path, default=None)
+    vqa_cmd.add_argument("--reviewer", default=None,
+                         help="Optional whole-page reviewer (e.g. muse:page_composition or module:attr)")
+    vqa_cmd.add_argument("--specialist-provider", default=None,
+                         help="Optional targeted specialist provider (e.g. muse:high:<model> or module:attr)")
+    vqa_cmd.add_argument("--enable-muse-page-composition", action="store_true",
+                         help="Opt in to MuseVisionReviewer(mode='page_composition') (requires VQS_ALLOW_VISION_UPLOAD=1)")
+    vqa_cmd.add_argument("--state-before-crops", type=Path, default=None,
+                         help="Optional JSON list of before-interaction visual crops for state diff")
+    vqa_cmd.add_argument("--state-after-crops", type=Path, default=None,
+                         help="Optional JSON list of after-interaction visual crops for state diff")
+    vqa_cmd.add_argument("--state-source-visual", default=None)
+    vqa_cmd.add_argument("--expected-filtered-target", action="append", default=None)
+    vqa_cmd.add_argument("--data-snapshot-sha256", default=None,
+                         help="Optional 64-hex digest for validation only; never authorizes reuse without modeling-port attestation")
+    vqa_cmd.add_argument("--viewport", default=None)
+    vqa_cmd.add_argument("--desktop-version", default=None)
+    vqa_cmd.add_argument("--scale", type=int, default=2)
+    vqa_cmd.add_argument("--out", type=Path, default=None)
     bundle_cmd = commands.add_parser("bundle", help="Portable review evidence bundles")
     bundle_actions = bundle_cmd.add_subparsers(dest="bundle_action", required=True)
     pack_cmd = bundle_actions.add_parser("pack", help="Assemble a verified bundle")
@@ -1419,9 +1607,11 @@ def main(argv: list[str] | None = None) -> int:
                          help="Request live DAX answer collection; currently "
                               "blocked until source/model binding is proven")
     run_cmd.add_argument("--reviewer", default=None,
-                         help="Reviewer provider dotted path for visual "
-                              "acceptance (runtime handoff blocks without "
-                              "one)")
+                         help="Reviewer provider (e.g. muse:page_composition or module:attr) "
+                              "for visual acceptance (runtime handoff blocks without one)")
+    run_cmd.add_argument("--specialist-provider", default=None,
+                         help="Targeted specialist provider (e.g. muse:high:<model> or module:attr) "
+                              "for suspect crop review during runtime handoff")
     run_cmd.add_argument("--report-out", type=Path, default=None,
                          help="Write the run envelope JSON here")
     run_cmd.add_argument("--summary", action="store_true",
@@ -1440,6 +1630,10 @@ def main(argv: list[str] | None = None) -> int:
     fix_cmd.add_argument("--plan", type=Path, default=None)
     fix_cmd.add_argument("--decisions", type=Path, default=None,
                          help="Owner answers from `vqs decisions template`")
+    fix_cmd.add_argument("--reviewer", default=None,
+                         help="Optional reviewer provider (e.g. muse:page_composition or module:attr)")
+    fix_cmd.add_argument("--specialist-provider", default=None,
+                         help="Optional targeted specialist provider (e.g. muse:high:<model> or module:attr)")
     gate_cmd = commands.add_parser(
         "gate", help="PR gate: fail only on findings a change introduces (SARIF/GitHub)")
     gate_cmd.add_argument("report", type=Path, help="Head .pbip, project root or *.Report")
@@ -1516,7 +1710,16 @@ def main(argv: list[str] | None = None) -> int:
         return _compare_authoring(args)
     if args.command == "capture":
         return _capture(args.report, args.renders, args.pid, args.scale,
-                        args.wait_seconds, args.live_data)
+                        args.wait_seconds, args.live_data,
+                        args.baseline_bundle,
+                        args.data_snapshot_sha256,
+                        args.viewport)
+    if args.command == "plan-capture":
+        return _plan_capture(args)
+    if args.command == "spacing-audit":
+        return _spacing_audit(args)
+    if args.command == "visual-qa":
+        return _visual_qa(args)
     if args.command == "bundle":
         return _bundle(args.bundle_action, args)
     if args.command == "review-images":
@@ -1565,7 +1768,6 @@ def main(argv: list[str] | None = None) -> int:
         args.fixer_id = "vqs-fix"
         args.pid = None
         args.live_answers = False
-        args.reviewer = None
         return _run(args)
     if args.command == "decisions":
         return _decisions_template(args)
