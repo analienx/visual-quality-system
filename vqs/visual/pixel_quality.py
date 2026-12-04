@@ -104,6 +104,34 @@ def _background(raw: bytes, width: int, height: int, channels: int
     return background, support / len(edge)
 
 
+def _thin_uniform_frame(
+    raw: bytes, width: int, height: int, channels: int,
+    background: tuple[int, int, int],
+) -> int:
+    """Identify only a continuous, uniform 1–3 px four-sided frame.
+
+    A contrasting, fully closed ring is evidence of likely chrome, not
+    of readable content. Partial edges and wide filled panels are not
+    removed. No additional image decoding or capture is needed.
+    """
+    color = _pixel(raw, 0, channels)
+    if max(abs(a - b) for a, b in zip(color, background, strict=True)) < 32:
+        return 0
+    stride = width * channels
+    def matches(x: int, y: int) -> bool:
+        rgb = _pixel(raw, y * stride + x * channels, channels)
+        return all(abs(a - b) <= 8 for a, b in zip(rgb, color, strict=True))
+
+    for inset in range(4):
+        x1, y1 = width - 1 - inset, height - 1 - inset
+        if not (all(matches(x, inset) and matches(x, y1)
+                    for x in range(inset, x1 + 1))
+                and all(matches(inset, y) and matches(x1, y)
+                        for y in range(inset, y1 + 1))):
+            return inset
+    return 0  # too thick to identify conservatively
+
+
 def _measure_local_contrast(
     raw: bytes,
     width: int,
@@ -197,33 +225,28 @@ def _detect_header_and_body(
     height: int,
 ) -> dict[str, float | None]:
     """Split a top title/header band from the main plot/table body via row projections."""
+    unknown = {
+        "title_to_body_gap_fraction": None,
+        "body_top_margin_fraction": None,
+        "body_bottom_margin_fraction": None,
+        "body_left_margin_fraction": None,
+        "body_right_margin_fraction": None,
+    }
     top_limit = max(1, int(height * 0.28))
-    first_fg = next((y for y in range(height) if row_counts[y] > 0), None)
-    if first_fg is None or first_fg >= top_limit:
-        return {
-            "title_to_body_gap_fraction": None,
-            "body_top_margin_fraction": None,
-            "body_bottom_margin_fraction": None,
-            "body_left_margin_fraction": None,
-            "body_right_margin_fraction": None,
-        }
-    # Find end of first contiguous top text band, then gap before body.
-    y = first_fg
-    while y < top_limit and row_counts[y] > 0:
-        y += 1
-    gap_start = y
-    while y < int(height * 0.45) and row_counts[y] == 0:
-        y += 1
-    body_start = y
+    first_fg = next((y for y in range(top_limit) if row_counts[y] > 0), None)
+    if first_fg is None:
+        return unknown
+    # Require a short, completed top band; never label a continuous plot
+    # as a title merely because a scan reached an arbitrary cutoff.
+    gap_start = first_fg
+    while gap_start < height and row_counts[gap_start] > 0:
+        gap_start += 1
+    if gap_start > top_limit or gap_start - first_fg > max(2, int(height * 0.16)):
+        return unknown
+    body_start = next((y for y in range(gap_start, height) if row_counts[y] > 0), None)
+    if body_start is None or body_start - gap_start < 2:
+        return unknown
     gap_px = body_start - gap_start
-    if gap_px < 2 or body_start >= height or not any(row_counts[r] > 0 for r in range(body_start, height)):
-        return {
-            "title_to_body_gap_fraction": None,
-            "body_top_margin_fraction": None,
-            "body_bottom_margin_fraction": None,
-            "body_left_margin_fraction": None,
-            "body_right_margin_fraction": None,
-        }
     min_x, max_x, min_y, max_y = width, -1, height, -1
     for r in range(body_start, height):
         if row_counts[r] == 0:
@@ -245,7 +268,7 @@ def _detect_header_and_body(
         }
     return {
         "title_to_body_gap_fraction": round(gap_px / height, 4),
-        "body_top_margin_fraction": round((min_y - body_start) / height, 4),
+        "body_top_margin_fraction": round(min_y / height, 4),
         "body_bottom_margin_fraction": round((height - 1 - max_y) / height, 4),
         "body_left_margin_fraction": round(min_x / width, 4),
         "body_right_margin_fraction": round((width - 1 - max_x) / width, 4),
@@ -343,6 +366,8 @@ def inspect_pixels(
         }
     background, support = _background(raw, width, height, channels)
     reliable = support >= 0.58
+    frame_px = (_thin_uniform_frame(raw, width, height, channels, background)
+                if reliable and _is_data_visual(kind) else 0)
     count = 0
     interior_count = 0
     plot_x0, plot_x1 = width * 12 // 100, width * 88 // 100
@@ -357,10 +382,10 @@ def inspect_pixels(
     fg_coords: list[tuple[int, int]] = []
     stride = width * channels
     if reliable:
-        for y in range(height):
+        for y in range(frame_px, height - frame_px):
             base = y * stride
             row_offset = y * width
-            for x in range(width):
+            for x in range(frame_px, width - frame_px):
                 rgb = _pixel(raw, base + x * channels, channels)
                 if max(abs(rgb[k] - background[k]) for k in range(3)) < 32:
                     continue
@@ -404,7 +429,7 @@ def inspect_pixels(
         "body_right_margin_fraction": None,
     }
     clipped_sides, edge_touch = (
-        _detect_edge_clipping(fg_mask, width, height, border_inset=declared_border_px)
+        _detect_edge_clipping(fg_mask, width, height, border_inset=max(declared_border_px, frame_px))
         if reliable and count else ([], {"top": 0.0, "right": 0.0, "bottom": 0.0, "left": 0.0})
     )
     min_contrast, med_contrast, low_contrast_frac = (
@@ -493,7 +518,7 @@ def inspect_pixels(
                     "severity": "fail",
                     "remedy": "Adjust ONLY a disposable PBIR candidate's visual/plot sizing or formatting; validate, reload and recapture",
                 })
-    if not budgets and not hard_blank and density > 0.0007 and _is_data_visual(kind):
+    if not hard_blank and density > 0.0007 and _is_data_visual(kind):
         if ((content_width < 0.42 and content_height < 0.48)
                 or blank_band > 0.53 or density < 0.035
                 or interior_density < 0.02):
@@ -502,9 +527,18 @@ def inspect_pixels(
         # Visual-type-aware padding skew thresholds: tighter on charts/tables,
         # forgiving for intentionally centered cards/KPIs.
         skew_limit = 0.22 if _is_cartesian_or_table(kind) else 0.40
-        if abs(left - right) > skew_limit or abs(top - bottom) > skew_limit:
+        body_left = header_body["body_left_margin_fraction"]
+        body_right = header_body["body_right_margin_fraction"]
+        title_gap = header_body["title_to_body_gap_fraction"]
+        body_skew = (_is_cartesian_or_table(kind)
+                     and body_left is not None and body_right is not None
+                     and abs(body_left - body_right) > skew_limit)
+        excessive_gap = (_is_cartesian_or_table(kind)
+                         and title_gap is not None and title_gap > skew_limit)
+        if (abs(left - right) > skew_limit or abs(top - bottom) > skew_limit
+                or body_skew or excessive_gap):
             findings.append({"kind": "unbalanced_visual_padding_review", "severity": "review",
-                             "remedy": "Compare visual content boundaries, axes, titles and legend with neighboring panels"})
+                             "remedy": "Compare plot-body margins, title gap, axes and legend with neighboring panels"})
         # Edge clipping ("ink touching boundary").
         if clipped_sides:
             findings.append({
