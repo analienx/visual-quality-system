@@ -651,16 +651,296 @@ def _prime_owned_model(report_path: Path, instance: dict, page_id: str,
                 "evidence": "discarded-before-authoritative-capture"}
 
 
+def _collect_field_refs(
+    node: Any,
+    tables: set[str],
+    measures: set[tuple[str, str]],
+    columns: set[tuple[str, str]],
+) -> None:
+    """Recursively collect every PBIR SourceRef.Entity, Measure, and Column."""
+    if isinstance(node, dict):
+        src = node.get("SourceRef")
+        if isinstance(src, dict):
+            entity = src.get("Entity")
+            if isinstance(entity, str) and entity.strip():
+                tables.add(entity.strip())
+        for kind, target in (("Measure", measures), ("Column", columns)):
+            spec = node.get(kind)
+            if isinstance(spec, dict):
+                expr = spec.get("Expression")
+                src2 = expr.get("SourceRef") if isinstance(expr, dict) else None
+                ent = src2.get("Entity") if isinstance(src2, dict) else None
+                prop = spec.get("Property")
+                if (isinstance(ent, str) and ent.strip()
+                        and isinstance(prop, str) and prop.strip()):
+                    target.add((ent.strip(), prop.strip()))
+        for val in node.values():
+            _collect_field_refs(val, tables, measures, columns)
+    elif isinstance(node, list):
+        for item in node:
+            _collect_field_refs(item, tables, measures, columns)
+
+
+def _resolve_dax_table_deps(
+    report_path: str | Path | None,
+    bound_measures: set[tuple[str, str]],
+    bound_columns: set[tuple[str, str]],
+) -> tuple[set[str], bool]:
+    """Resolve transitive table dependencies for bound measures/calc columns.
+
+    Returns ``(extra_tables, needs_full_model)``. Whenever bound measures
+    cannot be statically resolved from local TMDL (missing/remote model,
+    unreadable TMDL, missing or empty measure expression, or unresolved bare
+    DAX reference), ``needs_full_model`` is True so readiness conservatively
+    probes the full live model rather than silently omitting fact tables.
+    """
+    if not bound_measures and not bound_columns:
+        return set(), False
+    if report_path is None:
+        return set(), bool(bound_measures)
+    from .data.tmdl import extract_objects
+    from .pbir import resolve_model_dir
+    from .powerbi.cycles import (
+        _BARE_REF,
+        _QUALIFIED,
+        _dax_clean,
+        _dax_code,
+        _read_table_texts,
+    )
+
+    model_dir = resolve_model_dir(report_path)
+    if not model_dir:
+        return set(), bool(bound_measures)
+    try:
+        texts, skipped = _read_table_texts(model_dir)
+    except OSError:
+        return set(), bool(bound_measures)
+    if skipped or not texts:
+        return set(), bool(bound_measures)
+
+    all_tables: dict[str, str] = {}
+    table_columns: dict[str, set[str]] = {}
+    dax_objs: dict[tuple[str, str, str], str] = {}
+    by_table_and_name: dict[tuple[str, str], tuple[str, str, str]] = {}
+    by_measure_name: dict[str, list[tuple[str, str, str]]] = {}
+
+    for path in sorted(texts):
+        extracted = extract_objects(texts[path])
+        if extracted.get("unparsed"):
+            return set(), bool(bound_measures)
+        for tbl, content in extracted["tables"].items():
+            tbl_fold = tbl.casefold()
+            all_tables[tbl_fold] = tbl
+            cols_set = table_columns.setdefault(tbl_fold, set())
+            for col_name, col_expr in content["columns"].items():
+                cols_set.add(col_name.casefold())
+                if col_expr:
+                    node = ("column", tbl, col_name)
+                    dax_objs[node] = col_expr
+                    by_table_and_name[(tbl_fold, col_name.casefold())] = node
+            for meas_name, meas_expr in content["measures"].items():
+                node = ("measure", tbl, meas_name)
+                dax_objs[node] = meas_expr
+                by_table_and_name[(tbl_fold, meas_name.casefold())] = node
+                by_measure_name.setdefault(meas_name.casefold(), []).append(node)
+
+    extra_tables: set[str] = set()
+    needs_full_model = False
+    queue: list[tuple[str, str, str]] = []
+    visited: set[tuple[str, str, str]] = set()
+
+    for home_tbl, meas_name in sorted(bound_measures):
+        node = by_table_and_name.get((home_tbl.casefold(), meas_name.casefold()))
+        if node is None:
+            candidates = by_measure_name.get(meas_name.casefold(), [])
+            if len(candidates) == 1:
+                node = candidates[0]
+        if node is None or not dax_objs.get(node, "").strip():
+            needs_full_model = True
+        elif node not in visited:
+            queue.append(node)
+
+    for tbl_name, col_name in sorted(bound_columns):
+        node = by_table_and_name.get((tbl_name.casefold(), col_name.casefold()))
+        if node is not None and node[0] == "column" and node not in visited:
+            queue.append(node)
+
+    quoted_table_re = re.compile(r"'((?:[^']|'')+)'")
+    ident_re = re.compile(r"\b([A-Za-z_][\w]*)\b")
+
+    while queue:
+        node = queue.pop()
+        if node in visited:
+            continue
+        visited.add(node)
+        _kind, node_table, _node_name = node
+        extra_tables.add(node_table)
+        expr = dax_objs.get(node, "")
+        if not expr.strip():
+            needs_full_model = True
+            continue
+        code = _dax_code(expr)
+        remaining = code
+        for match in _QUALIFIED.finditer(code):
+            qualifier = match.group(1) or match.group(3) or ""
+            if match.group(1):
+                qualifier = qualifier.replace("''", "'")
+            prop = match.group(2) or match.group(4) or ""
+            q_fold = qualifier.casefold()
+            if qualifier.strip():
+                extra_tables.add(all_tables.get(q_fold, qualifier.strip()))
+            ref_node = by_table_and_name.get((q_fold, prop.casefold()))
+            if ref_node is not None and ref_node not in visited:
+                queue.append(ref_node)
+            remaining = remaining.replace(match.group(0), " ", 1)
+        # Standalone table arguments such as COUNTROWS('Fact Sales') or ALL(Production).
+        for qm in quoted_table_re.finditer(code):
+            cand = qm.group(1).replace("''", "'").casefold()
+            if cand in all_tables:
+                extra_tables.add(all_tables[cand])
+        clean = _dax_clean(remaining)
+        for im in ident_re.finditer(clean):
+            cand = im.group(1).casefold()
+            if cand in all_tables:
+                extra_tables.add(all_tables[cand])
+        for ref in set(_BARE_REF.findall(clean)):
+            ref_fold = ref.casefold()
+            same = by_table_and_name.get((node_table.casefold(), ref_fold))
+            if same is not None:
+                if same not in visited:
+                    queue.append(same)
+                continue
+            if ref_fold in table_columns.get(node_table.casefold(), set()):
+                continue
+            found = by_measure_name.get(ref_fold, [])
+            if found:
+                for target_node in found:
+                    if target_node not in visited:
+                        queue.append(target_node)
+            else:
+                needs_full_model = True
+
+    return extra_tables, needs_full_model
+
+
+def _bound_report_scope(
+    info: dict[str, Any],
+    report_path: str | Path | None = None,
+) -> tuple[tuple[str, ...], bool]:
+    """Return ``(required_tables, require_full_model)`` from PBIR + TMDL.
+
+    Recursively inspects every PBIR field expression (including nested
+    ``Aggregation``, ``HierarchyLevel``, ``Column``, ``Measure``, and
+    ``sort_definition``) so no bound table is missed, and resolves transitive
+    measure/calculated-column dependencies when local TMDL is available.
+    """
+    tables: set[str] = set()
+    bound_measures: set[tuple[str, str]] = set()
+    bound_columns: set[tuple[str, str]] = set()
+    for page in info.get("pages", ()) or ():
+        if not isinstance(page, dict):
+            continue
+        for visual in page.get("visuals", ()) or ():
+            if not isinstance(visual, dict) or visual.get("effective_hidden") is True:
+                continue
+            bindings = visual.get("field_bindings")
+            if isinstance(bindings, dict):
+                for projections in bindings.values():
+                    if not isinstance(projections, list):
+                        continue
+                    for proj in projections:
+                        if not isinstance(proj, dict):
+                            continue
+                        field = proj.get("field")
+                        if isinstance(field, dict):
+                            _collect_field_refs(
+                                field, tables, bound_measures, bound_columns)
+            sort_def = visual.get("sort_definition")
+            if isinstance(sort_def, dict):
+                _collect_field_refs(
+                    sort_def, tables, bound_measures, bound_columns)
+    extra_tables, needs_full_model = _resolve_dax_table_deps(
+        report_path, bound_measures, bound_columns)
+    tables.update(extra_tables)
+    return tuple(sorted(tables)), needs_full_model
+
+
+def _bound_report_tables(
+    info: dict[str, Any],
+    report_path: str | Path | None = None,
+) -> tuple[str, ...]:
+    """Extract unique model table names referenced by PBIR visual bindings."""
+    tables, _needs_full = _bound_report_scope(info, report_path)
+    return tables
+
+
+def _readiness_capabilities(fn: Any) -> tuple[bool, bool]:
+    """Inspect readiness signature; returns ``(supports_required, supports_full)``."""
+    import inspect
+
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False, False
+    params = sig.parameters
+    has_varkw = any(
+        p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
+    )
+    return (
+        "required_tables" in params or has_varkw,
+        "require_full_model" in params or has_varkw,
+    )
+
+
+def _call_readiness(
+    port: Any,
+    scope: Any,
+    required_tables: tuple[str, ...],
+    *,
+    require_full_model: bool = False,
+) -> object:
+    """Invoke port.readiness with scoped arguments when supported.
+
+    Never catches execution-time ``TypeError``/``ValueError`` from the port
+    call itself: only signature inspection is guarded, so a runtime error
+    cannot silently fall back to an unscoped probe. When full-model readiness
+    is required, refuses to downgrade to a partial scoped port that accepts
+    ``required_tables`` without ``require_full_model``.
+    """
+    fn = port.readiness
+    supports_required, supports_full = _readiness_capabilities(fn)
+    if require_full_model and not supports_full and supports_required:
+        raise OSError(
+            "Readiness port supports required_tables scoping but lacks "
+            "require_full_model capability; refusing to downgrade full-model "
+            "readiness to a partial table scope"
+        )
+    kwargs: dict[str, Any] = {}
+    if required_tables and supports_required:
+        kwargs["required_tables"] = required_tables
+    if require_full_model and supports_full:
+        kwargs["require_full_model"] = True
+    return fn(scope, **kwargs)
+
+
 def _validated_readiness(
     value: object,
     *,
     requested_scope: Any,
     expected_pid: int | None = None,
+    required_tables: tuple[str, ...] | list[str] = (),
+    enforce_required_tables: bool = True,
+    require_full_model: bool = False,
+    enforce_full_model: bool = False,
 ) -> dict[str, Any]:
     """Snapshot the existing populatedness probe; never coerce its claims."""
     if not isinstance(value, dict):
         raise OSError("Readiness evidence incomplete or invalid: expected an object")
     if value.get("populated") is not True:
+        detail = value.get("detail")
+        if isinstance(detail, str) and detail.strip():
+            raise OSError(
+                f"Data not populated or readiness flag invalid: {detail.strip()}")
         raise OSError("Data not populated or readiness flag invalid")
     counts = (value.get("rowcount"), value.get("data_rows"))
     if any(type(count) is not int or count <= 0 for count in counts):
@@ -690,11 +970,70 @@ def _validated_readiness(
             or any(getattr(observed, field) != getattr(requested_scope, field)
                    for field in ("roles", "filters", "period"))):
         raise OSError("Readiness evidence incomplete or invalid: unbound or mismatched scope")
+    raw_probed = value.get("probed_tables")
+    probed_folded: set[str] | None = None
+    if raw_probed is not None:
+        if (not isinstance(raw_probed, list)
+                or any(not isinstance(t, str) or not t.strip() for t in raw_probed)):
+            raise OSError(
+                "Readiness evidence incomplete or invalid: malformed probed_tables")
+        probed_folded = {t.strip().casefold() for t in raw_probed}
+        if len(probed_folded) != len(raw_probed):
+            raise OSError(
+                "Readiness evidence incomplete or invalid: duplicate probed_tables")
+    req_to_verify: list[str] = []
+    if enforce_required_tables and required_tables:
+        req_to_verify.extend(
+            t.strip() for t in required_tables if isinstance(t, str) and t.strip()
+        )
+    declared_req = value.get("required_tables")
+    if declared_req is not None:
+        if (not isinstance(declared_req, list)
+                or any(not isinstance(t, str) or not t.strip() for t in declared_req)):
+            raise OSError(
+                "Readiness evidence incomplete or invalid: malformed required_tables")
+        for t in declared_req:
+            req_to_verify.append(t.strip())
+    if req_to_verify:
+        if probed_folded is None:
+            raise OSError(
+                "Readiness evidence incomplete: probed_tables missing for "
+                "required-table coverage verification")
+        unprobed = sorted({
+            req for req in req_to_verify if req.casefold() not in probed_folded
+        })
+        if unprobed:
+            raise OSError(
+                "Readiness evidence incomplete: required table(s) not probed: "
+                + ", ".join(unprobed))
+    coverage = value.get("coverage")
+    declared_count = value.get("declared_table_count")
+    check_full = (
+        (require_full_model and enforce_full_model)
+        or coverage == "full_model"
+        or declared_count is not None
+    )
+    if check_full:
+        if require_full_model and enforce_full_model and coverage != "full_model":
+            raise OSError(
+                "Readiness evidence incomplete: full-model coverage not certified")
+        if type(declared_count) is not int or declared_count <= 0:
+            raise OSError(
+                "Readiness evidence incomplete: declared_table_count missing or "
+                "invalid for full-model readiness")
+        if probed_folded is None or len(probed_folded) != declared_count:
+            raise OSError(
+                "Readiness evidence incomplete: probed_tables count does not "
+                f"match declared_table_count ({declared_count})")
     out: dict[str, Any] = {
         "populated": True, "method": method, "probe_table": table,
         "query_hash": digest, "scope_echo": scope_copy,
         "rowcount": counts[0], "data_rows": counts[1],
     }
+    for opt_key in ("table_counts", "probed_tables", "auxiliary_empty_tables",
+                    "required_tables", "coverage", "declared_table_count"):
+        if opt_key in value and value[opt_key] is not None:
+            out[opt_key] = value[opt_key]
     raw_attest = value.get("data_snapshot_attestation")
     if raw_attest is not None:
         from .capture_plan import validate_snapshot_attestation
@@ -797,6 +1136,11 @@ def capture(report: str, renders: str, pid: int | None = None,
         port, owned = _resolve_modeling(
             modeling, target_pid=int(instance["pid"]), live_data=live_data)
         scope = ModelingScope(source_sha256=source_before)
+        bound_tables, needs_full_model = _bound_report_scope(info, report_path)
+        supports_required, supports_full = (
+            _readiness_capabilities(port.readiness)
+            if port is not None else (False, False)
+        )
         if port is not None:
             # Freshly opened PBIPs can initialize msmdsrv only after their
             # first render. This narrow opt-in warmup is restricted to a
@@ -807,9 +1151,16 @@ def capture(report: str, renders: str, pid: int | None = None,
                     report_path, instance, expected[0], scale,
                     wait_seconds, source_before)
             readiness_before = _validated_readiness(
-                port.readiness(scope),
+                _call_readiness(
+                    port, scope, bound_tables,
+                    require_full_model=needs_full_model,
+                ),
                 requested_scope=scope,
                 expected_pid=int(instance["pid"]),
+                required_tables=bound_tables,
+                enforce_required_tables=supports_required,
+                require_full_model=needs_full_model,
+                enforce_full_model=supports_full,
             )
             if expected_scope is not None:
                 wanted = ModelingScope(
@@ -938,14 +1289,23 @@ def capture(report: str, renders: str, pid: int | None = None,
             json.dumps(attempts, indent=2), encoding="utf-8")
         if port is not None:
             readiness_after = _validated_readiness(
-                port.readiness(scope),
+                _call_readiness(
+                    port, scope, bound_tables,
+                    require_full_model=needs_full_model,
+                ),
                 requested_scope=scope,
                 expected_pid=int(instance["pid"]),
+                required_tables=bound_tables,
+                enforce_required_tables=supports_required,
+                require_full_model=needs_full_model,
+                enforce_full_model=supports_full,
             )
             if readiness_before is None:
                 raise OSError("Readiness evidence missing; no manifest written")
-            if any(readiness_after[key] != readiness_before[key] for key in (
-                    "rowcount", "data_rows", "query_hash", "probe_table", "scope_echo", "method")):
+            if any(readiness_after.get(key) != readiness_before.get(key) for key in (
+                    "rowcount", "data_rows", "query_hash", "probe_table",
+                    "scope_echo", "method", "probed_tables",
+                    "coverage", "declared_table_count")):
                 raise OSError("Data changed during capture; no manifest written")
             attested_after = readiness_after.get("data_snapshot_attestation")
             if (attested_before is None) != (attested_after is None):
@@ -1143,9 +1503,21 @@ def capture(report: str, renders: str, pid: int | None = None,
             frame_proof = extract_report_canvases(
                 renders_path, expected,
                 sizes if mixed_canvases else (canvas_width, canvas_height))
+            measured_methods = sorted({
+                frame["method"]
+                for frame in frame_proof["pages"].values()
+                if frame.get("status") == "measured"
+                and isinstance(frame.get("method"), str)
+            })
+            review_method = (
+                measured_methods[0] if len(measured_methods) == 1
+                else ("desktop-measured-canvas-boundary-v1"
+                      if len(measured_methods) > 1
+                      else "desktop-dotted-page-boundary-v1")
+            )
             manifest["canvas_review"] = {
                 "status": frame_proof["status"],
-                "method": "desktop-dotted-page-boundary-v1",
+                "method": review_method,
                 "proof_file": "canvas-evidence.json",
                 "page_images": {
                     page_id: frame["canvas_image"]
@@ -1175,6 +1547,11 @@ def capture(report: str, renders: str, pid: int | None = None,
                 "query_hash": readiness_before.get("query_hash"),
                 "probe_table": readiness_before.get("probe_table"),
                 "data_rows": readiness_before.get("data_rows")}
+            for opt_key in ("table_counts", "probed_tables",
+                            "auxiliary_empty_tables", "required_tables",
+                            "coverage", "declared_table_count"):
+                if opt_key in readiness_before:
+                    manifest["data_readiness"][opt_key] = readiness_before[opt_key]
             manifest["modeling"] = {"status": "ready"}
             if model_warmup is not None:
                 manifest["model_warmup"] = model_warmup

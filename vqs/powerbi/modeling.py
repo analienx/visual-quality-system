@@ -522,55 +522,355 @@ class StdioModelingClient:
             raise ModelingError(
                 f"requested model {scope.model!r} differs from connected model {self._model!r}")
 
-    def readiness(self, scope: ModelingScope) -> dict[str, Any]:
-        """Prove populated + repeatable: stats plus a twice-run probe query.
+    def _list_table_inventory_checked(
+        self,
+    ) -> tuple[list[str], dict[str, dict[str, Any]], str | None]:
+        """Read-only table_operations List discovery with integrity validation.
 
-        When GetStats names tables, the probe COUNTROWS the first table
-        twice: equal counts above zero prove data, not just a live engine.
-        Count-only stats can never prove populated data, so they return
-        unpopulated without probing (F06); rowcount is probe rows,
-        data_rows the counted data rows or None.
+        Returns ``(names, meta_by_name, error)``. Rejects ModelingError,
+        non-list payloads, malformed/blank entries, duplicate table names, and
+        self-contradictory declared counts inside the List response.
+        """
+        try:
+            payload = self._vendor_data(
+                self._call("table_operations", {"operation": "List"}),
+                "List")
+        except ModelingError as exc:
+            return [], {}, f"table_operations List failed: {exc}"
+        declared_list_count: int | None = None
+        if isinstance(payload, list):
+            entries: Any = payload
+        elif isinstance(payload, dict):
+            if "tables" in payload or "Tables" in payload:
+                entries = payload.get("tables", payload.get("Tables"))
+            else:
+                return [], {}, "table_operations List payload lacks tables list"
+            for count_key in ("TableCount", "tableCount", "count"):
+                if count_key in payload:
+                    raw_cnt = payload[count_key]
+                    if type(raw_cnt) is not int or raw_cnt < 0:
+                        return [], {}, f"table_operations List reported malformed {count_key}"
+                    declared_list_count = raw_cnt
+                    break
+        else:
+            return [], {}, "table_operations List returned unexpected payload shape"
+        if not isinstance(entries, list):
+            return [], {}, "table_operations List tables field is not a list"
+        names, meta, problems = _parse_table_entries(entries)
+        if problems:
+            return (
+                [], {},
+                "table_operations List inventory invalid: " + "; ".join(problems[:4]),
+            )
+        if declared_list_count is not None and declared_list_count != len(names):
+            return (
+                [],
+                {},
+                (
+                    f"table_operations List count ({declared_list_count}) disagrees "
+                    f"with {len(names)} distinct valid table(s)"
+                ),
+            )
+        return names, meta, None
+
+    def _list_table_inventory(self) -> tuple[list[str], dict[str, dict[str, Any]]]:
+        """Read-only fallback to discover table names/meta when GetStats is count-only."""
+        names, meta, error = self._list_table_inventory_checked()
+        if error is not None:
+            return [], {}
+        return names, meta
+
+    def readiness(
+        self,
+        scope: ModelingScope,
+        *,
+        required_tables: tuple[str, ...] | list[str] | None = None,
+        require_full_model: bool = False,
+    ) -> dict[str, Any]:
+        """Prove analytical tables are populated and repeatable (S41-01).
+
+        Probes every required report-bound table (when ``required_tables`` is
+        supplied) — plus every remaining model table when
+        ``require_full_model`` is True — or every discovered model table twice
+        via ``COUNTROWS``. Whenever full-model or unscoped readiness is
+        required, reconciles the declared model table count against distinct,
+        valid discovered table names, invoking ``table_operations List`` when
+        incomplete and failing closed on unresolved, duplicate, malformed, or
+        contradictory inventory. Never silently truncates required or
+        discovered tables: exceeding the safety bound fails closed with
+        ``populated=False``. A populated dimension or helper table can never
+        conceal an empty analytical/fact table: any empty non-auxiliary table
+        fails closed with ``populated=False``. Explicitly classified auxiliary
+        measure-holder tables (e.g. ``columnCount == 0``, or an explicit
+        measure-holder name only when column metadata is absent) may be empty
+        only when at least one non-auxiliary analytical table is proven
+        populated and repeatable. Count-only stats without discoverable named
+        tables stay unpopulated (F06).
         """
         if self._model is None:
             self.connect()
         self._check_scope(scope)
         stats = self._stats()
-        count, names, shape = _table_inventory(stats)
+        count, names, shape, meta_by_name, stats_problems = _inspect_table_inventory(stats)
+        req_list = [
+            t.strip() for t in (required_tables or ())
+            if isinstance(t, str) and t.strip()
+        ]
+        full_model_required = bool(require_full_model) or not req_list
         base: dict[str, Any] = {"method": "modeling-mcp:repeat-query",
                                 "scope_echo": scope.as_dict(),
                                 "probe_table": names[0] if names else None,
                                 "tables_shape": shape}
+        if req_list:
+            base["required_tables"] = list(req_list)
+        if stats_problems and count <= 0:
+            return {"populated": False, **base,
+                    "detail": "malformed model table inventory: " + "; ".join(stats_problems[:4])}
         if count <= 0:
             return {"populated": False, **base,
                     "detail": "model reports no tables"}
-        probe_table = names[0] if names else None
-        if probe_table is None:
+
+        # Reconcile table inventory against declared count whenever full-model
+        # or unscoped readiness is required, when GetStats is count-only, or
+        # when explicit required tables are missing from a partial GetStats list.
+        folded_stats_names = {n.casefold() for n in names}
+        req_missing_from_stats = any(
+            req.casefold() not in folded_stats_names for req in req_list
+        )
+        stats_incomplete = len(names) != count or bool(stats_problems)
+        needs_list = (
+            not names
+            or (full_model_required and stats_incomplete)
+            or (req_missing_from_stats and stats_incomplete)
+        )
+        if needs_list:
+            listed_names, listed_meta, list_err = self._list_table_inventory_checked()
+            if full_model_required:
+                if list_err is not None:
+                    if not names:
+                        return {
+                            "populated": False, **base,
+                            "detail": "count-only stats cannot prove populated data; named tables required",
+                            "data_rows": None,
+                        }
+                    return {
+                        "populated": False, **base,
+                        "declared_table_count": count,
+                        "discovered_tables": list(names),
+                        "detail": (
+                            f"incomplete model table inventory ({len(names)} distinct "
+                            f"valid name(s) vs declared count {count}); {list_err}"
+                        ),
+                    }
+                if not listed_names:
+                    if not names:
+                        return {
+                            "populated": False, **base,
+                            "detail": "count-only stats cannot prove populated data; named tables required",
+                            "data_rows": None,
+                        }
+                    return {
+                        "populated": False, **base,
+                        "declared_table_count": count,
+                        "discovered_tables": list(names),
+                        "detail": (
+                            f"incomplete model table inventory ({len(names)} distinct "
+                            f"valid name(s) vs declared count {count}); "
+                            "table_operations List returned no tables"
+                        ),
+                    }
+                if len(listed_names) != count:
+                    return {
+                        "populated": False, **base,
+                        "declared_table_count": count,
+                        "discovered_tables": list(listed_names),
+                        "detail": (
+                            f"contradictory model table inventory: GetStats declared "
+                            f"{count} table(s) but table_operations List returned "
+                            f"{len(listed_names)} distinct valid table(s)"
+                        ),
+                    }
+                listed_folded = {n.casefold() for n in listed_names}
+                omitted = [n for n in names if n.casefold() not in listed_folded]
+                if omitted:
+                    return {
+                        "populated": False, **base,
+                        "declared_table_count": count,
+                        "discovered_tables": list(listed_names),
+                        "detail": (
+                            "contradictory model table inventory: table_operations "
+                            "List omits table(s) reported by GetStats: "
+                            + ", ".join(omitted)
+                        ),
+                    }
+                merged_meta: dict[str, dict[str, Any]] = {}
+                old_meta_folded = {k.casefold(): v for k, v in meta_by_name.items()}
+                for lname in listed_names:
+                    merged: dict[str, Any] = {}
+                    if lname.casefold() in old_meta_folded:
+                        merged.update(old_meta_folded[lname.casefold()])
+                    if lname in listed_meta:
+                        merged.update(listed_meta[lname])
+                    if merged:
+                        merged_meta[lname] = merged
+                names = listed_names
+                meta_by_name = merged_meta
+                stats_problems = []
+                base["probe_table"] = names[0]
+            else:
+                if list_err is None and listed_names:
+                    seen_folded = {n.casefold() for n in names}
+                    for lname in listed_names:
+                        if lname.casefold() not in seen_folded:
+                            names.append(lname)
+                            seen_folded.add(lname.casefold())
+                    for lname, lmeta in listed_meta.items():
+                        meta_by_name[lname] = {**meta_by_name.get(lname, {}), **lmeta}
+                    if base["probe_table"] is None and names:
+                        base["probe_table"] = names[0]
+
+        if not names:
             return {"populated": False, **base,
                     "detail": "count-only stats cannot prove populated data; named tables required",
                     "data_rows": None}
-        quoted = probe_table.replace("'", "''")
-        probe = f"EVALUATE ROW(\"n\", COUNTROWS('{quoted}'))"
-        first = self._rows_of(self._execute(probe, scope, 10))
-        second = self._rows_of(self._execute(probe, scope, 10))
-        if first != second:
+        if full_model_required and (
+            stats_problems
+            or len(names) != count
+            or len({n.casefold() for n in names}) != len(names)
+        ):
+            reason = (
+                "; ".join(stats_problems[:4])
+                if stats_problems
+                else f"discovered {len(names)} distinct valid table(s) vs declared count {count}"
+            )
+            return {
+                "populated": False, **base,
+                "declared_table_count": count,
+                "discovered_tables": list(names),
+                "detail": f"incomplete or contradictory model table inventory: {reason}",
+            }
+        by_folded = {n.casefold(): n for n in names}
+        probe_order: list[str] = []
+        seen_probe: set[str] = set()
+        if req_list:
+            missing: list[str] = []
+            for req in req_list:
+                matched = by_folded.get(req.casefold())
+                if matched is None:
+                    missing.append(req)
+                elif matched not in seen_probe:
+                    seen_probe.add(matched)
+                    probe_order.append(matched)
+            if missing:
+                return {"populated": False, **base,
+                        "missing_tables": missing,
+                        "detail": "required report table(s) missing from live model: "
+                                  + ", ".join(missing)}
+            if require_full_model:
+                for name in names:
+                    if name not in seen_probe:
+                        seen_probe.add(name)
+                        probe_order.append(name)
+        else:
+            for name in names:
+                if name not in seen_probe:
+                    seen_probe.add(name)
+                    probe_order.append(name)
+        if full_model_required and len(probe_order) != count:
+            return {
+                "populated": False, **base,
+                "declared_table_count": count,
+                "discovered_tables": list(probe_order),
+                "detail": (
+                    f"full-model readiness requires probing all {count} declared "
+                    f"table(s), but only {len(probe_order)} distinct table(s) resolved"
+                ),
+            }
+        if len(probe_order) > _MAX_READINESS_TABLES:
             return {"populated": False, **base,
-                    "detail": "probe answers unstable across repeats"}
-        data_rows = _count_of(first)
-        if data_rows is None:
+                    "required_table_count": len(probe_order),
+                    "max_readiness_tables": _MAX_READINESS_TABLES,
+                    "detail": (
+                        f"readiness requires probing {len(probe_order)} tables, "
+                        f"exceeding the {_MAX_READINESS_TABLES}-table bound; "
+                        "cannot certify complete table coverage"
+                    )}
+        table_counts: dict[str, int | None] = {}
+        populated_tables: dict[str, int] = {}
+        auxiliary_empty: list[str] = []
+        empty_analytical: list[str] = []
+        no_number_analytical: list[str] = []
+        probe_answers: dict[str, list[Any]] = {}
+        for probe_table in probe_order:
+            quoted = probe_table.replace("'", "''")
+            probe = f"EVALUATE ROW(\"n\", COUNTROWS('{quoted}'))"
+            first = self._rows_of(self._execute(probe, scope, 10))
+            second = self._rows_of(self._execute(probe, scope, 10))
+            if first != second:
+                return {"populated": False, **base,
+                        "probe_table": probe_table,
+                        "detail": "probe answers unstable across repeats"}
+            data_rows = _count_of(first)
+            table_counts[probe_table] = data_rows
+            if data_rows is not None and data_rows > 0:
+                populated_tables[probe_table] = data_rows
+                probe_answers[probe_table] = first
+            elif _is_auxiliary_table(probe_table, meta_by_name.get(probe_table)):
+                auxiliary_empty.append(probe_table)
+            elif data_rows is None:
+                no_number_analytical.append(probe_table)
+            else:
+                empty_analytical.append(probe_table)
+        if empty_analytical or no_number_analytical:
+            unpopulated = empty_analytical + no_number_analytical
+            first_bad = unpopulated[0]
+            if no_number_analytical and not empty_analytical and not populated_tables:
+                detail = (f"COUNTROWS probe on '{first_bad}' "
+                          "returned no number (model may be unrefreshed)")
+            elif populated_tables:
+                detail = (f"analytical table(s) have no rows: {', '.join(unpopulated)} "
+                          "(populated dimension/other tables cannot conceal empty "
+                          "analytical tables; model requires refresh)")
+            elif len(probe_order) == 1:
+                detail = f"table '{first_bad}' has no rows"
+            else:
+                detail = (f"all {len(unpopulated)} probed analytical table(s) have no rows "
+                          f"(first: '{first_bad}'); model requires refresh")
             return {"populated": False, **base,
-                    "detail": f"COUNTROWS probe on '{probe_table}' "
-                              "returned no number"}
-        if data_rows <= 0:
+                    "probe_table": first_bad,
+                    "table_counts": table_counts,
+                    "probed_tables": sorted(table_counts),
+                    "populated_tables": populated_tables,
+                    "empty_tables": unpopulated,
+                    "auxiliary_empty_tables": auxiliary_empty,
+                    "detail": detail}
+        if not populated_tables:
             return {"populated": False, **base,
-                    "detail": f"table '{probe_table}' has no rows"}
-        row_text = json.dumps(first, sort_keys=True, ensure_ascii=False,
-                              default=str)
+                    "probe_table": probe_order[0],
+                    "table_counts": table_counts,
+                    "probed_tables": sorted(table_counts),
+                    "auxiliary_empty_tables": auxiliary_empty,
+                    "detail": "only empty auxiliary tables found; no populated analytical table proven"}
+        primary_table = next(iter(populated_tables))
+        row_text = json.dumps(
+            probe_answers if len(probe_answers) > 1 else probe_answers[primary_table],
+            sort_keys=True, ensure_ascii=False, default=str)
         echo = scope.as_dict()
         echo["model"] = echo.get("model") or self._model
-        return {"populated": True, **base, "scope_echo": echo,
-                "rowcount": len(first), "data_rows": data_rows,
-                "query_hash": hashlib.sha256(row_text.encode("utf-8")
-                                             ).hexdigest()}
+        out: dict[str, Any] = {
+            "populated": True, **base, "probe_table": primary_table,
+            "scope_echo": echo,
+            "rowcount": len(probe_answers[primary_table]),
+            "data_rows": populated_tables[primary_table],
+            "table_counts": table_counts,
+            "probed_tables": sorted(table_counts),
+            "auxiliary_empty_tables": auxiliary_empty,
+            "coverage": "full_model" if full_model_required else "required_tables",
+            "query_hash": hashlib.sha256(row_text.encode("utf-8")).hexdigest(),
+        }
+        if full_model_required:
+            out["declared_table_count"] = count
+        return out
 
     def query_scoped(self, dax: str, scope: ModelingScope,
                      max_rows: int = 100) -> dict[str, Any]:
@@ -589,34 +889,156 @@ class StdioModelingClient:
         return {"rows": rows, "rowcount": len(rows), "context": context}
 
 
-def _table_inventory(stats: dict[str, Any]) -> tuple[int, list[str], str]:
-    """(table count, table names, observed shape) across GetStats shapes."""
+_MAX_READINESS_TABLES = 256
+
+_AUXILIARY_TABLE_NAMES = frozenset({
+    "measures", "measure table", "measuretable",
+    "key measures", "keymeasures", "metrics",
+    "display measures", "calc measures",
+})
+
+
+def _is_auxiliary_table(name: str, meta: dict[str, Any] | None = None) -> bool:
+    """True only for explicitly classified auxiliary/measure-holder tables.
+
+    When live table metadata reports column structure (``columnCount`` or
+    ``columns``), require zero columns so no data-bearing table can ever be
+    excused by name or leading underscore. Only when metadata omits column
+    structure may the narrow measure-holder name allowlist apply.
+    """
+    if isinstance(meta, dict):
+        col_count = meta.get("columnCount", meta.get("ColumnCount"))
+        if type(col_count) is int:
+            return col_count == 0
+        cols = meta.get("columns", meta.get("Columns"))
+        if isinstance(cols, list):
+            return len(cols) == 0
+    cleaned = name.strip().lstrip("_").strip().casefold()
+    return cleaned in _AUXILIARY_TABLE_NAMES
+
+
+def _parse_table_entries(
+    entries: list[Any],
+) -> tuple[list[str], dict[str, dict[str, Any]], list[str]]:
+    """Parse table entries into (distinct valid names, metadata, problems)."""
+    names: list[str] = []
+    meta: dict[str, dict[str, Any]] = {}
+    seen_folded: set[str] = set()
+    problems: list[str] = []
+    for entry in entries:
+        entry_meta: dict[str, Any] | None = None
+        if isinstance(entry, str):
+            cleaned = entry.strip()
+            if not cleaned:
+                problems.append("blank table name entry")
+                continue
+            name = cleaned
+        elif isinstance(entry, dict):
+            raw_name = entry.get("name", entry.get("Name"))
+            if not isinstance(raw_name, str) or not raw_name.strip():
+                problems.append("malformed table object entry")
+                continue
+            name = raw_name.strip()
+            entry_meta = entry
+        else:
+            problems.append(f"malformed table entry ({type(entry).__name__})")
+            continue
+        folded = name.casefold()
+        if folded in seen_folded:
+            problems.append(f"duplicate table name '{name}'")
+            continue
+        seen_folded.add(folded)
+        names.append(name)
+        if entry_meta is not None:
+            meta[name] = entry_meta
+    return names, meta, problems
+
+
+def _inspect_table_inventory(
+    stats: dict[str, Any],
+) -> tuple[int, list[str], str, dict[str, dict[str, Any]], list[str]]:
+    """Return ``(declared_count, valid_distinct_names, shape, meta, problems)``.
+
+    Reconciles explicit count fields (``TableCount``/``tableCount``) with list
+    fields (``Tables``/``tables``/``tableNames``) and flags malformed,
+    duplicate, or contradictory inventory instead of silently ignoring them.
+    """
     raw = stats.get("Tables", stats.get(
         "tables", stats.get("TableCount", stats.get("tableCount", 0))))
     shape = type(raw).__name__
     names: list[str] = []
+    meta: dict[str, dict[str, Any]] = {}
+    problems: list[str] = []
+
+    explicit_count: int | None = None
+    for key in ("TableCount", "tableCount"):
+        if key in stats:
+            val = stats[key]
+            if type(val) is int and val >= 0:
+                if explicit_count is not None and explicit_count != val:
+                    problems.append(
+                        f"contradictory {key} ({val}) vs TableCount ({explicit_count})")
+                else:
+                    explicit_count = val
+            else:
+                problems.append(f"malformed {key} ({val!r})")
+
     if isinstance(raw, bool):
         count = 0
     elif isinstance(raw, int):
-        count = max(raw, 0)
+        if raw < 0:
+            problems.append(f"negative table count ({raw})")
+            count = 0
+        else:
+            count = raw
     elif isinstance(raw, list):
         count = len(raw)
-        for entry in raw:
-            if isinstance(entry, str) and entry:
-                names.append(entry)
-            elif (isinstance(entry, dict)
-                    and isinstance(entry.get("name", entry.get("Name")), str)
-                    and entry.get("name", entry.get("Name"))):
-                names.append(entry.get("name", entry.get("Name")))
-    elif (isinstance(raw, dict) and isinstance(raw.get("count"), int)
-            and not isinstance(raw.get("count"), bool)):
-        count = max(raw["count"], 0)
+        names, meta, list_problems = _parse_table_entries(raw)
+        problems.extend(list_problems)
+    elif isinstance(raw, dict):
+        raw_cnt = raw.get("count")
+        if type(raw_cnt) is int and raw_cnt >= 0:
+            count = raw_cnt
+        else:
+            count = 0
     else:
         count = 0
-    if not names:
-        declared = stats.get("tableNames", [])
-        if isinstance(declared, list):
-            names = [n for n in declared if isinstance(n, str) and n]
+
+    if explicit_count is not None:
+        if isinstance(raw, list) and explicit_count != len(raw):
+            problems.append(
+                f"declared TableCount ({explicit_count}) disagrees with "
+                f"{len(raw)} Tables entry/entries")
+            count = explicit_count
+        elif not isinstance(raw, list) and count != explicit_count:
+            count = explicit_count
+
+    if "tableNames" in stats:
+        declared = stats.get("tableNames")
+        if not isinstance(declared, list):
+            problems.append("malformed tableNames (expected list)")
+        else:
+            tn_names, tn_meta, tn_problems = _parse_table_entries(declared)
+            problems.extend(tn_problems)
+            if not names:
+                names = tn_names
+                meta.update(tn_meta)
+            elif {n.casefold() for n in tn_names} != {n.casefold() for n in names}:
+                problems.append("tableNames disagrees with Tables list")
+    return count, names, shape, meta, problems
+
+
+def _table_inventory_with_meta(
+    stats: dict[str, Any],
+) -> tuple[int, list[str], str, dict[str, dict[str, Any]]]:
+    """(table count, table names, observed shape, metadata by table name)."""
+    count, names, shape, meta, _problems = _inspect_table_inventory(stats)
+    return count, names, shape, meta
+
+
+def _table_inventory(stats: dict[str, Any]) -> tuple[int, list[str], str]:
+    """(table count, table names, observed shape) across GetStats shapes."""
+    count, names, shape, _meta = _table_inventory_with_meta(stats)
     return count, names, shape
 
 

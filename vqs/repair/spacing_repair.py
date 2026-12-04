@@ -446,10 +446,91 @@ def build_spacing_plan(
         pages, audit, policy=policy, source_sha256=audit["source_sha256"],
     )
 
-    # Simulate the combined plan to report verified before/after per-finding comparison.
+    # Translate any grouped-visual canvas-space edits back to source-local
+    # PBIR coordinates (holding edits that would escape their parent group or
+    # lack verified local coordinates so we never write canvas coordinates into
+    # a group-relative visual.json).
+    visual_meta: dict[tuple[str, str], dict[str, Any]] = {}
+    for page in pages:
+        pid = page.get("page")
+        if not isinstance(pid, str):
+            continue
+        for v in page.get("visuals", []):
+            if isinstance(v, dict) and isinstance(v.get("visual"), str):
+                visual_meta[(pid, v["visual"])] = v
+
+    translated_edits: list[dict[str, Any]] = []
+    canvas_sim_edits: list[dict[str, Any]] = []
+    by_visual: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for edit in edits:
+        by_visual.setdefault((edit["page"], edit["visual"]), []).append(edit)
+
+    for key, v_edits in by_visual.items():
+        meta = visual_meta.get(key)
+        parent_id = meta.get("parent_group") if isinstance(meta, dict) else None
+        if not parent_id:
+            translated_edits.extend(v_edits)
+            canvas_sim_edits.extend(v_edits)
+            continue
+        local_pos = _rect(meta.get("local_position") if isinstance(meta, dict) else None)
+        parent_meta = visual_meta.get((key[0], parent_id))
+        parent_pos = _rect(parent_meta.get("position") if isinstance(parent_meta, dict) else None)
+        if local_pos is None or parent_pos is None:
+            held.append({
+                "page_id": key[0], "visual_id": key[1],
+                "reason": "grouped visual lacks verified local/parent bounds; repair held",
+            })
+            continue
+        trial_local = dict(local_pos)
+        local_batch: list[dict[str, Any]] = []
+        valid_group_batch = True
+        def _clean_coord(val: float) -> int | float:
+            rounded = round(val, 4)
+            return int(rounded) if rounded == int(rounded) else rounded
+
+        for edit in v_edits:
+            axis = edit["path"][-1]
+            if axis in ("x", "y"):
+                delta = float(edit["new"]) - float(edit["old"])
+                old_local = trial_local[axis]
+                new_local = round(old_local + delta, 4)
+                trial_local[axis] = new_local
+                local_batch.append({
+                    **edit,
+                    "old": _clean_coord(old_local),
+                    "new": _clean_coord(new_local),
+                })
+            elif axis in ("width", "height"):
+                old_local = trial_local[axis]
+                new_local = float(edit["new"])
+                trial_local[axis] = new_local
+                local_batch.append({
+                    **edit,
+                    "old": _clean_coord(old_local),
+                    "new": _clean_coord(new_local),
+                })
+            else:
+                valid_group_batch = False
+                break
+        if (not valid_group_batch
+                or trial_local["x"] < -_EPS or trial_local["y"] < -_EPS
+                or trial_local["width"] <= 0 or trial_local["height"] <= 0
+                or trial_local["x"] + trial_local["width"] > parent_pos["width"] + _EPS
+                or trial_local["y"] + trial_local["height"] > parent_pos["height"] + _EPS):
+            held.append({
+                "page_id": key[0], "visual_id": key[1],
+                "reason": "grouped visual edit would exceed parent visualGroup bounds; held",
+            })
+            continue
+        translated_edits.extend(local_batch)
+        canvas_sim_edits.extend(v_edits)
+
+    edits = translated_edits
+
+    # Simulate the combined plan in canvas-space to verify before/after improvement.
     sim_pages = copy.deepcopy(pages)
     edits_by_target: dict[tuple[str, str], list[dict[str, Any]]] = {}
-    for edit in edits:
+    for edit in canvas_sim_edits:
         edits_by_target.setdefault((edit["page"], edit["visual"]), []).append(edit)
     for page in sim_pages:
         pid = page.get("page")

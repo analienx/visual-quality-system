@@ -800,7 +800,29 @@ def _runtime_sequence(run_dir: Any, rid: str, stages: list,
                         merged_candidates.extend(spacing_candidates)
             except (OSError, ValueError, TypeError):
                 spacing_candidates = []
+        held_operations: list[dict[str, Any]] = []
+        if (isinstance(merged_plan, dict)
+                and report_dir is not None
+                and params.get("plan_path") is None):
+            from vqs.powerbi.author import compile as metadata_compiler
+            from vqs.powerbi.author import preflight as author_preflight
+
+            toolchain = author_preflight.check(params["authoring_backend"])
+            if (isinstance(toolchain, dict)
+                    and toolchain.get("status") == "pass"
+                    and toolchain.get("validation_provider") == "microsoft"):
+                partitioned = metadata_compiler.partition_plan(
+                    merged_plan, report_dir, toolchain)
+                if partitioned.get("status") == "partial":
+                    merged_plan = partitioned["executable_plan"]
+                    held_operations = list(
+                        partitioned.get("held_operations") or [])
+                elif (partitioned.get("status") == "blocked"
+                        and partitioned.get("held_operations")):
+                    held_operations = list(
+                        partitioned.get("held_operations") or [])
         state["plan"] = merged_plan
+        state["held_repair_operations"] = held_operations
         propose_ev: dict[str, Any] = {
             "candidates": merged_candidates,
             "decisions": triage.get("decisions", []),
@@ -808,11 +830,16 @@ def _runtime_sequence(run_dir: Any, rid: str, stages: list,
         }
         if spacing_candidates:
             propose_ev["spacing_candidates"] = spacing_candidates
+        if held_operations:
+            propose_ev["held_operations"] = held_operations
+        propose_reason = (
+            f"{len(merged_candidates)} candidate(s); "
+            f"{len(triage.get('decisions', []))} decision(s)"
+        )
+        if held_operations:
+            propose_reason += f"; {len(held_operations)} held operation(s)"
         record(_stage("propose", "pass",
-                      reason=(f"{len(merged_candidates)} "
-                              "candidate(s); "
-                              f"{len(triage.get('decisions', []))} "
-                              "decision(s)"),
+                      reason=propose_reason,
                       run_id=triage.get("run_id"),
                       run_dir=triage.get("run_dir"),
                       evidence=propose_ev))
@@ -959,13 +986,18 @@ def _runtime_sequence(run_dir: Any, rid: str, stages: list,
                 "source_sha256")
             if isinstance(repaired_evidence[0] if repaired_evidence
                            else {}, dict) else None)
+        repair_ev: dict[str, Any] = {
+            "candidate": candidate,
+            "affected_pages": (
+                repaired.get("evidence") or [{}])[0].get(
+                    "affected_pages", []),
+        }
+        if state.get("held_repair_operations"):
+            repair_ev["held_operations"] = list(state["held_repair_operations"])
         record(_stage("repair", "pass",
                       run_id=repaired.get("run_id"),
                       run_dir=repaired.get("run_dir"),
-                      evidence={"candidate": candidate,
-                                "affected_pages": (
-                                    repaired.get("evidence") or [{}])[0].get(
-                                        "affected_pages", [])}))
+                      evidence=repair_ev))
     return _verify_sequence(run_dir, rid, stages, state, ctx, record,
                             params)
 
@@ -2079,6 +2111,7 @@ def _finish(run_dir: Any, rid: str, stages: list, state: dict,
             "decision_groups": typography_groups(questions),
             "evidence_blockers": evidence_blockers,
             "deferred_ids": deferred_ids,
+            "held_operations": list(state.get("held_repair_operations") or []),
             # Ids in "decisions" bind to this reviewed revision. Answer
             # them with `vqs decisions template` + `--decisions FILE`.
             "decision_source_sha256": (

@@ -604,7 +604,11 @@ def page_insights(report_dir: str, model_dir: str | None = None) -> dict:
     import os
 
     from vqs.data.tmdl import split_table_field
-    from vqs.pbir import read_report_files
+    from vqs.pbir import (
+        is_visual_group,
+        read_report_files,
+        resolve_visual_canvas_geometry,
+    )
 
     if not os.path.isdir(report_dir):
         raise OSError(f"report folder not found: {report_dir}")
@@ -633,10 +637,32 @@ def page_insights(report_dir: str, model_dir: str | None = None) -> dict:
                            if pid == page_id)
         interaction_targets = _interaction_targets(page)
         entries = []
+        page_visuals = {
+            vid: found["visuals"][(pid, vid)]
+            for (pid, vid) in sorted(found["visuals"])
+            if pid == page_id
+        }
         for (pid, visual_id) in sorted(found["visuals"]):
             if pid != page_id:
                 continue
             visual = found["visuals"][(pid, visual_id)]
+            if is_visual_group(visual):
+                group = visual["visualGroup"]
+                group_entry: dict = {
+                    "visual": visual_id,
+                    "type": "visualGroup",
+                    "container_kind": "visualGroup",
+                    "group_mode": group["groupMode"],
+                    "title": group.get("displayName", ""),
+                    "measures": [],
+                    "dimensions": [],
+                    "roles": {},
+                    "customized": False,
+                }
+                if visual.get("isHidden") is True:
+                    group_entry["is_hidden"] = True
+                entries.append(group_entry)
+                continue
             node = visual.get("visual", {})
             if not isinstance(node, dict):
                 continue
@@ -652,17 +678,31 @@ def page_insights(report_dir: str, model_dir: str | None = None) -> dict:
                      "dimensions": dimensions, "roles": roles,
                      "customized": isinstance(objects, dict)
                      and len(objects) > 0}
-            # Native PBIR explicitly hides these visuals. Retain them in the
-            # source inventory for coverage, bookmarks, audit and model
-            # identity, but never treat their geometry or displayed insight
-            # as an on-canvas issue needing an autofix. Only boolean True
-            # proves hidden: missing/ambiguous values remain visible.
-            if visual.get("isHidden") is True:
+            # Native PBIR explicitly hides these visuals (or hides an ancestor
+            # visualGroup). Retain them in the source inventory for coverage,
+            # bookmarks, audit and model identity, but never treat their
+            # geometry or displayed insight as an on-canvas issue needing an
+            # autofix. Only boolean True proves hidden.
+            geom = (resolve_visual_canvas_geometry(page_visuals, visual_id)
+                    if visual.get("parentGroupName") is not None else None)
+            if visual.get("isHidden") is True or (
+                    geom is not None and geom.get("effective_hidden") is True):
                 entry["is_hidden"] = True
                 entries.append(entry)
                 continue
             entries.append(entry)
-            rect = _geometry(visual)
+            if geom is not None:
+                if geom["error"] is None and isinstance(geom["canvas_position"], dict):
+                    cp = geom["canvas_position"]
+                    rect = {
+                        "x": float(cp["x"]), "y": float(cp["y"]),
+                        "width": float(cp["width"]), "height": float(cp["height"]),
+                        "z": float(cp.get("z", 0.0)),
+                    }
+                else:
+                    rect = None
+            else:
+                rect = _geometry(visual)
             if rect is not None:
                 layout.append({"page": page_id, "visual": visual_id,
                                "bound": bool(measures or dimensions), **rect})

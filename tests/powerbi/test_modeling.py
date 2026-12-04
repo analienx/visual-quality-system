@@ -177,7 +177,14 @@ def test_readiness_countrows_first_named_table(tmp_path: Path) -> None:
     assert ready["data_rows"] == 42
     queries = [entry["request"]["query"] for entry in _logged(client)
                if entry["request"].get("operation") == "Execute"]
-    assert queries == ["EVALUATE ROW(\"n\", COUNTROWS('Sales'))"] * 2
+    # S41-01: readiness probes every named analytical table twice so a populated
+    # first table can never conceal an empty subsequent analytical table.
+    assert queries == [
+        "EVALUATE ROW(\"n\", COUNTROWS('Sales'))",
+        "EVALUATE ROW(\"n\", COUNTROWS('Sales'))",
+        "EVALUATE ROW(\"n\", COUNTROWS('Costs'))",
+        "EVALUATE ROW(\"n\", COUNTROWS('Costs'))",
+    ]
 
 
 def test_readiness_countrows_zero_or_nonnumeric_blocks(

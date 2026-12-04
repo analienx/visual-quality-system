@@ -1,9 +1,19 @@
 """Measured, optional Desktop screenshot-to-report canvas extraction.
 
-Only supports the observed Power BI Desktop dotted horizontal page boundaries
-with a separately proved Filters-pane divider. This is a pixel-evidence parser,
-not a heuristic rectangle guess: ambiguous images return an explicit refusal.
-All original screenshot bytes are preserved.
+Supports observed Power BI Desktop page boundaries with a separately proved
+Filters-pane divider:
+1. Horizontal dotted page boundaries (1x 3-row or 2x 6-row) on light outspace
+   (``desktop-dotted-page-boundary-v1``).
+2. Vertical pillarboxed dotted page boundaries on tall/narrow pages
+   (``desktop-pillarboxed-dotted-boundary-v1``).
+3. Framed colored/dark-theme page boundaries with symmetric outspace margins
+   and a full-height Filters-pane hairline divider
+   (``desktop-framed-canvas-boundary-v1``).
+
+This is a pixel-evidence parser, not a heuristic rectangle guess: top
+notification banners, clipped canvases, missing dividers, or ambiguous images
+always fail closed with an explicit refusal. All original screenshot bytes are
+preserved.
 """
 from __future__ import annotations
 
@@ -21,9 +31,52 @@ _SIGNATURE = 48
 _PERIOD = 6
 _SCALED_PERIOD = 12  # Desktop Bridge's 2x screenshot uses 6px dashes / 6px spaces
 
+SUPPORTED_CANVAS_METHODS = frozenset({
+    "desktop-dotted-page-boundary-v1",
+    "desktop-pillarboxed-dotted-boundary-v1",
+    "desktop-framed-canvas-boundary-v1",
+    "desktop-measured-canvas-boundary-v1",
+})
+
 
 class CanvasUnproven(ValueError):
     """A full-report-only crop cannot be established from this screenshot."""
+
+
+def format_effective_scale(scale_x: Fraction, scale_y: Fraction) -> str:
+    """Canonical scale token: single Fraction when exact, 'sx x sy' when rounded."""
+    return str(scale_x) if scale_x == scale_y else f"{scale_x}x{scale_y}"
+
+
+def verify_canvas_scale(
+    pixel_w: int, pixel_h: int, pbir_w: int, pbir_h: int,
+) -> tuple[Fraction, Fraction, str]:
+    """Verify exact or 1px-integer-rounded uniform canvas-to-PBIR scaling.
+
+    Shared by canvas extraction and downstream visual-region extraction so
+    the two stages enforce the exact same bounded rasterization contract.
+    """
+    if min(pixel_w, pixel_h, pbir_w, pbir_h) <= 0:
+        raise CanvasUnproven("non-positive canvas dimensions")
+    scale_x = Fraction(pixel_w, pbir_w)
+    scale_y = Fraction(pixel_h, pbir_h)
+    if (not Fraction(1, 2) <= scale_x <= 3
+            or not Fraction(1, 2) <= scale_y <= 3):
+        raise CanvasUnproven(
+            f"canvas scale out of range: {pixel_w}x{pixel_h} vs {pbir_w}x{pbir_h}")
+    if scale_x == scale_y:
+        return scale_x, scale_y, "exact_uniform"
+    # Bounded integer-pixel rasterization rounding: real Desktop rounds
+    # round(scale * height) to an integer pixel (e.g. 1000 * 2/3 = 666.67 -> 667,
+    # or 1000 * 3314/1440 = 2301.39 -> 2301). Require <= 1px on BOTH axes so
+    # genuine aspect mismatches still fail closed.
+    err_h = abs(pixel_h - scale_x * pbir_h)
+    err_w = abs(pixel_w - scale_y * pbir_w)
+    if err_h <= 1 and err_w <= 1:
+        return scale_x, scale_y, "integer_pixel_rounded_uniform"
+    raise CanvasUnproven(
+        f"canvas aspect/scale mismatch: {pixel_w}x{pixel_h} "
+        f"cannot uniformly map to {pbir_w}x{pbir_h}")
 
 
 def _pixel(raw: bytes, offset: int, channels: int) -> tuple[int, int, int]:
@@ -32,12 +85,40 @@ def _pixel(raw: bytes, offset: int, channels: int) -> tuple[int, int, int]:
     return tuple(raw[offset:offset + 3])  # type: ignore[return-value]
 
 
+def _rgb_at(raw: bytes, width: int, channels: int,
+            x: int, y: int) -> tuple[int, int, int]:
+    return _pixel(raw, (y * width + x) * channels, channels)
+
+
 def _bright(rgb: tuple[int, int, int]) -> bool:
     return min(rgb) >= 245
 
 
 def _dot(rgb: tuple[int, int, int]) -> bool:
     return max(rgb) <= 150
+
+
+def _color_diff(a: tuple[int, int, int], b: tuple[int, int, int]) -> int:
+    return max(abs(a[0] - b[0]), abs(a[1] - b[1]), abs(a[2] - b[2]))
+
+
+def _rgb_spread(samples: list[tuple[int, int, int]]) -> int:
+    if not samples:
+        return 255
+    return max(
+        max(p[c] for p in samples) - min(p[c] for p in samples)
+        for c in range(3)
+    )
+
+
+def _median_rgb(samples: list[tuple[int, int, int]]) -> tuple[int, int, int]:
+    n = len(samples)
+    mid = n // 2
+    return (
+        sorted(p[0] for p in samples)[mid],
+        sorted(p[1] for p in samples)[mid],
+        sorted(p[2] for p in samples)[mid],
+    )
 
 
 def _dotted_width(raw: bytes, row: int, width: int,
@@ -66,14 +147,364 @@ def _dotted_width(raw: bytes, row: int, width: int,
     return candidate
 
 
+def _dotted_height(raw: bytes, col: int, width: int, height: int,
+                   channels: int, period: int = _PERIOD) -> int | None:
+    """Measure exact repeated vertical dotted page-border pixels."""
+    def matches(y: int) -> bool:
+        rgb = _rgb_at(raw, width, channels, col, y)
+        phase = y % period
+        if (phase in (2, 3, 4) if period == _PERIOD else 4 <= phase <= 9):
+            return _dot(rgb)
+        return _bright(rgb)
+
+    if height < 320 or not all(matches(y) for y in range(max(_SIGNATURE, period * 8))):
+        return None
+    y = _SIGNATURE
+    while y < height and matches(y):
+        y += 1
+    candidate = y - (y % period)
+    if candidate < 300:
+        return None
+    return candidate
+
+
+def _find_host_divider(
+    raw: bytes, width: int, height: int, channels: int,
+) -> tuple[int, tuple[int, int, int], bool]:
+    """Locate a full-height vertical Desktop Filters-pane hairline seam.
+
+    Returns ``(seam_x, seam_color, top_occluded)``. ``top_occluded`` is True
+    when a genuine vertical divider exists across the lower 75% of the frame
+    but is interrupted at the top (e.g. a full-width Desktop notification
+    banner occluding the top of the viewport).
+    """
+    x_min = max(320, int(width * 0.55))
+    x_max = width - 40
+    if x_min >= x_max or height < 320:
+        return -1, (0, 0, 0), False
+    # Full-height samples (including top margin y=8 and bottom margin y=height-8)
+    top_ys = [6, 12, 24]
+    body_ys = [
+        int(height * 0.25), int(height * 0.40), int(height * 0.55),
+        int(height * 0.70), int(height * 0.85), height - 16, height - 8,
+    ]
+    all_ys = top_ys + body_ys
+    best_full: tuple[int, int, tuple[int, int, int]] | None = None
+    occluded_hit = False
+    for x in range(x_min, x_max):
+        body_col = [_rgb_at(raw, width, channels, x, y) for y in body_ys]
+        if _rgb_spread(body_col) > 8:
+            continue
+        seam_rgb = _median_rgb(body_col)
+        # Check contrast against the column 4px left and 4px right
+        left_rgb = _median_rgb([_rgb_at(raw, width, channels, max(0, x - 4), y) for y in body_ys])
+        right_rgb = _median_rgb([_rgb_at(raw, width, channels, min(width - 1, x + 4), y) for y in body_ys])
+        contrast_l = _color_diff(seam_rgb, left_rgb)
+        contrast_r = _color_diff(seam_rgb, right_rgb)
+        if contrast_l < 16 or contrast_r < 16:
+            continue
+        # Ensure it's a thin hairline (1-4px wide), not a broad filled panel
+        if x + 5 < width and _color_diff(seam_rgb, _rgb_at(raw, width, channels, x + 5, body_ys[2])) < 10:
+            continue
+        top_col = [_rgb_at(raw, width, channels, x, y) for y in top_ys]
+        if _rgb_spread(top_col + body_col) <= 8:
+            # Verify dense continuity across all_ys
+            if all(_color_diff(_rgb_at(raw, width, channels, x, y), seam_rgb) <= 8 for y in all_ys):
+                score = contrast_l + contrast_r
+                # Prefer the leftmost pixel of the hairline with strongest contrast
+                if best_full is None or score > best_full[0]:
+                    best_full = (score, x, seam_rgb)
+        else:
+            occluded_hit = True
+    if best_full is not None:
+        # Snap to the leftmost column of this hairline
+        _, seam_x, seam_rgb = best_full
+        while seam_x > x_min:
+            prev_col = [_rgb_at(raw, width, channels, seam_x - 1, y) for y in all_ys]
+            if _rgb_spread(prev_col) <= 8 and _color_diff(_median_rgb(prev_col), seam_rgb) <= 8:
+                seam_x -= 1
+            else:
+                break
+        return seam_x, seam_rgb, False
+    return -1, (0, 0, 0), occluded_hit
+
+
+def _uniform_scale_ok(
+    page_w: int, page_h: int, canvas: tuple[int, int],
+) -> tuple[bool, Fraction, Fraction, str]:
+    """Check uniform aspect/scale using the shared bounded rasterization model."""
+    try:
+        sx, sy, model = verify_canvas_scale(page_w, page_h, canvas[0], canvas[1])
+        return True, sx, sy, model
+    except CanvasUnproven:
+        sx = Fraction(page_w, canvas[0]) if canvas[0] > 0 else Fraction(0, 1)
+        sy = Fraction(page_h, canvas[1]) if canvas[1] > 0 else Fraction(0, 1)
+        return False, sx, sy, "mismatch"
+
+
+def _locate_pillarboxed_dotted(
+    raw: bytes, width: int, height: int, channels: int,
+    canvas: tuple[int, int], source_sha: str,
+) -> dict[str, Any] | None:
+    """Detect tall/pillarboxed pages with two vertical dotted borders."""
+    edges: list[tuple[int, int, int]] = []
+    for x in range(width - 40):
+        for period in (_PERIOD, _SCALED_PERIOD):
+            h = _dotted_height(raw, x, width, height, channels, period)
+            if h is not None:
+                edges.append((x, h, period))
+                break
+    if not edges:
+        return None
+    groups: list[list[tuple[int, int, int]]] = []
+    for x, h, period in edges:
+        if (groups and groups[-1][-1][0] == x - 1
+                and groups[-1][-1][1:] == (h, period)):
+            groups[-1].append((x, h, period))
+        else:
+            groups.append([(x, h, period)])
+    strong = [g for g in groups if len(g) == (3 if g[0][2] == _PERIOD else 6)]
+    if len(strong) != 2 or len(strong[0]) != len(strong[1]):
+        raise CanvasUnproven(
+            "expected exactly two distinct vertical dotted page boundaries")
+    left_g, right_g = strong
+    page_height = left_g[0][1]
+    if any(h != page_height or p != left_g[0][2]
+           for g in strong for _, h, p in g):
+        raise CanvasUnproven("vertical boundaries have different heights")
+    page_left = left_g[-1][0] + 1
+    page_right = right_g[0][0]
+    page_width = page_right - page_left
+    if page_left < 12 or page_width < 300:
+        raise CanvasUnproven("missing pillarbox margin or implausible page width")
+    seam_x, seam_color, top_occluded = _find_host_divider(raw, width, height, channels)
+    if top_occluded:
+        raise CanvasUnproven("top notification banner occludes Desktop viewport")
+    if seam_x < 0 or seam_x - right_g[-1][0] < 12:
+        raise CanvasUnproven("Desktop sidebar divider not independently proved")
+    if abs(page_left - (seam_x - (right_g[-1][0] + 1))) > 8:
+        raise CanvasUnproven("pillarboxed page margins are asymmetric")
+    ok, scale_x, scale_y, scale_model = _uniform_scale_ok(
+        page_width, page_height, canvas)
+    if not ok:
+        raise CanvasUnproven(
+            f"canvas aspect/scale mismatch: {page_width}x{page_height} "
+            f"cannot uniformly map to {canvas[0]}x{canvas[1]}")
+    return {
+        "method": "desktop-pillarboxed-dotted-boundary-v1",
+        "status": "measured",
+        "raw_pixels": [width, height],
+        "source_sha256": source_sha,
+        "crop": [page_left, 0, page_width, page_height],
+        "source_canvas": list(canvas),
+        "effective_scale": format_effective_scale(scale_x, scale_y),
+        "scale_model": scale_model,
+        "border_left_cols": [v[0] for v in left_g],
+        "border_right_cols": [v[0] for v in right_g],
+        "host_divider_x": seam_x,
+        "host_divider_color": list(seam_color),
+        "host_ui_excluded": True,
+    }
+
+
+def _locate_framed_canvas(
+    raw: bytes, width: int, height: int, channels: int,
+    canvas: tuple[int, int], source_sha: str,
+) -> dict[str, Any] | None:
+    """Detect colored/dark-theme Desktop canvases bounded by outspace + Filters seam.
+
+    Power BI Desktop omits dotted boundaries when a page has a non-white or
+    dark canvas background, rendering instead a crisp framed page rectangle
+    (with optional subtle drop-shadow) centered inside uniform outspace beside
+    the full-height Filters-pane divider. Top notification banners interrupt
+    both outspace symmetry and the Filters divider and always fail closed.
+    """
+    seam_x, seam_color, top_occluded = _find_host_divider(raw, width, height, channels)
+    if top_occluded:
+        raise CanvasUnproven("top notification banner occludes Desktop viewport")
+    if seam_x < 320:
+        return None
+    # Sample across interior columns of the viewport (left of Filters divider)
+    x_samples = [
+        int(seam_x * frac)
+        for frac in (0.12, 0.22, 0.32, 0.42, 0.52, 0.62, 0.72, 0.82, 0.88)
+    ]
+    top_out_px = [_rgb_at(raw, width, channels, x, 4) for x in x_samples]
+    bot_out_px = [_rgb_at(raw, width, channels, x, height - 5) for x in x_samples]
+    # Try letterboxed framed canvas first (top & bottom outspace margins)
+    if _rgb_spread(top_out_px) <= 8 and _rgb_spread(bot_out_px) <= 8:
+        top_out = _median_rgb(top_out_px)
+        bot_out = _median_rgb(bot_out_px)
+        if _color_diff(top_out, bot_out) <= 10:
+            # Scan down from top to find crisp entry into the page frame
+            # (skipping smooth outspace drop-shadow gradient rows)
+            def _row_delta(y: int, out_rgb: tuple[int, int, int]) -> tuple[int, int]:
+                px = [_rgb_at(raw, width, channels, x, y) for x in x_samples]
+                diffs = [_color_diff(p, out_rgb) for p in px]
+                return sorted(diffs)[len(diffs) // 2], sum(d >= 8 for d in diffs)
+
+            def _find_edge_down() -> int | None:
+                # Find first row that differs from outspace, then advance past
+                # any monotonic drop-shadow ramp to the sharpest step into the page.
+                first_non_out = None
+                for y in range(10, height // 2):
+                    med_d, hits = _row_delta(y, top_out)
+                    if hits >= len(x_samples) - 1 and med_d >= 8:
+                        first_non_out = y
+                        break
+                if first_non_out is None:
+                    return None
+                # If a soft shadow precedes the page edge (e.g. 255->250->...->228->page),
+                # pick the crisp step within [first_non_out, first_non_out + 45].
+                best_y = first_non_out
+                best_step = 0
+                limit = min(height // 2, first_non_out + 48)
+                for y in range(first_non_out, limit):
+                    step_diffs = [
+                        _color_diff(
+                            _rgb_at(raw, width, channels, x, y),
+                            _rgb_at(raw, width, channels, x, y - 1),
+                        )
+                        for x in x_samples
+                    ]
+                    med_step = sorted(step_diffs)[len(step_diffs) // 2]
+                    if med_step > best_step:
+                        best_step = med_step
+                        best_y = y
+                return best_y if best_step >= 10 else None
+
+            def _find_edge_up() -> int | None:
+                first_non_out = None
+                for y in range(height - 11, height // 2, -1):
+                    med_d, hits = _row_delta(y, bot_out)
+                    if hits >= len(x_samples) - 1 and med_d >= 8:
+                        first_non_out = y
+                        break
+                if first_non_out is None:
+                    return None
+                best_y = first_non_out + 1
+                best_step = 0
+                limit = max(height // 2, first_non_out - 48)
+                for y in range(first_non_out, limit, -1):
+                    step_diffs = [
+                        _color_diff(
+                            _rgb_at(raw, width, channels, x, y),
+                            _rgb_at(raw, width, channels, x, y + 1),
+                        )
+                        for x in x_samples
+                    ]
+                    med_step = sorted(step_diffs)[len(step_diffs) // 2]
+                    if med_step > best_step:
+                        best_step = med_step
+                        best_y = y + 1
+                return best_y if best_step >= 10 else None
+
+            page_top = _find_edge_down()
+            page_bottom = _find_edge_up()
+            if page_top is not None and page_bottom is not None:
+                page_h = page_bottom - page_top
+                page_w = seam_x
+                # Allow 1-2px gap immediately before the Filters hairline
+                for gap in (0, 1, 2):
+                    cand_w = seam_x - gap
+                    ok, scale_x, scale_y, scale_model = _uniform_scale_ok(
+                        cand_w, page_h, canvas)
+                    if (ok and page_top >= 12 and height - page_bottom >= 12
+                            and page_h >= 300
+                            and abs(page_top - (height - page_bottom)) <= 8):
+                        return {
+                            "method": "desktop-framed-canvas-boundary-v1",
+                            "status": "measured",
+                            "raw_pixels": [width, height],
+                            "source_sha256": source_sha,
+                            "crop": [0, page_top, cand_w, page_h],
+                            "source_canvas": list(canvas),
+                            "effective_scale": format_effective_scale(scale_x, scale_y),
+                            "scale_model": scale_model,
+                            "frame_orientation": "letterboxed",
+                            "host_divider_x": seam_x,
+                            "host_divider_color": list(seam_color),
+                            "host_ui_excluded": True,
+                        }
+    # Try pillarboxed framed canvas (left & right outspace margins beside Filters seam)
+    y_samples = [
+        int(height * frac)
+        for frac in (0.12, 0.22, 0.32, 0.42, 0.52, 0.62, 0.72, 0.82, 0.88)
+    ]
+    left_out_px = [_rgb_at(raw, width, channels, 4, y) for y in y_samples]
+    right_out_px = [_rgb_at(raw, width, channels, seam_x - 5, y) for y in y_samples]
+    if _rgb_spread(left_out_px) <= 8 and _rgb_spread(right_out_px) <= 8:
+        left_out = _median_rgb(left_out_px)
+        right_out = _median_rgb(right_out_px)
+        if _color_diff(left_out, right_out) <= 10:
+            def _col_delta(x: int, out_rgb: tuple[int, int, int]) -> tuple[int, int]:
+                px = [_rgb_at(raw, width, channels, x, y) for y in y_samples]
+                diffs = [_color_diff(p, out_rgb) for p in px]
+                return sorted(diffs)[len(diffs) // 2], sum(d >= 8 for d in diffs)
+
+            first_l = None
+            for x in range(10, seam_x // 2):
+                med_d, hits = _col_delta(x, left_out)
+                if hits >= len(y_samples) - 1 and med_d >= 8:
+                    first_l = x
+                    break
+            first_r = None
+            for x in range(seam_x - 11, seam_x // 2, -1):
+                med_d, hits = _col_delta(x, right_out)
+                if hits >= len(y_samples) - 1 and med_d >= 8:
+                    first_r = x
+                    break
+            if first_l is not None and first_r is not None:
+                best_l, step_l = first_l, 0
+                for x in range(first_l, min(seam_x // 2, first_l + 48)):
+                    sd = [_color_diff(_rgb_at(raw, width, channels, x, y),
+                                      _rgb_at(raw, width, channels, x - 1, y))
+                          for y in y_samples]
+                    ms = sorted(sd)[len(sd) // 2]
+                    if ms > step_l:
+                        step_l, best_l = ms, x
+                best_r, step_r = first_r + 1, 0
+                for x in range(first_r, max(seam_x // 2, first_r - 48), -1):
+                    sd = [_color_diff(_rgb_at(raw, width, channels, x, y),
+                                      _rgb_at(raw, width, channels, x + 1, y))
+                          for y in y_samples]
+                    ms = sorted(sd)[len(sd) // 2]
+                    if ms > step_r:
+                        step_r, best_r = ms, x + 1
+                if step_l >= 10 and step_r >= 10:
+                    page_w = best_r - best_l
+                    page_h = height
+                    ok, scale_x, scale_y, scale_model = _uniform_scale_ok(
+                        page_w, page_h, canvas)
+                    if (ok and best_l >= 12 and seam_x - best_r >= 12
+                            and page_w >= 300
+                            and abs(best_l - (seam_x - best_r)) <= 8):
+                        return {
+                            "method": "desktop-framed-canvas-boundary-v1",
+                            "status": "measured",
+                            "raw_pixels": [width, height],
+                            "source_sha256": source_sha,
+                            "crop": [best_l, 0, page_w, page_h],
+                            "source_canvas": list(canvas),
+                            "effective_scale": format_effective_scale(scale_x, scale_y),
+                            "scale_model": scale_model,
+                            "frame_orientation": "pillarboxed",
+                            "host_divider_x": seam_x,
+                            "host_divider_color": list(seam_color),
+                            "host_ui_excluded": True,
+                        }
+    return None
+
+
 def locate_desktop_canvas(source: Path,
                           canvas: tuple[int, int]) -> dict[str, Any]:
     """Locate an observed report canvas from genuine raw PNG pixels.
 
-    A credible region requires two separate 3-row dotted page edges, a
-    repeated full-width dash pattern, exact uniform fit to the known PBIR
-    canvas, blank outside page margins, and an independent vertical
-    host/sidebar divider. No color/theme of report contents is assumed.
+    A credible region requires proven page edges (horizontal dotted, vertical
+    pillarboxed dotted, or symmetric framed colored/dark canvas boundaries),
+    uniform fit to the known PBIR canvas, unoccluded outside margins, and an
+    independent full-height vertical host/sidebar divider. Top notification
+    banners, missing dividers, or ambiguous crops fail closed.
     """
     width, height, channels, png = _decode_png(source)
     raw = _unfilter_scanlines(width, channels, png)
@@ -83,6 +514,7 @@ def locate_desktop_canvas(source: Path,
             isinstance(v, bool) or not isinstance(v, int) or v <= 0
             for v in canvas):
         raise CanvasUnproven("invalid PBIR canvas dimensions")
+    source_sha = hashlib.sha256(source.read_bytes()).hexdigest()
     edges = []
     for y in range(height):
         for period in (_PERIOD, _SCALED_PERIOD):
@@ -98,6 +530,19 @@ def locate_desktop_canvas(source: Path,
         else:
             groups.append([(y, w, period)])
     strong = [g for g in groups if len(g) == (3 if g[0][2] == _PERIOD else 6)]
+    if not strong:
+        # No horizontal dotted page borders detected; try vertical pillarboxed
+        # dotted borders and framed colored/dark-theme canvas boundaries.
+        pillarboxed = _locate_pillarboxed_dotted(
+            raw, width, height, channels, canvas, source_sha)
+        if pillarboxed is not None:
+            return pillarboxed
+        framed = _locate_framed_canvas(
+            raw, width, height, channels, canvas, source_sha)
+        if framed is not None:
+            return framed
+        raise CanvasUnproven(
+            "expected exactly two distinct three-row page boundaries (or six-row doubled-DPI)")
     if len(strong) != 2 or any(len(g) != len(strong[0]) for g in strong):
         raise CanvasUnproven(
             "expected exactly two distinct three-row page boundaries (or six-row doubled-DPI)")
@@ -153,7 +598,7 @@ def locate_desktop_canvas(source: Path,
         "method": "desktop-dotted-page-boundary-v1",
         "status": "measured",
         "raw_pixels": [width, height],
-        "source_sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
+        "source_sha256": source_sha,
         "crop": [0, page_top, page_width, page_height],
         "source_canvas": list(canvas),
         "effective_scale": str(scale_x),

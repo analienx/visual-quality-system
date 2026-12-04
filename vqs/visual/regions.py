@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from ..evidence import _PNG_FILE_CAP, _decode_png, _unfilter_scanlines, digest
+from .canvas import CanvasUnproven, format_effective_scale, verify_canvas_scale
 
 
 class RegionError(ValueError):
@@ -86,20 +87,149 @@ def _ceil(value: Fraction) -> int:
     return -(-value.numerator // value.denominator)
 
 
-def _transform(rect: dict[str, int], scale: Fraction, *,
+def _is_group_container(visual: dict[str, Any]) -> bool:
+    return (visual.get("container_kind") == "visualGroup"
+            or visual.get("visual_type") == "visualGroup")
+
+
+def _has_unsupported_rotation(pos: Any) -> bool:
+    if not isinstance(pos, dict) or pos.get("angle") is None:
+        return False
+    raw = pos.get("angle")
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not math.isfinite(raw):
+        return True
+    return Fraction(str(raw)) != 0
+
+
+def _visual_effectively_hidden(
+    visual: dict[str, Any], by_id: dict[str, dict[str, Any]],
+) -> bool:
+    if visual.get("is_hidden") is True or visual.get("effective_hidden") is True:
+        return True
+    seen: set[str] = {str(visual.get("visual_id", ""))}
+    parent_id = visual.get("parent_group")
+    while isinstance(parent_id, str) and parent_id:
+        if parent_id in seen:
+            return False
+        seen.add(parent_id)
+        parent = by_id.get(parent_id)
+        if not isinstance(parent, dict):
+            return False
+        if parent.get("is_hidden") is True or parent.get("effective_hidden") is True:
+            return True
+        parent_id = parent.get("parent_group")
+    return False
+
+
+def _exact_coord(value: Fraction) -> int | float:
+    return int(value.numerator) if value.denominator == 1 else float(value)
+
+
+def _resolve_inventory_rect(
+    page: dict[str, Any], visual: dict[str, Any],
+) -> tuple[dict[str, int | float], Any]:
+    """Independently resolve canvas-space rect and z-order across group ancestry.
+
+    Rejects non-rendered visualGroup containers, hidden visuals or hidden group
+    ancestry, dangling/cyclic/non-group parent links, unsupported rotations,
+    and any disagreement between declared canvas position and parent offsets.
+    """
+    if _is_group_container(visual):
+        raise RegionError("visualGroup container is not a rendered visual")
+    visuals_list = page.get("visuals") or []
+    by_id = {
+        v["visual_id"]: v
+        for v in visuals_list
+        if isinstance(v, dict) and isinstance(v.get("visual_id"), str)
+    }
+    if _visual_effectively_hidden(visual, by_id):
+        raise RegionError("hidden visual or hidden group ancestry cannot be cropped")
+    shape = page.get("canvas")
+    if not isinstance(shape, list) or len(shape) != 2:
+        raise RegionError("PBIR page has no canvas dimensions")
+    pbw = _int(shape[0], "PBIR width", minimum=1)
+    pbh = _int(shape[1], "PBIR height", minimum=1)
+    raw_pos = visual.get("position")
+    if not isinstance(raw_pos, dict):
+        raise RegionError("visual has no PBIR position")
+    if _has_unsupported_rotation(raw_pos):
+        raise RegionError("rotated visual transform is unsupported for region crops")
+    parent_id = visual.get("parent_group")
+    if parent_id is None:
+        return _rect(raw_pos, pbw, pbh), raw_pos.get("z")
+    if not isinstance(parent_id, str) or not parent_id:
+        raise RegionError("invalid parent_group identity")
+    base_pos = visual.get("local_position") if isinstance(visual.get("local_position"), dict) else raw_pos
+    if _has_unsupported_rotation(base_pos):
+        raise RegionError("rotated grouped visual transform is unsupported")
+    x = _number(base_pos.get("x"), "x")
+    y = _number(base_pos.get("y"), "y")
+    w = _number(base_pos.get("width"), "width", strictly_positive=True)
+    h = _number(base_pos.get("height"), "height", strictly_positive=True)
+    seen: set[str] = {str(visual.get("visual_id", ""))}
+    cur_parent: Any = parent_id
+    while cur_parent is not None:
+        if not isinstance(cur_parent, str) or not cur_parent:
+            raise RegionError("invalid ancestor parent_group identity")
+        if cur_parent in seen:
+            raise RegionError("cyclic parent_group ancestry refused")
+        seen.add(cur_parent)
+        parent = by_id.get(cur_parent)
+        if not isinstance(parent, dict):
+            raise RegionError(f"dangling parent_group reference: {cur_parent}")
+        if not _is_group_container(parent):
+            raise RegionError(f"parent_group is not a visualGroup: {cur_parent}")
+        if parent.get("is_hidden") is True or parent.get("effective_hidden") is True:
+            raise RegionError("hidden visualGroup ancestor cannot be cropped")
+        ppos = (parent.get("local_position")
+                if isinstance(parent.get("local_position"), dict)
+                else parent.get("position"))
+        if not isinstance(ppos, dict):
+            raise RegionError(f"parent_group lacks position: {cur_parent}")
+        if _has_unsupported_rotation(ppos):
+            raise RegionError("rotated visualGroup ancestor is unsupported")
+        x += _number(ppos.get("x"), "parent x")
+        y += _number(ppos.get("y"), "parent y")
+        cur_parent = parent.get("parent_group")
+    resolved_pos: dict[str, Any] = {
+        "x": _exact_coord(x),
+        "y": _exact_coord(y),
+        "width": base_pos["width"],
+        "height": base_pos["height"],
+    }
+    # If inventory explicitly recorded local_position, verify that its canvas
+    # position fields agree with the independently re-walked ancestry.
+    if isinstance(visual.get("local_position"), dict):
+        for check_field in ("position", "canvas_position"):
+            declared = visual.get(check_field)
+            if isinstance(declared, dict):
+                dx = _number(declared.get("x"), f"{check_field}.x")
+                dy = _number(declared.get("y"), f"{check_field}.y")
+                dw = _number(declared.get("width"), f"{check_field}.width", strictly_positive=True)
+                dh = _number(declared.get("height"), f"{check_field}.height", strictly_positive=True)
+                if (dx, dy, dw, dh) != (x, y, w, h):
+                    raise RegionError(
+                        "grouped visual position disagrees with parent_group ancestry")
+    return _rect(resolved_pos, pbw, pbh), raw_pos.get("z")
+
+
+def _transform(rect: dict[str, int | float],
+               scale_x: Fraction,
+               scale_y: Fraction | None = None, *,
                padding: int, image_width: int, image_height: int
                ) -> tuple[list[int], list[int]]:
     """Outward-rasterized target and padded-context boxes in canvas pixels."""
     _int(padding, "padding")
+    sy = scale_x if scale_y is None else scale_y
     x, y = (Fraction(str(rect[k])) for k in ("x", "y"))
     right = x + Fraction(str(rect["width"]))
     bottom = y + Fraction(str(rect["height"]))
-    target = [_floor(x * scale), _floor(y * scale),
-              _ceil(right * scale), _ceil(bottom * scale)]
-    context = [max(0, _floor(x * scale) - padding),
-               max(0, _floor(y * scale) - padding),
-               min(image_width, _ceil(right * scale) + padding),
-               min(image_height, _ceil(bottom * scale) + padding)]
+    target = [_floor(x * scale_x), _floor(y * sy),
+              _ceil(right * scale_x), _ceil(bottom * sy)]
+    context = [max(0, _floor(x * scale_x) - padding),
+               max(0, _floor(y * sy) - padding),
+               min(image_width, _ceil(right * scale_x) + padding),
+               min(image_height, _ceil(bottom * sy) + padding)]
     if (target[0] < 0 or target[1] < 0 or
             target[2] > image_width or target[3] > image_height or
             target[0] >= target[2] or target[1] >= target[3] or
@@ -130,7 +260,7 @@ def _inventory(bundle: Path) -> dict[str, Any]:
 
 
 def _page_evidence(authority: dict, page: dict, bundle: Path
-                   ) -> tuple[Path, Fraction, bytes, int, int, int]:
+                   ) -> tuple[Path, Fraction, Fraction, bytes, int, int, int]:
     if authority["review_image_basis"] != "verified_canvas":
         raise RegionError("PBIR visual crops require a verified report-only canvas")
     page_id = page["id"]
@@ -160,13 +290,14 @@ def _page_evidence(authority: dict, page: dict, bundle: Path
         samples = _unfilter_scanlines(width, channels, png)
     if (width, height) != tuple(binding["pixels"]):
         raise RegionError("canvas dimensions changed after verification")
-    scale = Fraction(width, pbw)
-    if scale != Fraction(height, pbh):
-        raise RegionError("canvas-to-PBIR scale is not uniform")
-    if (scale <= 0 or not  Fraction(1, 2) <= scale <= 3
-            or binding.get("method") != "lossless-verified-crop"):
+    try:
+        scale_x, scale_y, _scale_model = verify_canvas_scale(
+            width, height, pbw, pbh)
+    except CanvasUnproven as exc:
+        raise RegionError("canvas-to-PBIR scale is not uniform") from exc
+    if binding.get("method") != "lossless-verified-crop":
         raise RegionError("canvas-to-PBIR scale lacks verified provenance")
-    return image, scale, samples, width, height, channels
+    return image, scale_x, scale_y, samples, width, height, channels
 
 
 def _validate_selector(page_id: str, visual_id: str) -> None:
@@ -227,6 +358,11 @@ def build_regions(bundle_dir: str, dest_dir: str, *,
         if not isinstance(visuals, list):
             raise RegionError("invalid PBIR visual inventory")
         used: set[str] = set()
+        page_by_id = {
+            v["visual_id"]: v
+            for v in visuals
+            if isinstance(v, dict) and isinstance(v.get("visual_id"), str)
+        }
         for visual in visuals:
             if not isinstance(visual, dict):
                 raise RegionError("invalid visual metadata")
@@ -236,7 +372,15 @@ def build_regions(bundle_dir: str, dest_dir: str, *,
                 raise RegionError("duplicate visual ID on page")
             used.add(visual_id)
             pair = (page_id, visual_id)
-            if desired is None or pair in desired:
+            if desired is None:
+                # Non-rendered group containers and hidden visuals/ancestry are
+                # excluded from default region builds; explicit selection of them
+                # still fails closed inside _resolve_inventory_rect.
+                if _is_group_container(visual) or _visual_effectively_hidden(visual, page_by_id):
+                    continue
+                plan.append((page, visual))
+                found.add(pair)
+            elif pair in desired:
                 plan.append((page, visual))
                 found.add(pair)
     if desired is not None and desired != found:
@@ -261,11 +405,11 @@ def build_regions(bundle_dir: str, dest_dir: str, *,
             evidence = _page_evidence(authority, page, bundle)
             active_page = page["id"]
         assert evidence is not None
-        image, scale, samples, iw, ih, channels = evidence
+        image, scale_x, scale_y, samples, iw, ih, channels = evidence
         shape = page["canvas"]
-        rect = _rect(visual.get("position"), shape[0], shape[1])
+        rect, z_order = _resolve_inventory_rect(page, visual)
         target, context = _transform(
-            rect, scale, padding=padding_px,
+            rect, scale_x, scale_y, padding=padding_px,
             image_width=iw, image_height=ih)
         cropped = _region_pixels(samples, iw, channels, context)
         w, h = context[2] - context[0], context[3] - context[1]
@@ -285,11 +429,11 @@ def build_regions(bundle_dir: str, dest_dir: str, *,
             "visual_type": visual.get("visual_type"),
             "visual_label": None,  # no guessed title from OCR
             "rect_pbir": rect,
-            "z_order": visual.get("position", {}).get("z"),
+            "z_order": z_order,
             "source_canvas_sha256": authority["review_images"][active_page]["sha256"],
             "source_canvas_pixels": [iw, ih],
             "canvas_pbir": list(shape),
-            "effective_scale": str(scale),
+            "effective_scale": format_effective_scale(scale_x, scale_y),
             "target_bbox_px": target,
             "context_bbox_px": context,
             "pixel_rounding": "outward",
@@ -338,7 +482,7 @@ def verify_regions(bundle_dir: str, regions_dir: str, *,
     # Retain one source page at a time, not all pages' decoded rasters.
     # Build emits page-grouped crops; refuse relisting a completed page.
     active_page: str | None = None
-    active_evidence: tuple[Path, Fraction, bytes, int, int, int] | None = None
+    active_evidence: tuple[Path, Fraction, Fraction, bytes, int, int, int] | None = None
     completed_pages: set[str] = set()
     required_record_fields = {
         "page_id", "visual_id", "visual_type", "visual_label",
@@ -373,10 +517,10 @@ def verify_regions(bundle_dir: str, regions_dir: str, *,
             active_page = page_id
             completed_pages.add(page_id)
         assert active_evidence is not None
-        image, scale, samples, iw, ih, channels = active_evidence
-        rect = _rect(visuals[0]["position"], *page["canvas"])
+        image, scale_x, scale_y, samples, iw, ih, channels = active_evidence
+        rect, z_order = _resolve_inventory_rect(page, visuals[0])
         target, context = _transform(
-            rect, scale, padding=padding,
+            rect, scale_x, scale_y, padding=padding,
             image_width=iw, image_height=ih)
         fname = record["crop_image"]
         if (not isinstance(fname, str)
@@ -393,10 +537,11 @@ def verify_regions(bundle_dir: str, regions_dir: str, *,
             raise RegionError("derived crop does not reproduce exact canvas pixels")
         expected_fields = {
             "rect_pbir": rect, "visual_type": visuals[0].get("visual_type"),
-            "z_order": visuals[0]["position"].get("z"),
+            "z_order": z_order,
             "target_bbox_px": target, "context_bbox_px": context,
             "crop_pixels": [width, height], "source_canvas_pixels": [iw, ih],
-            "canvas_pbir": list(page["canvas"]), "effective_scale": str(scale),
+            "canvas_pbir": list(page["canvas"]),
+            "effective_scale": format_effective_scale(scale_x, scale_y),
             "source_canvas_sha256": authority["review_images"][page_id]["sha256"],
             "crop_sha256": digest(path),
             "clip_proof": "exact_unfiltered_pixel_rows",

@@ -239,7 +239,56 @@ def _page_edits(page: dict, defects: list[dict]) -> tuple[list[dict], list[dict]
                 return _edits(page, original, original, explanations), [
                     *held, _issue(pid, f"proposed grid would increase overlap {a}/{b}")]
 
-    return _edits(page, original, updated, explanations), held
+    raw_edits = _edits(page, original, updated, explanations)
+    # Translate any grouped-visual geometry edits from canvas-space back to
+    # source-local PBIR coordinates (holding if out of parent group bounds).
+    visuals_by_id = {
+        v["visual"]: v
+        for v in page.get("visuals", [])
+        if isinstance(v, dict) and isinstance(v.get("visual"), str)
+    }
+    safe_edits: list[dict] = []
+    grouped_pending: dict[str, list[dict]] = {}
+    for edit in raw_edits:
+        vid = edit["visual"]
+        meta = visuals_by_id.get(vid, {})
+        if edit["op"] in ("spacing.adjust", "chart.resize") and meta.get("parent_group"):
+            grouped_pending.setdefault(vid, []).append(edit)
+        else:
+            safe_edits.append(edit)
+    for vid, g_edits in grouped_pending.items():
+        meta = visuals_by_id[vid]
+        parent_id = meta.get("parent_group")
+        local_rect = _rect(meta.get("local_position"))
+        parent_rect = _rect(visuals_by_id.get(parent_id, {}).get("position"))
+        if local_rect is None or parent_rect is None:
+            held.append(_issue(
+                pid, f"grouped visual {vid} lacks verified local/parent bounds"))
+            continue
+        trial = dict(local_rect)
+        translated = []
+        for edit in g_edits:
+            axis = edit["path"][-1]
+            if axis in ("x", "y"):
+                delta = float(edit["new"]) - float(edit["old"])
+                old_local = trial[axis]
+                new_local = round(old_local + delta, 4)
+                trial[axis] = new_local
+                translated.append({**edit, "old": old_local, "new": new_local})
+            else:
+                old_local = trial[axis]
+                new_local = float(edit["new"])
+                trial[axis] = new_local
+                translated.append({**edit, "old": old_local, "new": new_local})
+        if (trial["x"] < -_EPS or trial["y"] < -_EPS
+                or trial["width"] <= 0 or trial["height"] <= 0
+                or trial["x"] + trial["width"] > parent_rect["width"] + _EPS
+                or trial["y"] + trial["height"] > parent_rect["height"] + _EPS):
+            held.append(_issue(
+                pid, f"grouped visual {vid} reflow would exceed parent visualGroup bounds"))
+            continue
+        safe_edits.extend(translated)
+    return safe_edits, held
 
 
 def _edits(page: dict, before: dict, after: dict,
