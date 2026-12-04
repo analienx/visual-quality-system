@@ -1487,16 +1487,11 @@ def _handoff_stage(params: dict, state: dict, renders: str,
         from vqs.visual.qa_orchestrator import run_visual_qa
 
         class _PrecomputedPageReviewer:
-            _coordinator_prevalidated = True
-
             def __init__(self, observations: list[dict[str, Any]], source_reviewer: Any) -> None:
                 self._observations = observations
                 rev_mode = getattr(source_reviewer, "mode", None)
-                if isinstance(rev_mode, str) and rev_mode:
+                if rev_mode in ("page_composition", "legacy"):
                     self.mode = rev_mode
-                req = getattr(source_reviewer, "required_checks", None)
-                if req is not None:
-                    self.required_checks = req
 
             def review(self, _bundle_dir: str) -> dict[str, Any]:
                 return {"observations": list(self._observations)}

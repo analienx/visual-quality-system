@@ -234,16 +234,19 @@ def test_r03_coordinator_runs_intelligent_visual_qa_and_seals_evidence(
         reviewer_id = "independent-page-reviewer"
 
         def review(self, bundle_dir: str) -> dict:
+            from vqs.review.muse import PAGE_COMPOSITION_CHECKS
+
             authority = verify_bundle(bundle_dir)
             return {
                 "observations": [
                     {
                         "page_id": pid,
-                        "check": "page_hierarchy",
+                        "check": chk,
                         "verdict": "pass",
-                        "detail": {"location_and_reason": "Whole-page hierarchy verified cleanly."},
+                        "detail": {"location_and_reason": f"Whole-page {chk} verified cleanly."},
                     }
                     for pid in authority["pages"]
+                    for chk in PAGE_COMPOSITION_CHECKS
                 ],
             }
 
@@ -666,11 +669,9 @@ def test_r09_viewport_contradiction_and_unproven_none_viewport_refuse_reuse(
 def test_s01_coordinator_blocks_uncalibrated_renders_and_injected_qa_exception(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ):
-    from tests.test_u6_reviewer import _run_review, _SyntheticReviewer
+    from tests.test_u6_reviewer import _composition_pass, _run_review, _SyntheticReviewer
 
-    reviewer = _SyntheticReviewer(observations=[
-        {"page_id": "P1", "check": "synthetic-layout-reviewed", "verdict": "pass"},
-    ])
+    reviewer = _SyntheticReviewer(observations=_composition_pass("P1"))
 
     # 1. Uncalibrated raw-window capture (no verified canvas for visual crops) MUST block!
     env_uncal = _run_review(
@@ -827,16 +828,19 @@ def test_s03_positive_end_to_end_spacing_repair_loop_and_specialist_success(
         reviewer_id = "independent-e2e-reviewer"
 
         def review(self, bundle_dir: str) -> dict:
+            from vqs.review.muse import PAGE_COMPOSITION_CHECKS
+
             authority = verify_bundle(bundle_dir)
             return {
                 "observations": [
                     {
                         "page_id": pid,
-                        "check": "page_hierarchy",
+                        "check": chk,
                         "verdict": "pass",
-                        "detail": {"location_and_reason": "Whole-page composition verified clean."},
+                        "detail": {"location_and_reason": f"Whole-page {chk} verified clean."},
                     }
                     for pid in authority["pages"]
+                    for chk in PAGE_COMPOSITION_CHECKS
                 ],
             }
 
@@ -1362,7 +1366,8 @@ def test_t01_self_minted_and_tampered_capture_receipts_never_certify_freshness(
             run_id=f"t01-{bad_case}",
             pid=4242,
             reviewer=_SyntheticReviewer(observations=[
-                {"page_id": "P1", "check": "synthetic-layout", "verdict": "pass"},
+                {"page_id": "P1", "check": chk, "verdict": "pass"}
+                for chk in PAGE_COMPOSITION_CHECKS
             ]),
         )
         handoff = next(s for s in env["stages"] if s["stage"] == "handoff")
@@ -1505,5 +1510,136 @@ def test_t02_page_review_coverage_validation_negative_controls_and_positive_pass
     assert pos_cov["visual_acceptance"] == "pass"
     assert res_pos["unified_findings"]["status"] == "clean"
     assert res_pos["status"] == "clean"
+
+
+def test_t02_coordinator_blocks_arbitrary_check_and_accepts_complete_composition(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    """T02 residual: standard coordinator refuses arbitrary checks (and self-declared required_checks)."""
+    from tests.test_u6_reviewer import _composition_pass, _run_review, _SyntheticReviewer
+
+    # 1. Exact GPT-6.2 probe: generic reviewer emitting only {"page_id": "P1", "check": "unrelated_note", "verdict": "pass"}
+    #    MUST block through standard coordinator!
+    bad_rev = _SyntheticReviewer(observations=[
+        {"page_id": "P1", "check": "unrelated_note", "verdict": "pass"},
+    ])
+    env_bad = _run_review(tmp_path / "arb", monkeypatch, bad_rev, "t02-coord-arb")
+    handoff_bad = next(s for s in env_bad["stages"] if s["stage"] == "handoff")
+    assert handoff_bad["status"] == "blocked"
+    assert env_bad["summary"]["visual_acceptance"]["status"] == "blocked"
+    assert env_bad["verdict"] == "blocked"
+    qa_doc = json.loads((tmp_path / "arb" / "runs" / "t02-coord-arb" / "visual-qa.json").read_text(encoding="utf-8"))
+    assert any(m["stage"] == "page_composition_review" for m in qa_doc["coverage"]["mandatory_missing"])
+    assert qa_doc["coverage"]["page_composition_coverage"]["page_sweep_covered"] is False
+
+    # 2. Self-declared required_checks on custom reviewer CANNOT weaken the contract!
+    bad_rev_declared = _SyntheticReviewer(observations=[
+        {"page_id": "P1", "check": "unrelated_note", "verdict": "pass"},
+    ])
+    bad_rev_declared.required_checks = ("unrelated_note",)  # type: ignore[attr-defined]
+    env_decl = _run_review(tmp_path / "decl", monkeypatch, bad_rev_declared, "t02-coord-decl")
+    handoff_decl = next(s for s in env_decl["stages"] if s["stage"] == "handoff")
+    assert handoff_decl["status"] == "blocked"
+    assert env_decl["summary"]["visual_acceptance"]["status"] == "blocked"
+    assert env_decl["verdict"] == "blocked"
+
+    # 3. Complete PAGE_COMPOSITION_CHECKS through standard coordinator -> PASS!
+    good_rev = _SyntheticReviewer(observations=_composition_pass("P1"))
+    env_ok = _run_review(tmp_path / "ok", monkeypatch, good_rev, "t02-coord-ok")
+    handoff_ok = next(s for s in env_ok["stages"] if s["stage"] == "handoff")
+    assert handoff_ok["status"] == "pass"
+    assert env_ok["summary"]["visual_acceptance"]["status"] == "pass"
+    assert env_ok["verdict"] == "pass"
+
+
+def test_t02_legacy_matrix_free_not_applicable_passes_and_invalid_na_blocks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    """T02 compatibility: source-verified matrix-free N/A passes; invalid N/A blocks."""
+    import shutil
+
+    from tests.test_u6_reviewer import (
+        FIXTURES,
+        _align_u6_layout,
+        _desktop_config,
+        _ready,
+        _run_review,
+        _stub_capture,
+        _SyntheticReviewer,
+        _unmix_typography,
+    )
+    from vqs.review.muse import CHECKS as LEGACY_CHECKS
+
+    # 1. Positive matrix-free legacy review: 6 checks PASS + table_matrix_overflow=not_applicable!
+    legacy_obs = [
+        {
+            "page_id": "P1",
+            "check": chk,
+            "verdict": "not_applicable" if chk == "table_matrix_overflow" else "pass",
+        }
+        for chk in LEGACY_CHECKS
+    ]
+    legacy_rev = _SyntheticReviewer(observations=legacy_obs)
+    legacy_rev.mode = "legacy"  # type: ignore[attr-defined]
+    env_ok = _run_review(tmp_path / "leg_ok", monkeypatch, legacy_rev, "t02-legacy-ok")
+    handoff_ok = next(s for s in env_ok["stages"] if s["stage"] == "handoff")
+    assert handoff_ok["status"] == "pass"
+    assert env_ok["summary"]["visual_acceptance"]["status"] == "pass"
+    assert env_ok["verdict"] == "pass"
+    qa_ok = json.loads((tmp_path / "leg_ok" / "runs" / "t02-legacy-ok" / "visual-qa.json").read_text(encoding="utf-8"))
+    assert qa_ok["coverage"]["page_composition_coverage"]["verified_not_applicable"] == [["P1", "table_matrix_overflow"]]
+    assert qa_ok["unified_findings"]["status"] == "clean"
+    assert qa_ok["coverage"]["visual_acceptance"] == "pass"
+    # Verify reviewer tally preserves N/A distinctly (NOT inflated into PASS count!).
+    rev_doc = json.loads((tmp_path / "leg_ok" / "runs" / "t02-legacy-ok" / "reviewer.json").read_text(encoding="utf-8"))
+    assert rev_doc["tally"]["pass"] == len(LEGACY_CHECKS) - 1
+    assert rev_doc["tally"]["not_applicable"] == 1
+
+    # 2. Invalid N/A on a non-matrix check (text_clipping) on matrix-free page -> BLOCKED!
+    bad_na_check = [
+        {
+            "page_id": "P1",
+            "check": chk,
+            "verdict": "not_applicable" if chk == "text_clipping" else "pass",
+        }
+        for chk in LEGACY_CHECKS
+    ]
+    bad_rev1 = _SyntheticReviewer(observations=bad_na_check)
+    bad_rev1.mode = "legacy"  # type: ignore[attr-defined]
+    env_bad1 = _run_review(tmp_path / "leg_bad_chk", monkeypatch, bad_rev1, "t02-legacy-bad-chk")
+    assert next(s for s in env_bad1["stages"] if s["stage"] == "handoff")["status"] == "blocked"
+    assert env_bad1["summary"]["visual_acceptance"]["status"] == "blocked"
+    assert env_bad1["verdict"] == "blocked"
+
+    # 3. Invalid N/A for table_matrix_overflow on a MATRIX-BEARING page -> BLOCKED!
+    mat_root = tmp_path / "leg_matrix"
+    rep_m = mat_root / "Live.Report"
+    mod_m = mat_root / "Live.SemanticModel"
+    shutil.copytree(FIXTURES / "mini_report", rep_m)
+    shutil.copytree(FIXTURES / "mini_model", mod_m)
+    _unmix_typography(rep_m)
+    _align_u6_layout(rep_m)
+    # Turn cardx into a pivotTable so P1 IS matrix-bearing in PBIR inventory!
+    card_file = rep_m / "definition" / "pages" / "P1" / "visuals" / "cardx" / "visual.json"
+    card_doc = json.loads(card_file.read_text(encoding="utf-8"))
+    card_doc["visual"]["visualType"] = "pivotTable"
+    card_file.write_text(json.dumps(card_doc), encoding="utf-8")
+    _ready(monkeypatch)
+    _stub_capture(monkeypatch, calibrated_canvas=True)
+    env_bad2 = run_workflow(
+        report_dir=str(rep_m),
+        model_dir=str(mod_m),
+        mode="review",
+        scope="desktop",
+        config=_desktop_config(),
+        run_root=str(mat_root / "runs"),
+        run_id="t02-legacy-matrix-na",
+        pid=4242,
+        reviewer=legacy_rev,
+    )
+    assert next(s for s in env_bad2["stages"] if s["stage"] == "handoff")["status"] == "blocked"
+    assert env_bad2["summary"]["visual_acceptance"]["status"] == "blocked"
+    assert env_bad2["verdict"] == "blocked"
+
 
 

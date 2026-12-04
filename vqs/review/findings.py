@@ -59,6 +59,7 @@ def unify_findings(
     specialist_evidence: Mapping[str, Any] | None = None,
     specialist_observations: Sequence[Mapping[str, Any]] | None = None,
     page_composition_observations: Sequence[Mapping[str, Any]] | None = None,
+    verified_na_keys: set[tuple[str, str]] | None = None,
 ) -> dict[str, Any]:
     """Deduplicate and correlate findings across all VQS review passes."""
     merged: dict[str, dict[str, Any]] = {}
@@ -424,6 +425,11 @@ def unify_findings(
             pid = obs.get("page_id")
             page_id = pid if isinstance(pid, str) and pid else "*"
             check = str(obs.get("check") or "page_composition")
+            if verdict == "not_applicable":
+                if verified_na_keys is not None and (page_id, check) in verified_na_keys:
+                    # Source-verified matrix-free N/A: covered, neither PASS nor defect.
+                    continue
+                verdict = "blocked"
             detail_obj = obs.get("detail") if isinstance(obs.get("detail"), Mapping) else {}
             sev = (
                 "fail" if verdict == "fail"

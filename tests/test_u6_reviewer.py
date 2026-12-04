@@ -440,12 +440,19 @@ def _stages(envelope: dict) -> dict:
     return {entry["stage"]: entry for entry in envelope["stages"]}
 
 
+def _composition_pass(page_id: str = "P1") -> list[dict]:
+    from vqs.review.muse import PAGE_COMPOSITION_CHECKS
+
+    return [
+        {"page_id": page_id, "check": chk, "verdict": "pass"}
+        for chk in PAGE_COMPOSITION_CHECKS
+    ]
+
+
 def test_coordinator_handoff_calls_configured_reviewer(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Runtime handoff packs, calls the port, and seals reviewer evidence."""
-    reviewer = _SyntheticReviewer(observations=[
-        {"page_id": "P1", "check": "synthetic-layout-reviewed",
-         "verdict": "pass"}])
+    reviewer = _SyntheticReviewer(observations=_composition_pass("P1"))
     envelope = _run_review(tmp_path, monkeypatch, reviewer, "u6-ok")
     stages = _stages(envelope)
     assert stages["readiness"]["status"] == "pass"
@@ -481,6 +488,7 @@ def test_coordinator_reviewer_fail_fails_acceptance_not_execution(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Reviewer-found defects extend remaining findings; stages stay green."""
     reviewer = _SyntheticReviewer(observations=[
+        *_composition_pass("P1"),
         {"page_id": "P1", "check": "synthetic-visual-overlap",
          "verdict": "fail"}])
     envelope = _run_review(tmp_path, monkeypatch, reviewer, "u6-fail")
@@ -494,8 +502,7 @@ def test_coordinator_reviewer_fail_fails_acceptance_not_execution(
 
 
 def test_coordinator_review_blocks_when_source_model_is_unbound(tmp_path, monkeypatch):
-    reviewer = _SyntheticReviewer(observations=[
-        {"page_id": "P1", "check": "synthetic-layout-reviewed", "verdict": "pass"}])
+    reviewer = _SyntheticReviewer(observations=_composition_pass("P1"))
     envelope = _run_review(tmp_path, monkeypatch, reviewer, "u6-missing-model", bind_model=False)
     assert _stages(envelope)["handoff"]["status"] == "pass"
     assert envelope["verdict"] == "blocked"

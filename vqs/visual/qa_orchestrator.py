@@ -228,23 +228,43 @@ def _resolve_required_page_checks(
     *,
     required_page_checks: Sequence[str] | None,
     enable_muse_page_composition: bool,
+    observations_payload: Any = None,
 ) -> tuple[str, ...]:
+    """Resolve the trusted minimum whole-page check contract (T02).
+
+    Never allows an empty check set or arbitrary self-declared check names to
+    substitute for ``PAGE_COMPOSITION_CHECKS`` or the equivalent full 7-check
+    legacy sweep (``LEGACY_MUSE_CHECKS``).
+    """
     from ..review.muse import CHECKS as LEGACY_MUSE_CHECKS
     from ..review.muse import PAGE_COMPOSITION_CHECKS
 
     if required_page_checks is not None:
-        return tuple(c.strip() for c in required_page_checks if isinstance(c, str) and c.strip())
-    if enable_muse_page_composition or getattr(effective_page_reviewer, "mode", None) == "page_composition":
+        cleaned = tuple(c.strip() for c in required_page_checks if isinstance(c, str) and c.strip())
+        cleaned_set = set(cleaned)
+        if not (set(PAGE_COMPOSITION_CHECKS).issubset(cleaned_set)
+                or set(LEGACY_MUSE_CHECKS).issubset(cleaned_set)):
+            raise ReviewError(
+                "required_page_checks must include all PAGE_COMPOSITION_CHECKS "
+                "or all equivalent legacy CHECKS"
+            )
+        return cleaned
+    rev_mode = getattr(effective_page_reviewer, "mode", None)
+    if enable_muse_page_composition or rev_mode == "page_composition":
         return PAGE_COMPOSITION_CHECKS
-    if getattr(effective_page_reviewer, "mode", None) == "legacy":
+    if rev_mode == "legacy":
         return LEGACY_MUSE_CHECKS
-    declared = getattr(effective_page_reviewer, "required_checks", None)
-    if isinstance(declared, Sequence) and not isinstance(declared, (str, bytes)):
-        cleaned = tuple(c.strip() for c in declared if isinstance(c, str) and c.strip())
-        if cleaned:
-            return cleaned
-    if getattr(effective_page_reviewer, "_coordinator_prevalidated", False) is True:
-        return ()
+    # Generic/custom reviewer: accept either the canonical page-composition contract
+    # or an explicitly complete equivalent legacy 7-check sweep — never arbitrary checks.
+    if isinstance(observations_payload, Mapping):
+        obs_list = observations_payload.get("observations")
+        if isinstance(obs_list, list):
+            observed_checks = {
+                item.get("check") for item in obs_list
+                if isinstance(item, Mapping) and isinstance(item.get("check"), str)
+            }
+            if set(LEGACY_MUSE_CHECKS).issubset(observed_checks):
+                return LEGACY_MUSE_CHECKS
     return PAGE_COMPOSITION_CHECKS
 
 
@@ -411,11 +431,13 @@ def run_visual_qa(
         # for every entry path. Empty, partial, malformed, duplicate, or arbitrary-check
         # observations NEVER certify acceptance or set page_sweep_covered=True.
         page_sweep_verified = False
+        verified_na_keys: set[tuple[str, str]] = set()
         page_composition_coverage: dict[str, Any] = {
             "verified": False,
             "expected_pages": [],
             "reviewed_pages": [],
             "required_checks": [],
+            "verified_not_applicable": [],
             "page_sweep_covered": False,
         }
         effective_page_reviewer = page_reviewer
@@ -425,25 +447,35 @@ def run_visual_qa(
             effective_page_reviewer = MuseVisionReviewer(mode="page_composition")
         if effective_page_reviewer is not None and bundle_dir is not None and pixel_audit is not None:
             expected_pages = list(authority.get("pages") or [])
-            req_checks = _resolve_required_page_checks(
-                effective_page_reviewer,
-                required_page_checks=required_page_checks,
-                enable_muse_page_composition=enable_muse_page_composition,
-            )
             page_composition_coverage["expected_pages"] = expected_pages
-            page_composition_coverage["required_checks"] = list(req_checks)
             try:
                 page_review_out = effective_page_reviewer.review(str(bundle_dir))
+                req_checks = _resolve_required_page_checks(
+                    effective_page_reviewer,
+                    required_page_checks=required_page_checks,
+                    enable_muse_page_composition=enable_muse_page_composition,
+                    observations_payload=page_review_out,
+                )
+                page_composition_coverage["required_checks"] = list(req_checks)
                 validated_obs = validate_observations(
                     page_review_out,
                     expected_pages,
-                    required_checks=req_checks or None,
+                    required_checks=req_checks,
+                    bundle_dir=bundle_dir,
                 )
                 page_composition_observations = validated_obs
+                verified_na_keys = {
+                    (item["page_id"], item["check"])
+                    for item in validated_obs
+                    if item["verdict"] == "not_applicable"
+                }
                 page_sweep_verified = True
                 page_composition_coverage["verified"] = True
                 page_composition_coverage["reviewed_pages"] = sorted(
                     {item["page_id"] for item in validated_obs}
+                )
+                page_composition_coverage["verified_not_applicable"] = sorted(
+                    [pid, chk] for pid, chk in verified_na_keys
                 )
                 page_composition_coverage["page_sweep_covered"] = True
                 executed_stages.append("page_composition_review")
@@ -498,6 +530,7 @@ def run_visual_qa(
         specialist_evidence=specialist_evidence,
         specialist_observations=specialist_observations,
         page_composition_observations=page_composition_observations,
+        verified_na_keys=verified_na_keys,
     )
     executed_stages.append("unified_findings")
 

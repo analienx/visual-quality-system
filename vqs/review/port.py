@@ -126,11 +126,48 @@ def resolve_specialist_provider(spec: Any) -> Any | None:
     return provider
 
 
+_MATRIX_VISUAL_TYPES = frozenset({"table", "tableex", "matrix", "pivottable"})
+
+
+def verify_neutral_observations(
+    observations: list[dict[str, Any]],
+    bundle_dir: str | Path,
+) -> list[dict[str, Any]]:
+    """Verify ``not_applicable`` observations against sealed PBIR inventory.
+
+    A neutral result is valid ONLY for ``table_matrix_overflow`` on a page whose
+    source-bound ``inventory.json`` contains no table, matrix, or pivotTable.
+    Rejects ``not_applicable`` on matrix-bearing pages or any other check.
+    """
+    neutral = [item for item in observations if item.get("verdict") == "not_applicable"]
+    if not neutral:
+        return []
+    try:
+        inventory = json.loads(
+            (Path(bundle_dir) / "inventory.json").read_text(encoding="utf-8")
+        )
+        indexed = {page["id"]: page for page in inventory["pages"]}
+        for item in neutral:
+            visuals = indexed[item["page_id"]]["visuals"]
+            if (item["check"] != "table_matrix_overflow"
+                    or not isinstance(visuals, list)
+                    or any(str(visual["visual_type"]).casefold()
+                           in _MATRIX_VISUAL_TYPES
+                           for visual in visuals)):
+                raise ValueError("neutral result conflicts with PBIR")
+    except (OSError, KeyError, TypeError, ValueError) as exc:
+        raise ReviewError(
+            "not_applicable requires a verified matrix-free page"
+        ) from exc
+    return neutral
+
+
 def _check_observations(
     payload: Any,
     pages: list[str],
     *,
     required_checks: Sequence[str] | None = None,
+    bundle_dir: str | Path | None = None,
 ) -> list[dict]:
     """Validate typed observations and full page/check coverage; ReviewError on breach."""
     if not isinstance(payload, dict):
@@ -167,15 +204,24 @@ def _check_observations(
     if unreviewed_pages:
         raise ReviewError("reviewer omitted required page observations: "
                           + ", ".join(sorted(unreviewed_pages)))
+    verified_na_by_page: dict[str, set[str]] = {pid: set() for pid in pages}
+    if any(item["verdict"] == "not_applicable" for item in clean):
+        if bundle_dir is not None:
+            for item in verify_neutral_observations(clean, bundle_dir):
+                verified_na_by_page[item["page_id"]].add(item["check"])
+        elif required_checks:
+            raise ReviewError("not_applicable requires a verified matrix-free page")
     if required_checks:
         req = tuple(c.strip() for c in required_checks if isinstance(c, str) and c.strip())
         if req:
-            evaluated_by_page: dict[str, set[str]] = {pid: set() for pid in pages}
+            covered_by_page: dict[str, set[str]] = {
+                pid: set(verified_na_by_page[pid]) for pid in pages
+            }
             for item in clean:
                 if item["verdict"] in ("pass", "fail", "blocked"):
-                    evaluated_by_page[item["page_id"]].add(item["check"])
+                    covered_by_page[item["page_id"]].add(item["check"])
             for pid in pages:
-                missing = [chk for chk in req if chk not in evaluated_by_page[pid]]
+                missing = [chk for chk in req if chk not in covered_by_page[pid]]
                 if missing:
                     raise ReviewError(
                         f"reviewer omitted required check(s) on {pid}: "
@@ -236,25 +282,7 @@ def review_bundle(*, bundle_dir: str, reviewer: Any, reviewer_id: str,
     # A neutral result is valid only for a matrix check on a page whose
     # source-bound inventory contains no table/matrix. Do not trust a model
     # or external reviewer to declare its own N/A without source proof.
-    neutral = [item for item in observations
-               if item["verdict"] == "not_applicable"]
-    if neutral:
-        try:
-            inventory = json.loads(
-                (Path(bundle_dir) / "inventory.json").read_text(
-                    encoding="utf-8"))
-            indexed = {page["id"]: page for page in inventory["pages"]}
-            for item in neutral:
-                visuals = indexed[item["page_id"]]["visuals"]
-                if (item["check"] != "table_matrix_overflow"
-                        or not isinstance(visuals, list)
-                        or any(str(visual["visual_type"]).casefold()
-                               in {"table", "matrix", "pivottable"}
-                               for visual in visuals)):
-                    raise ValueError("neutral result conflicts with PBIR")
-        except (OSError, KeyError, TypeError, ValueError) as exc:
-            raise ReviewError(
-                "not_applicable requires a verified matrix-free page") from exc
+    neutral = verify_neutral_observations(observations, bundle_dir)
     # Preserve the existing three-key tally for consumers with no N/A.
     tally = {verdict: sum(1 for item in observations
                           if item["verdict"] == verdict)
