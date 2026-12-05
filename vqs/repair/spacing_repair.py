@@ -25,7 +25,13 @@ from itertools import islice, pairwise
 from pathlib import Path
 from typing import Any
 
-from ..visual.spacing_audit import _role, audit_report_spacing, audit_spacing
+from ..visual.spacing_audit import (
+    _audit_composition,
+    _load_tmdl_measure_formats,
+    _read_composition,
+    _role,
+    audit_spacing,
+)
 
 _RECT = ("x", "y", "width", "height")
 _EPS = 0.01
@@ -925,13 +931,27 @@ def build_spacing_plan(
     policy: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Audit a PBIR report and build an allowlisted, objectively verified spacing repair plan."""
-    from ..pbir import read_report_files
-    from ..visual.composition import composition_facts
+    from ..pbir import source_digest
 
     report_path = Path(report)
-    found = read_report_files(report_path)
-    pages = composition_facts(found)
-    audit = audit_report_spacing(report_path, policy=policy)
+    digest = source_digest(report_path)
+    pages = _read_composition(report_path)
+    audit = _audit_composition(
+        pages, digest, _load_tmdl_measure_formats(report_path), policy=policy,
+    )
+    result = _build_spacing_plan_from_audit(pages, audit, policy=policy)
+    if source_digest(report_path) != digest:
+        raise ValueError("report source changed during spacing repair planning")
+    return result
+
+
+def _build_spacing_plan_from_audit(
+    pages: list[dict[str, Any]],
+    audit: dict[str, Any],
+    *,
+    policy: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Pure solver over the current caller-owned source facts, not an authority API."""
     edits, held = solve_spacing_repairs(
         pages, audit, policy=policy, source_sha256=audit["source_sha256"],
     )

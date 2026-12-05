@@ -23,7 +23,7 @@
 | WP-65 | [#210](https://github.com/analienx/visual-quality-system/issues/210) | WP-64 | [Draft PR #211](https://github.com/analienx/visual-quality-system/pull/211), exact measurement reuse and no-visible-effect guard tested; prerequisite verification pending |
 | WP-66 | [#212](https://github.com/analienx/visual-quality-system/issues/212) | WP-65 | [Draft PR #213](https://github.com/analienx/visual-quality-system/pull/213), padding-aware source proof, content-preserving peer sizing, private export hardening; ca3d9dd default static integration failed hosted compatibility and is reverted on WP-67 |
 
-| WP-67 | [#214](https://github.com/analienx/visual-quality-system/issues/214) | WP-66 | Consolidated lean candidate: legacy compatibility restored in code; measured batched execution and two-report source spacing pilot; native/interface review pending |
+| WP-67 | [#214](https://github.com/analienx/visual-quality-system/issues/214) | WP-66 | Consolidated lean candidate: legacy compatibility green at 00bfebd; measured batched execution, single-read metadata and shared source analysis with exact output equality, two-report source spacing pilot; native/interface review pending |
 
 All require independent review. No new release, native acceptance, or measured token/capture savings are claimed.
 

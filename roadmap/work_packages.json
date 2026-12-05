@@ -1126,6 +1126,12 @@
       "lane": "repair-engine",
       "owned_paths": [
         "vqs/repair/execute.py",
+        "vqs/pbir.py",
+        "vqs/repair/spacing_repair.py",
+        "vqs/visual/spacing_audit.py",
+        "vqs/visual/qa_orchestrator.py",
+        "tests/test_lean_spacing_source.py",
+        "tests/test_lean_pbir_reader.py",
         "vqs/coordinator.py",
         "tests/test_lean_batch.py",
         "tests/test_wp66_agent_workflow.py",
@@ -1148,7 +1154,7 @@
       "pull_request": 215,
       "verified_commit": null,
       "evidence_uri": null,
-      "blocker": "Source-only measured executor improvement and targeted spacing pilot. Independent review, explicit design interface approval, native two-report benchmark and host-agent token telemetry remain outstanding."
+      "blocker": "Source-only measured executor and shared-analysis improvements; 00bfebd hosted compatibility passed; two-report source spacing pilot. Independent review, explicit design interface approval, native two-report benchmark and host-agent token telemetry remain outstanding."
     }
   ],
   "first_ready_package": "WP-00",

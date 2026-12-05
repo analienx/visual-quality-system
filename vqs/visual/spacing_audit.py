@@ -1032,6 +1032,14 @@ def _load_tmdl_measure_formats(report_path: Path) -> dict[str, str]:
     return formats
 
 
+def _read_composition(report_path: Path) -> list[dict[str, Any]]:
+    """One invocation-local PBIR composition read; not a persistent cache."""
+    from ..pbir import read_report_files
+    from .composition import composition_facts
+
+    return composition_facts(read_report_files(report_path))
+
+
 def audit_report_spacing(
     report: str | Path,
     *,
@@ -1046,19 +1054,35 @@ def audit_report_spacing(
     reports explicit ``fidelity_coverage`` so unchecked DAX bounds are never
     silently omitted.
     """
-    from ..pbir import read_report_files, source_digest
-    from .composition import composition_facts
+    from ..pbir import source_digest
 
     report_path = Path(report)
-    found = read_report_files(report_path)
+    pages = _read_composition(report_path)
     digest = source_digest(report_path)
-    pages = composition_facts(found)
+    local_formats = (_load_tmdl_measure_formats(report_path)
+                     if measure_formats is None else {})
+    return _audit_composition(
+        pages, digest, local_formats, policy=policy,
+        data_bounds=data_bounds, measure_formats=measure_formats,
+    )
+
+
+def _audit_composition(
+    pages: list[dict[str, Any]],
+    digest: str,
+    local_formats: Mapping[str, str],
+    *,
+    policy: Mapping[str, Any] | None = None,
+    data_bounds: Mapping[tuple[str, str], Mapping[str, float]] | None = None,
+    measure_formats: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    """Evaluate the same private source facts with explicit fidelity provenance."""
     if measure_formats is not None:
         effective_formats = dict(measure_formats)
         formats_source = "explicit"
         formats_prov = "caller_supplied_unbound"
     else:
-        effective_formats = _load_tmdl_measure_formats(report_path)
+        effective_formats = dict(local_formats)
         formats_source = "tmdl_local_model" if effective_formats else "not_supplied"
         formats_prov = "tmdl_local_source_bound" if effective_formats else "not_supplied"
     result = audit_spacing(
