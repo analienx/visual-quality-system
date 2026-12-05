@@ -621,6 +621,63 @@ def solve_spacing_repairs(
             previous = basis_map.get(key)
             basis_map[key] = incoming if previous in (None, incoming) else "advisory"
 
+        # First try coupled leading-edge translations on complete ungrouped
+        # peer components. Existing integer anchors outrank fractional ones;
+        # modal support and minimal movement break ties. Never invent a grid.
+        # The existing page-level guard remains the authority, not the score.
+        if len(original) <= _MAX_OPTIMIZER_VISUALS and not any(v.get("parent_group") for v in meta.values()):
+            for edge, axis in (("left", "x"), ("top", "y")):
+                adjacency: dict[str, set[str]] = {}
+                for f in page_findings:
+                    m = f.get("measured_discrepancy")
+                    if not isinstance(m, Mapping):
+                        continue
+                    a, b = m.get("anchor_visual"), f.get("visual_id")
+                    if (f.get("subtype") != "edge_alignment_drift" or m.get("edge") != edge
+                            or not isinstance(a, str) or not isinstance(b, str)
+                            or a not in original or b not in original
+                            or _role(meta[a].get("type")) not in ("card", "chart", "table")
+                            or _role(meta[a].get("type")) != _role(meta[b].get("type"))):
+                        continue
+                    adjacency.setdefault(a, set()).add(b)
+                    adjacency.setdefault(b, set()).add(a)
+                while adjacency:
+                    component: set[str] = set()
+                    stack = [min(adjacency)]
+                    while stack:
+                        vid = stack.pop()
+                        if vid in component:
+                            continue
+                        component.add(vid)
+                        stack.extend(sorted(adjacency.pop(vid, ()), reverse=True))
+                    if len(component) < 3:
+                        continue
+                    values = [float(updated[v][axis]) for v in sorted(component)]
+                    if max(values) - min(values) > 8.0:
+                        continue
+                    counts = Counter(values)
+                    targets = sorted(counts, key=lambda val: (
+                        not val.is_integer(), -counts[val], sum(abs(val-x) for x in values), val))
+                    # Try the best few existing anchors only; refuse any
+                    # candidate that moves an integer coordinate off-grid.
+                    for target in targets[:3]:
+                        if not target.is_integer() and any(x.is_integer() for x in values):
+                            continue
+                        trial = copy.deepcopy(updated)
+                        touched = []
+                        for v in sorted(component):
+                            if abs(float(updated[v][axis]) - target) >= _EPS:
+                                trial[v][axis] = _as_type(original[v][axis], target)
+                                touched.append(v)
+                        if (touched and _invariants_hold(original, trial, float(pw), float(ph))[0]
+                                and _layout_improves(page, updated, trial, policy=policy,
+                                                     source_sha256=source_sha256, require_strict=True)[0]):
+                            updated = trial
+                            for v in touched:
+                                reasons[(v, axis)] = f"align coupled {edge} edges to existing anchor {target:g}"
+                                edit_basis[(v, axis)] = "advisory"
+                            break
+
         # 1. Edge alignment drift (left/top/right/bottom snap within <= 8px).
         for f in page_findings:
             if f.get("subtype") != "edge_alignment_drift":
@@ -645,6 +702,11 @@ def solve_spacing_repairs(
             target_px = edge_value(updated[vid])
             if abs(anchor_px - target_px) < _EPS:
                 continue
+            # Audit orientation is deterministic but is not repair authority.
+            # Prefer an existing integral edge over a fractional edge.
+            if not float(anchor_px).is_integer() and float(target_px).is_integer():
+                vid, anchor = anchor, vid
+                anchor_px, target_px = target_px, anchor_px
             # For aligned same-type peers, prefer expanding the smaller
             # trailing edge over shrinking the larger. No new query/format
             # changes; the whole-page proof must still strictly improve.
@@ -672,6 +734,9 @@ def solve_spacing_repairs(
                         and updated[other][orth] < updated[peer][orth] + updated[peer][orth_size]
                         for other in (vid, anchor)):
                         continue
+                    if float(edge_value(updated[peer])).is_integer() and not float(high).is_integer():
+                        touched = []
+                        break
                     growth[peer][dim] = _as_type(original[peer][dim], high - growth[peer][start_axis])
                     touched.append(peer)
                 if (touched and _invariants_hold(original, growth, float(pw), float(ph))[0]
@@ -728,7 +793,7 @@ def solve_spacing_repairs(
             if ok:
                 updated = trial
                 for ax in touched_axes:
-                    reasons[(vid, ax)] = f"snap {edge} edge drift to {meas.get('anchor_visual')}"
+                    reasons[(vid, ax)] = f"snap {edge} edge drift to {anchor}"
                     _record_basis((vid, ax), f)
             else:
                 item = {"page": pid, "visual": vid, "subtype": "edge_alignment_drift", "reason": why}
@@ -796,6 +861,11 @@ def solve_spacing_repairs(
             if len(peer_ids) < 3:
                 continue
             peer_ids.sort(key=lambda v: float(updated[v][pos_key]))
+            if any(float(updated[a][pos_key]) + float(updated[a][size_key])
+                   > float(updated[b][pos_key]) + _EPS for a, b in pairwise(peer_ids)):
+                held.append({"page": pid, "visuals": peer_ids, "subtype": f.get("subtype"),
+                             "axis": axis, "reason": "gutter chain is no longer a non-overlapping stack"})
+                continue
             start_anchor = float(updated[peer_ids[0]][pos_key])
             end_anchor = float(updated[peer_ids[-1]][pos_key]) + float(updated[peer_ids[-1]][size_key])
             total_span = sum(float(updated[v][size_key]) for v in peer_ids)

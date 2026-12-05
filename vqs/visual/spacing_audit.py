@@ -175,6 +175,16 @@ def _finding(
     }
 
 
+def _contiguous_gutter_chains(gaps: list[tuple[str, str, float]]) -> list[list[tuple[str, str, float]]]:
+    """Never join measured gaps across a skipped or overlapping neighbor."""
+    chains: list[list[tuple[str, str, float]]] = []
+    for gap in gaps:
+        if not chains or chains[-1][-1][1] != gap[0]:
+            chains.append([])
+        chains[-1].append(gap)
+    return chains
+
+
 def _check_outer_layout(
     page_id: str,
     canvas_w: float,
@@ -341,7 +351,9 @@ def _check_outer_layout(
             band.sort(key=lambda it: it["rect"]["x"])
             gaps: list[tuple[str, str, float]] = []
             for left_it, right_it in pairwise(band):
-                if _boxes_overlap(left_it["rect"], right_it["rect"]):
+                if (_boxes_overlap(left_it["rect"], right_it["rect"])
+                        or _overlap_1d(left_it["rect"]["y"], left_it["rect"]["bottom"],
+                                       right_it["rect"]["y"], right_it["rect"]["bottom"]) <= 0):
                     continue
                 gap = float(right_it["rect"]["x"] - left_it["rect"]["right"])
                 if gap < 0:
@@ -363,26 +375,29 @@ def _check_outer_layout(
                         measured={"axis": "horizontal", "gap_px": round(gap, 2), "min_gutter_px": min_gutter},
                         remediation_hint="Increase horizontal gutter between neighboring visuals.",
                     ))
-            if len(gaps) >= 2:
-                vals = [g[2] for g in gaps]
+            for chain in _contiguous_gutter_chains(gaps):
+                if len(chain) < 2:
+                    continue
+                chain_ids = [chain[0][0], *(g[1] for g in chain)]
+                vals = [g[2] for g in chain]
                 spread = max(vals) - min(vals)
                 row_gutter_records.append({
                     "group": group_name,
-                    "visuals": [it["visual"] for it in band],
+                    "visuals": chain_ids,
                     "gaps_px": [round(v, 2) for v in vals],
                 })
                 if spread > max_gutter_var + 1e-6:
                     subtype = "visual_group_gutter_inconsistency" if group_name else "gutter_inconsistency"
                     findings.append(_finding(
                         page_id=page_id,
-                        visual_id=band[0]["visual"],
-                        related_visuals=[it["visual"] for it in band[1:]],
+                        visual_id=chain_ids[0],
+                        related_visuals=chain_ids[1:],
                         category="outer_layout",
                         subtype=subtype,
                         severity=gutter_var_sev,
                         evidence_basis=gutter_var_basis,
                         detail=(
-                            f"Row gutters vary by {spread:.1f}px across {len(band)} visuals "
+                            f"Row gutters vary by {spread:.1f}px across {len(chain_ids)} visuals "
                             f"({[round(v, 1) for v in vals]})."
                         ),
                         measured={
@@ -466,7 +481,9 @@ def _check_outer_layout(
             cband.sort(key=lambda it: it["rect"]["y"])
             vgaps: list[tuple[str, str, float]] = []
             for top_it, bot_it in pairwise(cband):
-                if _boxes_overlap(top_it["rect"], bot_it["rect"]):
+                if (_boxes_overlap(top_it["rect"], bot_it["rect"])
+                        or _overlap_1d(top_it["rect"]["x"], top_it["rect"]["right"],
+                                       bot_it["rect"]["x"], bot_it["rect"]["right"]) <= 0):
                     continue
                 gap = float(bot_it["rect"]["y"] - top_it["rect"]["bottom"])
                 if gap < 0:
@@ -488,26 +505,29 @@ def _check_outer_layout(
                         measured={"axis": "vertical", "gap_px": round(gap, 2), "min_gutter_px": min_gutter},
                         remediation_hint="Increase vertical gutter between stacked visuals.",
                     ))
-            if len(vgaps) >= 2:
-                vals = [g[2] for g in vgaps]
+            for chain in _contiguous_gutter_chains(vgaps):
+                if len(chain) < 2:
+                    continue
+                chain_ids = [chain[0][0], *(g[1] for g in chain)]
+                vals = [g[2] for g in chain]
                 spread = max(vals) - min(vals)
                 col_gutter_records.append({
                     "group": group_name,
-                    "visuals": [it["visual"] for it in cband],
+                    "visuals": chain_ids,
                     "gaps_px": [round(v, 2) for v in vals],
                 })
                 if spread > max_gutter_var + 1e-6:
                     subtype = "visual_group_gutter_inconsistency" if group_name else "gutter_inconsistency"
                     findings.append(_finding(
                         page_id=page_id,
-                        visual_id=cband[0]["visual"],
-                        related_visuals=[it["visual"] for it in cband[1:]],
+                        visual_id=chain_ids[0],
+                        related_visuals=chain_ids[1:],
                         category="outer_layout",
                         subtype=subtype,
                         severity=gutter_var_sev,
                         evidence_basis=gutter_var_basis,
                         detail=(
-                            f"Column vertical gutters vary by {spread:.1f}px across {len(cband)} visuals "
+                            f"Column vertical gutters vary by {spread:.1f}px across {len(chain_ids)} visuals "
                             f"({[round(v, 1) for v in vals]})."
                         ),
                         measured={

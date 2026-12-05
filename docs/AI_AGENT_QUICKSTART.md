@@ -45,6 +45,39 @@ The wheel above is the supported user installation. Contributors who need to
 change VQS itself can install a checkout as described in [Contributing](../CONTRIBUTING.md);
 a checkout can contain unreleased behavior.
 
+### Unreleased contributor experiment: compact design feedback
+
+The lean-rebuild draft includes a **contributor-only** proof of the intended
+agent workflow. It is not the installed public CLI or MCP contract.
+
+On a fictional report fixture, from the development checkout with the pinned
+authoring CLI checked:
+
+```bash
+python scripts/lean_design_probe.py "C:/fixtures/Sales.Report" --out "C:/private/new-design-run" --repair
+```
+
+Omit `--repair` for a read-only proposal. Use a new private directory outside
+the report and semantic model. The probe prints a bounded compact result and
+keeps the original full QA, story triage, repair/verification records and
+source-bound plan locally. A verified candidate reports remaining source
+findings; a clean source spacing audit produces no candidate. Story decisions
+remain owner-dependent; inspect the full options before answering any.
+No provider, native capture or promotion is performed by this probe.
+A source-verified candidate is not rendered acceptance.
+
+On the four fictional Contoso/Manufacturing fixtures, the final compact
+projection occupied 1,339–2,521 UTF-8 bytes versus 13,945–62,314 bytes of
+corrected full QA. Three actual disposable candidates passed the pinned
+Microsoft authoring route and sealed source verification; the clean
+Manufacturing fixture required no geometry edit. These are source-only
+measurements, not actual token or screenshot savings.
+
+The stable `vqs fix` and `vqs visual-qa` interfaces are unchanged until the
+explicit design profile and compact CLI/MCP contract receive independent
+review. See #214 / #215. Do not treat the prototype as a second supported
+product interface.
+
 ## 2. Connect your agent (MCP is best; terminal also works)
 
 ### Agent supports local MCP tools
