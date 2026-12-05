@@ -340,7 +340,9 @@ def _bridge_payload(output: str) -> dict[str, Any]:
 def _capture_failed_pages(*, expected: list[str], initial: str,
                           initial_code: int, instance: dict[str, Any],
                           renders_path: Path, scale: int, wait_seconds: int,
-                          verify_identity: Any) -> tuple[dict[str, dict[str, str]],
+                          verify_identity: Any,
+                          initial_all_requested: bool = True,
+                          work: dict[str, int] | None = None) -> tuple[dict[str, dict[str, str]],
                                                         dict[str, Any]]:
     """Salvage successful all-page captures; retry ONLY failed pages.
 
@@ -373,7 +375,7 @@ def _capture_failed_pages(*, expected: list[str], initial: str,
             continue
         failure = failures.get(page_id, {})
         details[page_id] = {"status": "failed", "method": "screenshot",
-                            "attempts": 1, "error": failure}
+                            "attempts": int(initial_all_requested), "error": failure}
         if isinstance(failure, dict) and failure.get("retryable") is False:
             details[page_id]["reason"] = "non-retryable bridge error"
             continue
@@ -389,6 +391,8 @@ def _capture_failed_pages(*, expected: list[str], initial: str,
             if target.exists():
                 raise OSError(f"Unexpected stale retry image for {page_id}")
             started = time.monotonic()
+            if work is not None:
+                work["single_page_requests"] += 1
             try:
                 code, output = _bridge(
                     ["screenshot", page_id, "--pid", str(instance["pid"]),
@@ -414,7 +418,9 @@ def _capture_failed_pages(*, expected: list[str], initial: str,
                 if isinstance(result.get("viewport"), str):
                     mapping[page_id]["viewport"] = result["viewport"]
                 details[page_id].update(
-                    status="captured", method="screenshot-retry", error=None)
+                    status="captured",
+                    method=("screenshot" if not initial_all_requested and attempt == 1
+                            else "screenshot-retry"), error=None)
                 break
             error = result.get("error", {})
             if not isinstance(error, dict):
@@ -1080,7 +1086,7 @@ def capture(report: str, renders: str, pid: int | None = None,
     """
     from .evidence import png_size
     from .pbir import report_context, source_digest
-    from .powerbi.modeling import ModelingScope, compare_scope
+    from .powerbi.modeling import ModelBindingUnavailable, ModelingScope, compare_scope
 
     if state != "default":
         raise OSError(f"Saved-state {state!r} verification is unsupported; "
@@ -1130,6 +1136,13 @@ def capture(report: str, renders: str, pid: int | None = None,
     owned = False
     readiness_before: dict[str, Any] | None = None
     model_warmup: dict[str, Any] | None = None
+    # Diagnostic request accounting, not an authority receipt. The Bridge's
+    # internal screenshot attempts are opaque, so count actual CLI invocations
+    # and requested pages separately rather than inventing physical frames.
+    work = {"screenshot_all_requests": 0, "all_request_pages": 0,
+            "single_page_requests": 0, "warmup_requests": 0}
+    sealed = False
+    fresh_pages = carried_pages = 0
     try:
         # Resolve the port inside the try: a launcher/scope failure here
         # must still release the exclusive Desktop PID lease below.
@@ -1142,19 +1155,25 @@ def capture(report: str, renders: str, pid: int | None = None,
             if port is not None else (False, False)
         )
         if port is not None:
-            # Freshly opened PBIPs can initialize msmdsrv only after their
-            # first render. This narrow opt-in warmup is restricted to a
-            # run-owned disposable candidate AND VQS's own live port.
-            # Never drive user-owned Desktop or injected fake ports.
-            if owned and owned_candidate:
+            # First attempt the mandatory readiness proof. A healthy, bound
+            # model does not need a discarded screenshot. Only a narrowly
+            # identified uninitialized owned Desktop gets one warmup, never
+            # an injected port or a user-owned instance. No warmup image is
+            # accepted as post-readiness evidence.
+            try:
+                raw_readiness = _call_readiness(
+                    port, scope, bound_tables, require_full_model=needs_full_model)
+            except ModelBindingUnavailable:
+                if not (owned and owned_candidate):
+                    raise
+                work["warmup_requests"] += 1
                 model_warmup = _prime_owned_model(
                     report_path, instance, expected[0], scale,
                     wait_seconds, source_before)
+                raw_readiness = _call_readiness(
+                    port, scope, bound_tables, require_full_model=needs_full_model)
             readiness_before = _validated_readiness(
-                _call_readiness(
-                    port, scope, bound_tables,
-                    require_full_model=needs_full_model,
-                ),
+                raw_readiness,
                 requested_scope=scope,
                 expected_pid=int(instance["pid"]),
                 required_tables=bound_tables,
@@ -1236,6 +1255,8 @@ def capture(report: str, renders: str, pid: int | None = None,
                 raise OSError("Desktop target path changed during page retry")
 
         if plan["strategy"] == "full_capture":
+            work["screenshot_all_requests"] += 1
+            work["all_request_pages"] += len(expected)
             code, output = _bridge(
                 ["screenshot-all", "--pid", str(instance["pid"]),
                  "--output-dir", str(renders_path), "--scale", str(scale),
@@ -1244,7 +1265,7 @@ def capture(report: str, renders: str, pid: int | None = None,
             mapping, attempts = _capture_failed_pages(
                 expected=expected, initial=output, initial_code=code,
                 instance=instance, renders_path=renders_path, scale=scale,
-                wait_seconds=wait_seconds, verify_identity=verify_identity)
+                wait_seconds=wait_seconds, verify_identity=verify_identity, work=work)
         else:
             if live_instance_viewport is None:
                 raise OSError(
@@ -1277,7 +1298,8 @@ def capture(report: str, renders: str, pid: int | None = None,
                     initial='{"status":"partial","screenshots":[],"failures":[]}',
                     initial_code=0,
                     instance=instance, renders_path=renders_path, scale=scale,
-                    wait_seconds=wait_seconds, verify_identity=verify_identity)
+                    wait_seconds=wait_seconds, verify_identity=verify_identity,
+                    initial_all_requested=False, work=work)
                 mapping.update(partial_map)
                 attempts_pages.update(partial_attempts.get("pages", {}))
             attempts = {
@@ -1567,8 +1589,30 @@ def capture(report: str, renders: str, pid: int | None = None,
                                 "or data review; pages may render (Blank)")}
         (renders_path / "capture-manifest.json").write_text(
             json.dumps(manifest, indent=2), encoding="utf-8")
+        sealed = True
+        fresh_pages = sum(entry["origin"] == "fresh_capture" for entry in page_provenance.values())
+        carried_pages = sum(entry["origin"] == "carried_verified" for entry in page_provenance.values())
         return manifest
     finally:
+        # Keep failed-run work too, without allowing telemetry to manufacture
+        # evidence, affect acceptance or prevent lease/port cleanup.
+        try:
+            diagnostic = {
+                **work,
+                "bridge_screenshot_requests": (work["screenshot_all_requests"]
+                                               + work["single_page_requests"]
+                                               + work["warmup_requests"]),
+                "requested_page_attempts": (work["all_request_pages"]
+                                            + work["single_page_requests"]
+                                            + work["warmup_requests"]),
+                "fresh_verified_pages": fresh_pages,
+                "carried_verified_pages": carried_pages,
+                "status": "manifest_written" if sealed else "unsealed",
+            }
+            with (renders_path / "capture-work.json").open("x", encoding="utf-8") as handle:
+                json.dump(diagnostic, handle, indent=2)
+        except OSError:
+            pass  # diagnostic only; absence is unknown, never zero
         if owned and port is not None:
             try:
                 port.close()

@@ -32,6 +32,10 @@ class ModelingError(OSError):
     """Live-model access failed; capture maps this to blocked uniformly."""
 
 
+class ModelBindingUnavailable(ModelingError):
+    """No semantic engine can currently be bound to the exact Desktop PID."""
+
+
 @dataclass(frozen=True)
 class ModelingScope:
     """Bound scope for a readiness probe or scoped query (all optional)."""
@@ -422,7 +426,7 @@ class StdioModelingClient:
                     selected.append(item)
             instances = selected
             if not instances:
-                raise ModelingError(
+                raise ModelBindingUnavailable(
                     f"target Desktop PID {self._target_pid} has no OS-bound "
                     "semantic model instance; refusing another model")
         if not instances:
