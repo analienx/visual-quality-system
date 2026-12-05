@@ -441,8 +441,13 @@ def run_visual_qa(
             "verified_not_applicable": [],
             "page_sweep_covered": False,
         }
-        effective_page_reviewer = page_reviewer
-        if effective_page_reviewer is None and enable_muse_page_composition:
+        # The coordinator requests authority from the current run's verified
+        # capture. Historical pixels remain useful for local measurement,
+        # but cannot justify spending its external reviewer budget.
+        review_allowed = (not _require_page_sweep_for_specialists
+                          or bundle_evidence_mode == "current_runtime_fresh")
+        effective_page_reviewer = page_reviewer if review_allowed else None
+        if effective_page_reviewer is None and enable_muse_page_composition and review_allowed:
             from ..review.muse import MuseVisionReviewer
 
             effective_page_reviewer = MuseVisionReviewer(mode="page_composition")
@@ -487,13 +492,30 @@ def run_visual_qa(
 
         # 7. Targeted AI specialists with review cache deduplication (only when provider + regions available).
         if (provider is not None and bundle_dir is not None and effective_regions_dir is not None
+                and review_allowed
                 and (not _require_page_sweep_for_specialists or page_sweep_verified)):
             routed_tuples = [
                 (t["page_id"], t["visual_id"], t["specialist"])
                 for t in suspect_routing["tasks"]
             ]
             if routed_tuples:
-                cache = ReviewDeduplicationCache(cache_path)
+                cache_load_failures = 0
+                # A JSON cache checksum is integrity, not an independent
+                # attestation. Do not import unsealed persisted reviewer
+                # answers into current-runtime acceptance. In-run memory
+                # remains available; historical diagnostic runs may reuse
+                # exact-task persisted results.
+                persistent_cache_bypassed = int(
+                    cache_path is not None and bundle_evidence_mode in
+                    ("current_runtime_fresh", "current_runtime_attested"))
+                effective_cache_path = None if persistent_cache_bypassed else cache_path
+                try:
+                    cache = ReviewDeduplicationCache(effective_cache_path)
+                except (OSError, ValueError, TypeError):
+                    # Leave the suspect file untouched. A fresh in-memory
+                    # cache cannot import stale/corrupt observations.
+                    cache = ReviewDeduplicationCache()
+                    cache_load_failures = 1
                 try:
                     port = AdaptiveVisualReviewPort(
                         regions_dir=str(effective_regions_dir),
@@ -511,7 +533,9 @@ def run_visual_qa(
                     )
                     if isinstance(raw_spec_obs, list):
                         specialist_observations = raw_spec_obs
-                    cache_stats = cache.stats()
+                    cache_stats = {**cache.stats(), **port.last_review_work,
+                                   "cache_load_failures": cache_load_failures,
+                                   "persistent_cache_bypassed": persistent_cache_bypassed}
                     executed_stages.append("targeted_specialists")
                 except (ReviewError, OSError, ValueError, TypeError) as exc:
                     blocked_stages.append({"stage": "targeted_specialists", "reason": str(exc)})

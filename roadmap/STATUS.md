@@ -19,6 +19,7 @@
 | WP-60 | [#201](https://github.com/analienx/visual-quality-system/issues/201) | WP-56, WP-58, WP-59 | [Draft PR #202](https://github.com/analienx/visual-quality-system/pull/202), coordinated repair and capture controls passed; formal progression blocked by prerequisite verification |
 | WP-61 | [#203](https://github.com/analienx/visual-quality-system/issues/203) | WP-60 | [Draft PR #204](https://github.com/analienx/visual-quality-system/pull/204), pre-render regression and evidence controls passed; prerequisite verification pending |
 | WP-62 | [#205](https://github.com/analienx/visual-quality-system/issues/205) | WP-61 | [Draft PR #207](https://github.com/analienx/visual-quality-system/pull/207), bounded page optimizer and synthetic comparisons passed; prerequisite verification pending |
+| WP-64 | [#208](https://github.com/analienx/visual-quality-system/issues/208) | WP-62 | [Draft PR #209](https://github.com/analienx/visual-quality-system/pull/209), exact-task review scheduling and paired call counts; prerequisite verification pending |
 
 All require independent review. No new release, native acceptance, or measured token/capture savings are claimed.
 
