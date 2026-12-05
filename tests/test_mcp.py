@@ -14,7 +14,7 @@ REPORT = str(POWERBI_FIX / "mini_report")
 
 EXPECTED_TOOLS = {"vqs_inspect", "vqs_review", "vqs_propose", "vqs_repair",
                   "vqs_verify", "vqs_verify_runtime", "vqs_promote", "vqs_run_status", "vqs_run", "vqs_theme",
-                  "vqs_visual_qa"}
+                  "vqs_visual_qa", "vqs_design"}
 
 
 def _open() -> list[str]:
@@ -45,7 +45,7 @@ def _session(lines: list[str]) -> list[dict]:
             if line.strip()]
 
 
-def test_tools_list_is_exactly_the_seven() -> None:
+def test_tools_list_matches_declared_contract() -> None:
     responses = _session(_open() + [json.dumps({"jsonrpc": "2.0", "id": 1,
                                       "method": "tools/list"})])
     assert len(responses) == 2

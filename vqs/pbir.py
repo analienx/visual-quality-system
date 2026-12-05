@@ -22,6 +22,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Callable
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
@@ -67,9 +68,16 @@ def _schema_major(schema: object) -> tuple[str, int | None]:
     return entity, int(major) if major.isdigit() else None
 
 
-def _read_json_file(path: Path) -> tuple[dict | None, str | None]:
+def _read_json_file(
+    path: Path, *, _record_bytes: Callable[[bytes], None] | None = None,
+) -> tuple[dict | None, str | None]:
     try:
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        raw = path.read_bytes()
+        if _record_bytes is not None:
+            _record_bytes(raw)
+        # Match Path.read_text's historical UTF-8 BOM and universal-newline
+        # semantics, but parse the very bytes recorded in the inventory.
+        data = json.loads(raw.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n"))
     except OSError as exc:
         return None, f"unreadable: {exc}"
     except ValueError as exc:
@@ -312,7 +320,10 @@ def _visual_shape_problems(visual: dict) -> tuple[str | None, list[str]]:
     return None, incomplete
 
 
-def _read_index_file(path: Path) -> tuple[list[str] | None, list[dict[str, Any]]]:
+def _read_index_file(
+    path: Path, *,
+    read_document: Callable[[Path], tuple[dict | None, str | None]] = _read_json_file,
+) -> tuple[list[str] | None, list[dict[str, Any]]]:
     """Read one page-order index file; (ids, issues), ids None when absent.
 
     A present file must be a JSON object whose ``pageOrder`` is a list
@@ -321,7 +332,7 @@ def _read_index_file(path: Path) -> tuple[list[str] | None, list[dict[str, Any]]
     rel = path.as_posix()
     if not path.is_file():
         return None, []
-    data, error = _read_json_file(path)
+    data, error = read_document(path)
     if error is not None:
         return None, [{"rule": "pages_index_invalid", "path": rel,
                        "detail": error}]
@@ -375,8 +386,10 @@ def _display_name(pages: dict[str, dict[str, Any]], page_id: str) -> str:
     return name if isinstance(name, str) else page_id
 
 
-def _select_page_index(root: Path
-                       ) -> tuple[list[str], str, list[dict[str, Any]]]:
+def _select_page_index(
+    root: Path, *,
+    read_document: Callable[[Path], tuple[dict | None, str | None]] = _read_json_file,
+) -> tuple[list[str], str, list[dict[str, Any]]]:
     """Listed ids from the winning index file (dangling included).
 
     Shared by the resolvable-order loader and the raw declared-order
@@ -384,11 +397,11 @@ def _select_page_index(root: Path
     declares, including entries with no directory behind them.
     """
     canonical, issues = _read_index_file(
-        root / "definition" / "pages" / "pages.json")
+        root / "definition" / "pages" / "pages.json", read_document=read_document)
     if canonical is not None or issues:
         return list(canonical or []), "canonical", issues
     legacy, legacy_issues = _read_index_file(
-        root / "definition" / "pages.json")
+        root / "definition" / "pages.json", read_document=read_document)
     issues = list(legacy_issues)
     if legacy is not None or legacy_issues:
         issues.append({"rule": "legacy_pages_index",
@@ -424,6 +437,13 @@ def load_page_index(report_dir: str | Path, pages: dict[str, dict[str, Any]]
     capture._safe_page_id).
     """
     listed, origin, issues = _select_page_index(Path(report_dir))
+    return _order_pages(pages, listed, origin, issues)
+
+
+def _order_pages(
+    pages: dict[str, dict[str, Any]], listed: list[str], origin: str,
+    issues: list[dict[str, Any]],
+) -> tuple[list[str], str, list[dict[str, Any]]]:
     seen: set[str] = set()
     for page_id in listed:
         if page_id in seen:
@@ -469,16 +489,26 @@ def read_report_files(report_dir: str | Path) -> dict[str, Any]:
                 "bookmarks": {}, "bookmark_groups": [],
                 "files": {}, "issues": [{"rule": "report_unreadable",
                                          "detail": str(exc)}]}
-    for path in paths:
+    files = {path.relative_to(root).as_posix(): None for path in paths}
+    parsed_paths: set[str] = set()
+
+    def read_document(path: Path) -> tuple[dict | None, str | None]:
         rel = path.relative_to(root).as_posix()
-        try:
-            files[rel] = hashlib.sha256(path.read_bytes()).hexdigest()
-        except OSError:
-            files[rel] = None
+        if rel not in files:
+            return _read_json_file(path)
+        # Record the same physical read even for invalid JSON. A failed
+        # read stays unknown, not a second potentially different snapshot.
+        parsed_paths.add(rel)
+
+        def record(raw: bytes) -> None:
+            files[rel] = hashlib.sha256(raw).hexdigest()
+
+        return _read_json_file(path, _record_bytes=record)
+
     version_path = root / "definition" / "version.json"
     version_doc: dict[str, Any] | None = None
     if version_path.is_file():
-        data, error = _read_json_file(version_path)
+        data, error = read_document(version_path)
         if error is not None:
             issues.append({"rule": "version_unreadable",
                            "path": "definition/version.json", "detail": error})
@@ -495,7 +525,7 @@ def read_report_files(report_dir: str | Path) -> dict[str, Any]:
                        "path": "definition/version.json"})
     report_path = root / "definition" / "report.json"
     if report_path.is_file():
-        data, error = _read_json_file(report_path)
+        data, error = read_document(report_path)
         if error is not None:
             issues.append({"rule": "report_doc_unreadable", "detail": error})
         else:
@@ -530,7 +560,7 @@ def read_report_files(report_dir: str | Path) -> dict[str, Any]:
     if bookmarks_root.is_dir():
         index_path = bookmarks_root / "bookmarks.json"
         if index_path.is_file():
-            data, error = _read_json_file(index_path)
+            data, error = read_document(index_path)
             if error is not None:
                 issues.append({"rule": "bookmark_index_unreadable",
                                "path": "definition/bookmarks/bookmarks.json",
@@ -544,7 +574,7 @@ def read_report_files(report_dir: str | Path) -> dict[str, Any]:
         for bookmark_path in sorted(bookmarks_root.glob("*.bookmark.json")):
             rel = bookmark_path.relative_to(root).as_posix()
             key = bookmark_path.name.removesuffix(".bookmark.json")
-            data, error = _read_json_file(bookmark_path)
+            data, error = read_document(bookmark_path)
             if error is not None:
                 issues.append({"rule": "bookmark_doc_unreadable", "path": rel,
                                "detail": error})
@@ -564,7 +594,7 @@ def read_report_files(report_dir: str | Path) -> dict[str, Any]:
         if not page_path.is_file():
             issues.append({"rule": "page_doc_missing", "page": page_id})
             continue
-        page, error = _read_json_file(page_path)
+        page, error = read_document(page_path)
         if error is not None:
             issues.append({"rule": "page_doc_unreadable", "page": page_id, "detail": error})
             continue
@@ -591,7 +621,7 @@ def read_report_files(report_dir: str | Path) -> dict[str, Any]:
                 issues.append({"rule": "visual_doc_missing", "page": page_id,
                                "visual": visual_dir.name})
                 continue
-            visual, error = _read_json_file(visual_path)
+            visual, error = read_document(visual_path)
             if error is not None:
                 issues.append({"rule": "visual_doc_unreadable", "page": page_id,
                                "visual": visual_dir.name, "detail": error})
@@ -633,8 +663,18 @@ def read_report_files(report_dir: str | Path) -> dict[str, Any]:
                         "visual": vid,
                         "detail": geom["error"],
                     })
-    order, _origin, index_issues = load_page_index(root, pages)
+    listed, origin, index_issues = _select_page_index(root, read_document=read_document)
+    order, _origin, index_issues = _order_pages(pages, listed, origin, index_issues)
     issues.extend(index_issues)
+    # Preserve the full sorted inventory, including opaque resources, ignored
+    # indexes, and files whose format the parser does not understand.
+    for path in paths:
+        rel = path.relative_to(root).as_posix()
+        if rel not in parsed_paths:
+            try:
+                files[rel] = hashlib.sha256(path.read_bytes()).hexdigest()
+            except OSError:
+                files[rel] = None
     return {"report": report_doc, "version": version_doc, "pages": pages,
             "visuals": visuals, "order": order, "bookmarks": bookmarks,
             "bookmark_groups": bookmark_groups, "files": files,

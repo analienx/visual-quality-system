@@ -82,4 +82,10 @@ def test_partial_capture_recovery(tmp_path, monkeypatch, scenario,
     assert attempts["pages"]["p1"]["attempts"] == 1
     assert attempts["pages"]["p2"]["status"] == expected_status
     assert len(calls) == expected_calls
+    work = json.loads((output / "capture-work.json").read_text(encoding="utf-8"))
+    assert work["screenshot_all_requests"] == 1
+    assert work["single_page_requests"] == expected_calls
+    assert work["bridge_screenshot_requests"] == 1 + expected_calls
+    assert work["requested_page_attempts"] == 2 + expected_calls
+    assert work["status"] == ("manifest_written" if scenario == "recovers" else "unsealed")
     assert source_digest(report) == baseline

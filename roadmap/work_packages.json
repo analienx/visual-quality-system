@@ -809,6 +809,375 @@
       "state": "review", "verification": "partial", "required_gate": "G0",
       "evidence_required": ["ledger-dag-and-issue-mapping-tests", "independent-review"],
       "pull_request": null, "verified_commit": null, "evidence_uri": null
+    },
+    {
+      "id": "WP-56",
+      "stage": "S12",
+      "title": "Preserve deterministic native QA when optional review is unavailable",
+      "issue": 193,
+      "depends_on": [
+        "WP-46"
+      ],
+      "lane": "quality-runtime",
+      "owned_paths": [
+        "vqs/coordinator.py",
+        "vqs/visual/qa_orchestrator.py",
+        "tests/test_provider_independent_handoff.py"
+      ],
+      "state": "review",
+      "verification": "partial",
+      "required_gate": "G0-G2",
+      "evidence_required": [
+        "synthetic-capture-no-reviewer-negative-controls",
+        "strict-acceptance-regressions",
+        "independent-review"
+      ],
+      "pull_request": null,
+      "verified_commit": null,
+      "evidence_uri": null
+    },
+    {
+      "id": "WP-57",
+      "stage": "S12",
+      "title": "Explain visual story, quality and repair to an unfamiliar host agent",
+      "issue": 194,
+      "depends_on": [],
+      "lane": "documentation",
+      "owned_paths": [
+        "README.md",
+        "docs/AI_AGENT_QUICKSTART.md",
+        "docs/AGENT_AUTOFIX_ARCHITECTURE.md",
+        "docs/CAPABILITIES.md",
+        "roadmap/README.md"
+      ],
+      "state": "review",
+      "verification": "partial",
+      "required_gate": "G0",
+      "evidence_required": [
+        "documentation-contract-tests",
+        "independent-review"
+      ],
+      "pull_request": null,
+      "verified_commit": null,
+      "evidence_uri": null
+    },
+    {
+      "id": "WP-58",
+      "stage": "S12",
+      "title": "Measure rendered padding and visible-story geometry",
+      "issue": 197,
+      "depends_on": [],
+      "lane": "visual-measurement",
+      "owned_paths": [
+        "vqs/visual/pixel_quality.py",
+        "vqs/premium.py",
+        "tests/test_pixel_quality_v2.py",
+        "tests/test_premium_preflight.py"
+      ],
+      "state": "review",
+      "verification": "partial",
+      "required_gate": "G0-G2",
+      "evidence_required": [
+        "synthetic-frame-padding-negative-controls",
+        "default-state-hidden-group-controls",
+        "independent-review",
+        "native-two-report-check"
+      ],
+      "pull_request": 199,
+      "verified_commit": null,
+      "evidence_uri": null
+    },
+    {
+      "id": "WP-59",
+      "stage": "S12",
+      "title": "Verify actual spacing batches and repair explicit page margins",
+      "issue": 198,
+      "depends_on": [],
+      "lane": "repair-engine",
+      "owned_paths": [
+        "vqs/repair/spacing_repair.py",
+        "tests/test_wp59_spacing_repair.py"
+      ],
+      "state": "review",
+      "verification": "partial",
+      "required_gate": "G0-G3",
+      "evidence_required": [
+        "candidate-only-margin-repair",
+        "post-group-translation-negative-controls",
+        "fractional-coordinate-preservation",
+        "independent-review"
+      ],
+      "pull_request": 200,
+      "verified_commit": null,
+      "evidence_uri": null
+    },
+    {
+      "id": "WP-60",
+      "stage": "S12",
+      "title": "Preserve coordinated repair proofs and avoid wasted capture work",
+      "issue": 201,
+      "depends_on": [
+        "WP-56",
+        "WP-58",
+        "WP-59"
+      ],
+      "lane": "coordinator-capture",
+      "owned_paths": [
+        "vqs/coordinator.py",
+        "vqs/capture.py",
+        "vqs/powerbi/modeling.py",
+        "tests/test_wp60_coordinator.py",
+        "tests/test_wp60_capture_work.py",
+        "tests/test_model_warmup.py",
+        "tests/test_capture_retry.py"
+      ],
+      "state": "blocked",
+      "verification": "partial",
+      "required_gate": "G0-G4",
+      "evidence_required": [
+        "source-bound-atomic-plan-negative-controls",
+        "blocked-repair-baseline-qa",
+        "exact-capture-request-accounting",
+        "cold-model-negative-controls",
+        "independent-review",
+        "native-two-report-check"
+      ],
+      "pull_request": 202,
+      "verified_commit": null,
+      "evidence_uri": null,
+      "blocker": "Implemented candidate; formal progression requires independent verification of WP-56, WP-58 and WP-59."
+    },
+    {
+      "id": "WP-61",
+      "stage": "S12",
+      "title": "Prevent regressive geometry before capture and harden repair evidence",
+      "issue": 203,
+      "depends_on": [
+        "WP-60"
+      ],
+      "lane": "coordinator-capture",
+      "owned_paths": [
+        "vqs/coordinator.py",
+        "vqs/capture.py",
+        "vqs/repair/spacing_repair.py",
+        "tests/test_wp61_hardening.py",
+        "tests/test_wp60_coordinator.py",
+        "tests/test_v04_review_regressions.py"
+      ],
+      "state": "blocked",
+      "verification": "partial",
+      "required_gate": "G0-G4",
+      "evidence_required": [
+        "atomic-page-batch-negative-controls",
+        "immutable-readiness-evidence",
+        "pre-render-source-regression-guard",
+        "baseline-only-on-candidate-refusal",
+        "independent-review",
+        "native-two-report-check"
+      ],
+      "pull_request": 204,
+      "verified_commit": null,
+      "evidence_uri": null,
+      "blocker": "Implemented candidate; formal progression requires independent verification of WP-60 and native acceptance."
+    },
+    {
+      "id": "WP-62",
+      "stage": "S12",
+      "title": "Bounded synchronized page repair optimization and hierarchy protection",
+      "issue": 205,
+      "depends_on": [
+        "WP-61"
+      ],
+      "lane": "repair-engine",
+      "owned_paths": [
+        "vqs/repair/spacing_repair.py",
+        "vqs/visual/spacing_audit.py",
+        "tests/test_wp62_page_optimizer.py",
+        "tests/test_visual_qa_benchmark.py"
+      ],
+      "state": "blocked",
+      "verification": "partial",
+      "required_gate": "G0-G4",
+      "evidence_required": [
+        "tight-gutter-chain-candidate-application",
+        "synchronized-grid-negative-controls",
+        "source-prominence-and-authority-guard",
+        "bounded-search-comparative-benchmark",
+        "independent-review",
+        "native-two-report-check"
+      ],
+      "pull_request": 207,
+      "verified_commit": null,
+      "evidence_uri": null,
+      "blocker": "Implemented candidate; formal progression requires independent verification of WP-61 and native acceptance. General padding mutation interface requires review (#206)."
+    },
+    {
+      "id": "WP-64",
+      "stage": "S12",
+      "title": "Exact-evidence review scheduling and bounded retry efficiency",
+      "issue": 208,
+      "depends_on": [
+        "WP-62"
+      ],
+      "lane": "review-engine",
+      "owned_paths": [
+        "vqs/review/adaptive_port.py",
+        "vqs/review/cache.py",
+        "vqs/visual/qa_orchestrator.py",
+        "tests/test_wp64_review_efficiency.py"
+      ],
+      "state": "blocked",
+      "verification": "partial",
+      "required_gate": "G0-G4",
+      "evidence_required": [
+        "actual-provider-attempt-budget",
+        "exact-task-cache-negative-controls",
+        "historical-local-qa-without-review",
+        "current-runtime-no-unsealed-cache",
+        "paired-provider-call-counts",
+        "independent-review",
+        "native-two-report-check"
+      ],
+      "pull_request": 209,
+      "verified_commit": null,
+      "evidence_uri": null,
+      "blocker": "Implemented candidate; formal progression requires independent verification of WP-62 and native acceptance. Cross-revision review reuse requires a separately reviewed evidence contract."
+    },
+    {
+      "id": "WP-65",
+      "stage": "S12",
+      "title": "Exact pixel measurement reuse and no-visible-effect repair guard",
+      "issue": 210,
+      "depends_on": [
+        "WP-64"
+      ],
+      "lane": "visual-measurement-engine",
+      "owned_paths": [
+        "vqs/coordinator.py",
+        "vqs/visual/pixel_quality.py",
+        "vqs/visual/regions.py",
+        "vqs/visual/qa_orchestrator.py",
+        "tests/test_wp65_pixel_reuse.py",
+        "tests/test_v04_review_regressions.py"
+      ],
+      "state": "blocked",
+      "verification": "partial",
+      "required_gate": "G0-G4",
+      "evidence_required": [
+        "exact-measurement-key-negative-controls",
+        "current-region-manifest-snapshot",
+        "bounded-cache-cross-revision-benchmark",
+        "no-visible-effect-candidate-end-to-end",
+        "independent-review",
+        "native-two-report-check"
+      ],
+      "pull_request": 211,
+      "verified_commit": null,
+      "evidence_uri": null,
+      "blocker": "Implemented candidate; formal progression requires independent verification of WP-64 and native acceptance. Cross-revision AI verdict reuse and multi-run convergence require separate reviewed evidence contracts."
+    },
+    {
+      "id": "WP-66",
+      "stage": "S12",
+      "title": "Padding-aware content-preserving repair and typography hierarchy",
+      "issue": 212,
+      "depends_on": [
+        "WP-65"
+      ],
+      "lane": "repair-engine",
+      "owned_paths": [
+        "vqs/visual/composition.py",
+        "vqs/visual/pixel_quality.py",
+        "vqs/visual/spacing_audit.py",
+        "vqs/repair/spacing_repair.py",
+        "vqs/premium.py",
+        "tests/test_wp66_padding_aware.py",
+        "vqs/coordinator.py",
+        "vqs/cli.py",
+        "tests/test_wp66_agent_workflow.py",
+        "tests/test_repair_agent_handoff_real_contoso.py",
+        "docs/AI_AGENT_QUICKSTART.md",
+        "docs/CLI.md"
+      ],
+      "state": "blocked",
+      "verification": "partial",
+      "required_gate": "G0-G4",
+      "evidence_required": [
+        "unconditional-padding-and-title-negative-controls",
+        "candidate-content-space-and-prominence-proof",
+        "scaled-padding-cache-invalidation",
+        "comparative-source-geometry-benchmark",
+        "independent-review",
+        "native-two-report-check"
+      ],
+      "pull_request": 213,
+      "verified_commit": null,
+      "evidence_uri": null,
+      "blocker": "Implemented candidate; formal progression requires independent verification of WP-65 and native acceptance. General container padding writes remain separately blocked on #206 interface review."
+    },
+    {
+      "id": "WP-67",
+      "stage": "S12",
+      "title": "Lean integration: measured source repair efficiency and compatibility",
+      "issue": 214,
+      "depends_on": [
+        "WP-66"
+      ],
+      "lane": "repair-engine",
+      "owned_paths": [
+        "vqs/repair/execute.py",
+        "vqs/pbir.py",
+        "vqs/repair/spacing_repair.py",
+        "vqs/visual/spacing_audit.py",
+        "vqs/visual/qa_orchestrator.py",
+        "tests/test_lean_spacing_source.py",
+        "tests/test_lean_pbir_reader.py",
+        "scripts/lean_design_probe.py",
+        "tests/test_lean_design_probe.py",
+        "tests/test_lean_real_layout.py",
+        "vqs/design.py",
+        "tests/test_joint_peer_alignment.py",
+        "tests/test_design_partial_padding.py",
+        "tests/test_design_feedback.py",
+        "tests/test_render_guided_design.py",
+        "tests/test_design_typography.py",
+        "vqs/cli.py",
+        "vqs/mcp/schemas.py",
+        "vqs/mcp/server.py",
+        "vqs/pipeline.py",
+        "vqs/powerbi/author/compile.py",
+        "vqs/repair/recipes.py",
+        "vqs/repair/allowlist.py",
+        "vqs/repair/regress.py",
+        "vqs/repair/padding_repair.py",
+        "tests/test_design_padding.py",
+        "tests/test_design_entrypoint.py",
+        "tests/test_mcp.py",
+        "tests/test_r23_mcp.py",
+        "README.md",
+        "vqs/coordinator.py",
+        "tests/test_lean_batch.py",
+        "tests/test_wp66_agent_workflow.py",
+        "tests/test_repair_agent_handoff_real_contoso.py",
+        "docs/AI_AGENT_QUICKSTART.md",
+        "docs/CLI.md",
+        "roadmap/STATUS.md",
+        "roadmap/work_packages.json"
+      ],
+      "state": "blocked",
+      "verification": "partial",
+      "required_gate": "G0-G4",
+      "evidence_required": [
+        "measured-source-baseline",
+        "batch-integrity-and-compatibility",
+        "independent-review",
+        "native-two-report-check",
+        "design-interface-review"
+      ],
+      "pull_request": 215,
+      "verified_commit": null,
+      "evidence_uri": null,
+      "blocker": "Source-only measured executor and shared-analysis improvements; 00bfebd hosted compatibility passed; four-fixture source layout correction; installed additive design CLI/MCP draft, native padding recipe and existing bundle/regions reuse implemented. Independent review, explicit design interface approval, native two-report benchmark and host-agent token telemetry remain outstanding."
     }
   ],
   "first_ready_package": "WP-00",

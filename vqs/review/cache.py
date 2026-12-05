@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -129,7 +129,8 @@ class ReviewDeduplicationCache:
                 raise ValueError("review cache entry payload digest mismatch")
             self._entries[key] = record
 
-    def get(self, key: str, *, expected_model: str | None = None) -> dict[str, Any] | None:
+    def get(self, key: str, *, expected_model: str | None = None,
+            accept_payload: Callable[[dict[str, Any]], bool] | None = None) -> dict[str, Any] | None:
         if not _is_hex64(key):
             raise ValueError("invalid review cache key")
         record = self._entries.get(key)
@@ -142,9 +143,13 @@ class ReviewDeduplicationCache:
             if actual_model != expected_model:
                 self.misses += 1
                 return None
+        payload = json.loads(json.dumps(record["payload"]))
+        if accept_payload is not None and not accept_payload(payload):
+            self.misses += 1
+            return None
         self.hits += 1
         return {
-            "payload": json.loads(json.dumps(record["payload"])),
+            "payload": payload,
             "cached_from_payload_sha256": record["payload_sha256"],
             "cache_key": key,
         }

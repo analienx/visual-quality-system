@@ -45,6 +45,75 @@ The wheel above is the supported user installation. Contributors who need to
 change VQS itself can install a checkout as described in [Contributing](../CONTRIBUTING.md);
 a checkout can contain unreleased behavior.
 
+### Unreleased lean design workflow (development branch)
+
+The draft implementation now provides one installed entry point for source
+design work, with compact feedback, story triage, premium preflight and
+supported geometry, padding and native title-size repairs. This is **not part of the v0.4.1 release**;
+the additive CLI/MCP contract is pending independent review.
+
+```bash
+vqs design "C:/fixtures/Sales.Report" --out "C:/private/new-design-run"
+vqs design "C:/fixtures/Sales.Report" --out "C:/private/new-proposal" --propose
+```
+
+MCP: call `vqs_design` with `report_dir`, `out` and optionally
+`propose: true`. The output directory must be new, private and outside
+source/model/evidence roots. Repair is the default and writes only a
+disposable candidate using the pinned Microsoft authoring path. The
+proposal mode does not materialize one.
+
+The brief reports remaining source findings, story/owner decisions,
+proposed or applied operations, affected pages, and the relative plan
+and detailed evidence files with digests. A clean layout returns
+`no_spacing_edit_needed`. This is not a report acceptance verdict.
+The full owner options remain in local details; never choose them on
+the owner's behalf. A source-bound `--intent` JSON contract is optional;
+its story evaluation is not silently rebound to a modified report.
+
+Supply `--bundle <existing-bundle>` and optionally
+`--regions <existing-regions>` to analyze verified original-render
+evidence without launching Desktop, capturing again, or re-cropping
+verified regions. A stale bundle is blocked. Baseline pixels are not
+candidate pixels: affected pages still need current rendering and
+review. No extra vision provider is required.
+
+When supplied historical pixels show a single supported edge-contact
+signal, the design route can also propose a bounded 4–8 PBIR-pixel
+enlargement trial on an otherwise untouched page. It preserves the
+opposite edge, refuses overlaps, source-layout regressions, unknown
+geometry and ambiguous sparse/error/occlusion signals, and retains the
+exact crop/bundle digests in local details. At most one trial per page
+and eight per invocation. This is a source-safe experiment, not evidence
+that the apparent clipping is fixed. The compact response explicitly
+requests candidate rendering; no additional capture is performed.
+
+
+Native padding repair uses exact declared default literals and a strict
+majority among comparable native peer containers. A complete local cohort
+takes precedence over template copies on other pages; matching template
+slots may supply reference evidence when the local cohort is too small.
+Unsupported or ambiguous styles remain advisory. Native title-size
+normalization uses the existing typed typography recipe and Microsoft
+container-title metadata. It requires a strong local majority of
+same-type, similarly sized peers with matching explicit visible title
+styles, bounds the size change, and protects declared focal visuals
+and typography exceptions. Increases require known padding and a
+conservative text-capacity check; actual rendered fit is not inferred.
+The candidate title findings are remeasured separately from geometry.
+If Microsoft refuses a formatting operation before materializing a
+candidate, the workflow may retry once with that page's entire padding
+and title batch omitted, retaining other independently proven page
+batches and geometry. No partial page-formatting batch is applied. Coupled peer edges are aligned together
+where a non-shrinking band envelope passes the whole-page guard.
+The brief prioritizes stronger measured defects, includes numeric
+discrepancies where available, and identifies safe story comparison
+locations. Proposal, verified candidate and missing evidence lead to
+different next actions.
+All source candidates remain subject to rendered and analytical acceptance.
+
+Legacy `vqs fix`, `vqs run` and `vqs visual-qa` are unchanged.
+
 ## 2. Connect your agent (MCP is best; terminal also works)
 
 ### Agent supports local MCP tools

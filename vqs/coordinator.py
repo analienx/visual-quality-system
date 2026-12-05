@@ -474,6 +474,22 @@ def _static_visual_qa(report_dir: str, *, baseline_bundle: str | None = None) ->
     from vqs.visual.spacing_audit import audit_report_spacing
 
     out: dict[str, Any] = {}
+    # Use the existing source-only premium analyzer in the coordinated run,
+    # including candidate remeasurement. No intent is invented and advisory
+    # findings are deliberately not acceptance gates or edit authority.
+    try:
+        from vqs.premium import audit as audit_story
+
+        story = audit_story(report_dir)
+        out["story"] = {
+            "status": story["status"],
+            "source_sha256": story["source_sha256"],
+            "finding_count": len(story["findings"]),
+            "top_three": story["top_three"],
+            "authority": "source-only advisory; no acceptance or repair authority",
+        }
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        out["story"] = {"status": "blocked", "reason": str(exc)}
     try:
         spacing = audit_report_spacing(report_dir)
         out["spacing_status"] = spacing["status"]
@@ -556,6 +572,26 @@ def _capture_stage(name: str, report: str, renders: str, pid: int | None,
         ev["capture_strategy"] = manifest["capture_strategy"]
     if isinstance(fps, dict):
         ev["data_snapshot_attested"] = bool(fps.get("data_snapshot_attested", False))
+    diagnostic = Path(renders) / "capture-work.json"
+    try:
+        # Telemetry is not capture authority. Do not copy arbitrary fields,
+        # paths, or stale/inconsistent counts into the coordinator ledger.
+        if not diagnostic.is_symlink() and diagnostic.stat().st_size <= 4096:
+            work = json.loads(diagnostic.read_text(encoding="utf-8"))
+            keys = ("screenshot_all_requests", "all_request_pages", "single_page_requests",
+                    "warmup_requests", "bridge_screenshot_requests", "requested_page_attempts",
+                    "fresh_verified_pages", "carried_verified_pages")
+            if (isinstance(work, dict) and work.get("status") == "manifest_written"
+                    and all(type(work.get(key)) is int and work[key] >= 0 for key in keys)
+                    and work["screenshot_all_requests"] <= 1 and work["warmup_requests"] <= 1
+                    and work["bridge_screenshot_requests"] == (
+                        work["screenshot_all_requests"] + work["single_page_requests"] + work["warmup_requests"])
+                    and work["requested_page_attempts"] == (
+                        work["all_request_pages"] + work["single_page_requests"] + work["warmup_requests"])
+                    and work["fresh_verified_pages"] + work["carried_verified_pages"] == len(ev["pages"])):
+                ev["capture_work"] = {key: work[key] for key in keys}
+    except (OSError, ValueError, TypeError):
+        pass  # absent/invalid diagnostic remains unknown
     if affected_pages is not None:
         ev["affected_pages"] = sorted(set(affected_pages))
     return record(_stage(name, "pass", run_dir=None, evidence=ev))
@@ -654,6 +690,95 @@ def _answers_baseline(params: dict, record: Any, adopted: dict,
                "a reviewed data-evidence contract is required (issue #131)"))
 
 
+def _geometry_page(op: object) -> str | None:
+    if not isinstance(op, dict):
+        return None
+    path = op.get("path")
+    selector = op.get("selector")
+    if (isinstance(path, list) and path and path[0] == "position"
+            and isinstance(selector, dict) and isinstance(selector.get("page"), str)):
+        return selector["page"]
+    return None
+
+
+def _same_geometry(a: dict, b: dict) -> bool:
+    # Metadata fields such as reason/basis are not the mutation itself.
+    # Compare JSON mutation identities without Python's bool == int coercion.
+    def identity(op: dict) -> str:
+        fields = {key: op.get(key)
+                  for key in ("selector", "path", "old", "value", "type", "writes")}
+        fields["target"] = op.get("target", "visual")
+        return json.dumps(fields, sort_keys=True, allow_nan=False)
+    return identity(a) == identity(b)
+
+
+def _held_geometry(op: dict, reason: str) -> dict:
+    return {"type": op.get("type"), "selector": op.get("selector"),
+            "path": op.get("path"), "reason": reason,
+            "decision": "held_unsupported_operation"}
+
+
+def _with_operations(plan: dict, ops: list[dict]) -> dict | None:
+    if not ops:
+        return None
+    return {**plan, "operations": ops,
+            "write_targets": sorted({target for op in ops for target in op.get("writes", [])}),
+            # Preserve conservative existing affected-page scope (theme etc.).
+            "affected_pages": sorted(set(plan.get("affected_pages") or [])
+                                     | {op["selector"]["page"] for op in ops
+                                        if isinstance(op.get("selector"), dict)
+                                        and isinstance(op["selector"].get("page"), str)})}
+
+
+def _merge_spacing_batch(base: dict | None, spacing: dict) -> tuple[dict | None, list[dict], list[dict]]:
+    """Page-atomic merge: only reuse existing geometry if it matches the proved batch."""
+    existing = list(base.get("operations") or []) if isinstance(base, dict) else []
+    proposed = list(spacing.get("operations") or [])
+    retained: list[dict] = []
+    held: list[dict] = []
+    pages = sorted({page for op in proposed if (page := _geometry_page(op)) is not None})
+    for page in pages:
+        batch = [op for op in proposed if _geometry_page(op) == page]
+        competing = [op for op in existing if _geometry_page(op) == page]
+        if (any(not any(_same_geometry(op, proof) for proof in batch) for op in competing)
+                or any(sum(_same_geometry(op, proof) for op in competing) > 1 for proof in batch)):
+            # Keeping the existing fragment (even an identical member) would
+            # violate the batch proof. Hold ALL geometry on this page.
+            existing = [op for op in existing if _geometry_page(op) != page]
+            held_ops = list(batch)
+            held_ops.extend(op for op in competing
+                            if not any(_same_geometry(op, proof) for proof in batch))
+            held.extend(_held_geometry(op, "verified page batch conflicts with existing geometry")
+                        for op in held_ops)
+            continue
+        for op in batch:
+            if not any(_same_geometry(op, old) for old in existing):
+                existing.append(op)
+        retained.extend(batch)
+    return _with_operations(base if isinstance(base, dict) else spacing, existing), retained, held
+
+
+def _preserve_spacing_batches(plan: dict | None, spacing_ops: list[dict]) -> tuple[dict | None, list[dict], list[dict]]:
+    """A metadata refusal must not leave the unverified remainder of a page batch."""
+    if not isinstance(plan, dict):
+        return None, [], []
+    ops = list(plan.get("operations") or [])
+    retained: list[dict] = []
+    held: list[dict] = []
+    pages = sorted({page for op in spacing_ops if (page := _geometry_page(op)) is not None})
+    for page in pages:
+        batch = [op for op in spacing_ops if _geometry_page(op) == page]
+        removed = [op for op in ops if _geometry_page(op) == page]
+        if (len(removed) == len(batch)
+                and all(sum(_same_geometry(proof, op) for op in removed) == 1 for proof in batch)):
+            retained.extend(batch)
+            continue
+        ops = [op for op in ops if _geometry_page(op) != page]
+        held.extend(_held_geometry(op, "metadata partition broke verified page batch")
+                    for op in removed)
+    return _with_operations(plan, ops), retained, held
+
+
 def _runtime_sequence(run_dir: Any, rid: str, stages: list,
                       state: dict, ctx: dict, record: Any,
                       params: dict) -> dict:
@@ -665,6 +790,22 @@ def _runtime_sequence(run_dir: Any, rid: str, stages: list,
     run_root = params["run_root"]
     adopted = state["adopted"]
     report_dir = params["report_dir"]
+
+    def finish_early() -> dict:
+        # A blocked plan must not discard the one current-source capture
+        # already paid for. Preserve local evidence with the same capture
+        # proof and no optional reviewer/specialist spend.
+        if (runtime and mode == "repair" and not state.get("candidate")
+                and state.get("baseline_renders")
+                and any(e.get("stage") == "baseline_capture" and e.get("status") == "pass"
+                        for e in stages)
+                and not any(e.get("stage") == "handoff" for e in stages)):
+            state["_run_id"] = rid
+            state["_stages"] = stages
+            record(_handoff_stage(
+                {**params, "reviewer": None, "specialist_provider": None},
+                state, state["baseline_renders"], run_dir, str(run_dir / "handoff-bundle")))
+        return _finish(run_dir, rid, stages, state, mode, params["scope"], run_root)
 
     # -- baseline capture (runtime only, needs readiness) ---------------
     if not runtime:
@@ -727,16 +868,15 @@ def _runtime_sequence(run_dir: Any, rid: str, stages: list,
                           or "propose blocked",
                           run_id=triage.get("run_id"),
                           run_dir=triage.get("run_dir")))
-            return _finish(run_dir, rid, stages, state, mode,
-                           params["scope"], run_root)
+            return finish_early()
         state["triage"] = triage
         merged_plan = triage.get("plan")
         merged_candidates = list(triage.get("candidates", []))
         spacing_candidates: list[dict[str, Any]] = []
-        # S03: Feed verified deterministic spacing repairs directly into the
-        # standard coordinator repair plan in runtime scopes (where affected-page
-        # rendered verification runs); static scope has no rendered verification
-        # and must preserve static-only / owner-decision gating.
+        spacing_ops: list[dict] = []
+        held_operations: list[dict[str, Any]] = []
+        # Geometry proof is about a complete page batch, not independent
+        # operations. Never splice in a partial batch on a conflicting page.
         if runtime and report_dir is not None and params.get("plan_path") is None:
             try:
                 from vqs.repair.spacing_repair import build_spacing_plan
@@ -744,63 +884,17 @@ def _runtime_sequence(run_dir: Any, rid: str, stages: list,
                 sp_built = build_spacing_plan(report_dir)
                 if (sp_built.get("edits")
                         and (sp_built.get("verification") or {}).get("net_improvement_verified") is True):
-                    sp_plan = sp_built["plan"]
-                    sp_ops = sp_plan.get("operations") or []
-                    if isinstance(merged_plan, dict):
-                        existing_ops = list(merged_plan.get("operations") or [])
-                        existing_keys = {
-                            (
-                                (op.get("selector") or {}).get("page"),
-                                (op.get("selector") or {}).get("visual"),
-                                tuple(op.get("path") or ()),
-                            )
-                            for op in existing_ops
-                            if isinstance(op, dict)
-                        }
-                        added_ops = [
-                            op for op in sp_ops
-                            if (
-                                (op.get("selector") or {}).get("page"),
-                                (op.get("selector") or {}).get("visual"),
-                                tuple(op.get("path") or ()),
-                            ) not in existing_keys
-                        ]
-                        if added_ops:
-                            existing_targets = set(merged_plan.get("write_targets") or [])
-                            for op in added_ops:
-                                existing_targets.update(op.get("writes") or [])
-                            merged_plan = {
-                                **merged_plan,
-                                "operations": existing_ops + added_ops,
-                                "write_targets": sorted(existing_targets),
-                            }
-                            spacing_candidates = [
-                                {
-                                    "check": "visual.spacing_audit",
-                                    "type": op["type"],
-                                    "selector": op["selector"],
-                                    "path": op["path"],
-                                    "reason": op["reason"],
-                                }
-                                for op in added_ops
-                            ]
-                    elif sp_ops:
-                        merged_plan = sp_plan
-                        spacing_candidates = [
-                            {
-                                "check": "visual.spacing_audit",
-                                "type": op["type"],
-                                "selector": op["selector"],
-                                "path": op["path"],
-                                "reason": op["reason"],
-                            }
-                            for op in sp_ops
-                        ]
-                    if spacing_candidates:
-                        merged_candidates.extend(spacing_candidates)
+                    if sp_built.get("source_sha256") != state.get("source_sha256"):
+                        held_operations.append({
+                            "decision": "held_unsupported_operation",
+                            "reason": "spacing batch source differs from the run-start source",
+                        })
+                    else:
+                        merged_plan, spacing_ops, held = _merge_spacing_batch(
+                            merged_plan, sp_built["plan"])
+                        held_operations.extend(held)
             except (OSError, ValueError, TypeError):
-                spacing_candidates = []
-        held_operations: list[dict[str, Any]] = []
+                spacing_ops = []
         if (isinstance(merged_plan, dict)
                 and report_dir is not None
                 and params.get("plan_path") is None):
@@ -815,12 +909,27 @@ def _runtime_sequence(run_dir: Any, rid: str, stages: list,
                     merged_plan, report_dir, toolchain)
                 if partitioned.get("status") == "partial":
                     merged_plan = partitioned["executable_plan"]
-                    held_operations = list(
-                        partitioned.get("held_operations") or [])
-                elif (partitioned.get("status") == "blocked"
-                        and partitioned.get("held_operations")):
-                    held_operations = list(
-                        partitioned.get("held_operations") or [])
+                    held_operations.extend(partitioned.get("held_operations") or [])
+                elif partitioned.get("status") == "blocked":
+                    held_operations.extend(partitioned.get("held_operations") or [{
+                        "decision": "held_unsupported_operation",
+                        "reason": partitioned.get("reason") or "metadata partition blocked",
+                    }])
+                    # No executable plan means no permission to run the original.
+                    merged_plan = None
+        guarded_spacing_pages = {_geometry_page(op) for op in spacing_ops}
+        guarded_spacing_pages.update(_geometry_page(op) for op in held_operations)
+        guarded_spacing_pages.discard(None)
+        if spacing_ops:
+            merged_plan, spacing_ops, held = _preserve_spacing_batches(merged_plan, spacing_ops)
+            held_operations.extend(held)
+            spacing_candidates = [
+                {"check": "visual.spacing_audit", "type": op["type"],
+                 "selector": op["selector"], "path": op["path"], "reason": op.get("reason", "")}
+                for op in spacing_ops
+            ]
+            merged_candidates.extend(spacing_candidates)
+        state["guarded_spacing_pages"] = guarded_spacing_pages
         state["plan"] = merged_plan
         state["held_repair_operations"] = held_operations
         propose_ev: dict[str, Any] = {
@@ -845,8 +954,7 @@ def _runtime_sequence(run_dir: Any, rid: str, stages: list,
                       evidence=propose_ev))
     # -- owner decisions (answers to needs_owner_decision questions) ----
     if not _owner_decisions(state, record, params):
-        return _finish(run_dir, rid, stages, state, mode,
-                       params["scope"], run_root)
+        return finish_early()
     # -- repair (repair mode, needs a plan and a report directory) ------
     # An adopted sealed repair is reused (verify below revalidates it)
     # instead of re-executing against an occupied candidate root.
@@ -884,8 +992,7 @@ def _runtime_sequence(run_dir: Any, rid: str, stages: list,
                 plan = None
                 record(_stage("repair", "blocked",
                               reason=f"unreadable owner plan: {exc}"))
-                return _finish(run_dir, rid, stages, state, mode,
-                               params["scope"], run_root)
+                return finish_early()
             forged = _forged_owner_proofs(plan)
             if forged:
                 record(_stage("repair", "blocked",
@@ -895,8 +1002,7 @@ def _runtime_sequence(run_dir: Any, rid: str, stages: list,
                                       "owner decision; answer the question "
                                       "with `vqs decisions template` and "
                                       "`--decisions`")))
-                return _finish(run_dir, rid, stages, state, mode,
-                               params["scope"], run_root)
+                return finish_early()
         if not isinstance(plan, dict) and _all_failures_waived(
                 state, state.get("review_findings"), state.get("merged")):
             # Nothing left to edit: the owner waived every failing finding.
@@ -905,8 +1011,7 @@ def _runtime_sequence(run_dir: Any, rid: str, stages: list,
             record(_stage("repair", "not_run",
                           reason=("nothing to edit: every failing finding "
                                   "is waived by a recorded owner decision")))
-            return _finish(run_dir, rid, stages, state, mode,
-                           params["scope"], run_root)
+            return finish_early()
         if not isinstance(plan, dict):
             # Propose ALREADY ran during repair mode. Never tell an AI
             # consumer to re-run it, nor claim an automatic fix occurred.
@@ -925,8 +1030,7 @@ def _runtime_sequence(run_dir: Any, rid: str, stages: list,
                                   "unsupported/owner-evidence reasons"),
                           evidence={"decision_count": len(decisions),
                                     "checks": checks}))
-            return _finish(run_dir, rid, stages, state, mode,
-                           params["scope"], run_root)
+            return finish_early()
         try:
             plan_file.write_text(json.dumps(plan, indent=2,
                                             ensure_ascii=False) + "\n",
@@ -934,8 +1038,7 @@ def _runtime_sequence(run_dir: Any, rid: str, stages: list,
         except OSError as exc:
             record(_stage("repair", "blocked",
                           reason=f"cannot persist plan: {exc}"))
-            return _finish(run_dir, rid, stages, state, mode,
-                           params["scope"], run_root)
+            return finish_early()
         state["plan"] = plan
         if params["candidate_root"] is not None:
             candidate = params["candidate_root"]
@@ -965,8 +1068,7 @@ def _runtime_sequence(run_dir: Any, rid: str, stages: list,
                           or "repair blocked",
                           run_id=repaired.get("run_id"),
                           run_dir=repaired.get("run_dir")))
-            return _finish(run_dir, rid, stages, state, mode,
-                           params["scope"], run_root)
+            return finish_early()
         if repaired["verdict"] == "fail":
             record(_stage("repair", "fail",
                           "repair refused the plan",
@@ -974,8 +1076,7 @@ def _runtime_sequence(run_dir: Any, rid: str, stages: list,
                           run_dir=repaired.get("run_dir"),
                           evidence={"findings": repaired.get("findings",
                                                             [])}))
-            return _finish(run_dir, rid, stages, state, mode,
-                           params["scope"], run_root)
+            return finish_early()
         state["candidate"] = candidate
         repaired_evidence = repaired.get("evidence")
         repaired_evidence = (repaired_evidence
@@ -1081,6 +1182,10 @@ def _owner_decisions(state: dict, record: Any, params: dict) -> bool:
                         "an answered option conflicts with an automatic "
                         f"candidate at {op['writes'][0]} {list(op['path'])}")
                 continue
+            if _geometry_page(op) in state.get("guarded_spacing_pages", set()):
+                issues.append("an answered geometry option changes a verified spacing batch; "
+                              "re-evaluate the combined page before applying")
+                continue
             extra.append(op)
         if not issues:
             merged_ops = base + extra
@@ -1184,6 +1289,19 @@ def _verify_sequence(run_dir: Any, rid: str, stages: list,
                           run_id=checked.get("run_id"),
                           run_dir=checked.get("run_dir")))
     state["verified"] = verified
+    geometry_guard = None
+    if mode == "repair" and runtime and verified:
+        geometry_pages = {page for op in (state.get("plan") or {}).get("operations", [])
+                          if (page := _geometry_page(op)) is not None}
+        if geometry_pages:
+            from vqs.repair.spacing_repair import compare_candidate_layout
+
+            geometry_guard = compare_candidate_layout(
+                params["report_dir"], state["candidate"],
+                baseline_sha256=state.get("source_sha256"),
+                candidate_sha256=_candidate_source_sha256(state),
+                touched_pages=geometry_pages)
+            state["geometry_guard"] = geometry_guard
     # -- candidate reload (runtime only, needs a verified candidate) ----
     if mode != "repair":
         record(_stage("candidate_reload", "not_run",
@@ -1194,6 +1312,10 @@ def _verify_sequence(run_dir: Any, rid: str, stages: list,
     elif not verified:
         record(_stage("candidate_reload", "not_run",
                       reason="candidate did not verify"))
+    elif geometry_guard is not None and geometry_guard["status"] != "pass":
+        record(_stage("candidate_reload", geometry_guard["status"],
+                      reason="source geometry regression guard refused candidate before reload",
+                      evidence={"geometry_guard": geometry_guard}))
     elif not state.get("ready"):
         record(_stage("candidate_reload", "blocked",
                       reason="Desktop readiness or permission did not pass"))
@@ -1245,7 +1367,8 @@ def _verify_sequence(run_dir: Any, rid: str, stages: list,
                 state["candidate_owned"] = owned
                 record(_stage("candidate_reload", "pass", evidence={
                     "pid": instance.get("pid"),
-                    "owned_by_run": owned}))
+                    "owned_by_run": owned,
+                    **({"geometry_guard": geometry_guard} if geometry_guard is not None else {})}))
     # -- answer regression (repair mode, needs a baseline) --------------
     if mode != "repair":
         record(_stage("answer_regression", "not_run",
@@ -1283,7 +1406,6 @@ def _verify_sequence(run_dir: Any, rid: str, stages: list,
                       reason="candidate reload did not pass; cannot recapture"))
     else:
         renders = str(run_dir / "renders-candidate")
-        state["candidate_renders"] = renders
         repair_stage = next(
             (e for e in stages if isinstance(e, dict) and e.get("stage") == "repair"),
             {},
@@ -1304,9 +1426,11 @@ def _verify_sequence(run_dir: Any, rid: str, stages: list,
             recap_kwargs["affected_pages"] = affected_pages
         if params.get("modeling") is not None:
             recap_kwargs["modeling"] = params["modeling"]
-        _capture_stage("recapture", state["candidate"], renders,
-                       _candidate_reload_pid(stages), record, adopted, ctx,
-                       **recap_kwargs)
+        recap_entry = _capture_stage("recapture", state["candidate"], renders,
+                                     _candidate_reload_pid(stages), record, adopted, ctx,
+                                     **recap_kwargs)
+        if recap_entry.get("status") == "pass":
+            state["candidate_renders"] = renders
     # -- visual review handoff -------------------------------------------
     if not runtime:
         record(_stage("handoff", "not_run",
@@ -1324,7 +1448,12 @@ def _verify_sequence(run_dir: Any, rid: str, stages: list,
         else:
             state["_run_id"] = rid
             state["_stages"] = stages
-            record(_handoff_stage(params, state, renders, run_dir,
+            handoff_params = params
+            if mode == "repair" and state.get("candidate") and not state.get("candidate_renders"):
+                # The only available image is the original. Preserve local
+                # QA, never spend reviewer calls on it as candidate evidence.
+                handoff_params = {**params, "reviewer": None, "specialist_provider": None}
+            record(_handoff_stage(handoff_params, state, renders, run_dir,
                                  str(run_dir / "handoff-bundle")))
     # -- remeasure (repair mode, static re-review of the candidate) -----
     if mode != "repair":
@@ -1372,11 +1501,87 @@ def _verify_sequence(run_dir: Any, rid: str, stages: list,
                    run_root)
 
 
+def _geometry_render_progress(params: dict, state: dict, authority: dict,
+                              stages: list, run_dir: Path) -> dict[str, Any]:
+    """Advisory proof of exact canvas identity, never an improvement verdict.
+
+    Restrict the no-effect stop to a fully verified, geometry-only candidate
+    and complete comparable canvas evidence from this run. Any uncertainty
+    means the ordinary review path remains necessary.
+    """
+    from vqs.evidence import digest as file_digest
+    from vqs.review.bundle import verify as verify_bundle
+
+    result: dict[str, Any] = {
+        "status": "not_applicable",
+        "authority": "exact canvas identity only; no data or visual acceptance",
+    }
+    plan = state.get("plan") or {}
+    operations = plan.get("operations") or []
+    if (not operations or (state.get("geometry_guard") or {}).get("status") != "pass"
+            or any(not isinstance(op, dict)
+                   or op.get("type") not in ("spacing.adjust", "chart.resize")
+                   or _geometry_page(op) is None
+                   or op.get("path") not in (
+                       ["position", "x"], ["position", "y"],
+                       ["position", "width"], ["position", "height"])
+                   or op.get("old") == op.get("value")
+                   for op in operations)):
+        return result
+    touched = sorted({_geometry_page(op) for op in operations})
+    result["status"] = "unavailable"
+    result["affected_pages"] = touched
+    try:
+        # Only the baseline sealed during this run is eligible. A user-supplied
+        # historical bundle cannot substitute for a passed baseline capture.
+        baseline_path = Path(state["run_baseline_bundle"])
+        if not baseline_path.samefile(Path(run_dir) / "baseline-bundle"):
+            raise ValueError("baseline bundle is not this run's baseline")
+        capture = next(entry for entry in reversed(stages)
+                       if entry.get("stage") == "baseline_capture"
+                       and entry.get("status") == "pass")
+        ev = capture["evidence"]
+        baseline = verify_bundle(str(baseline_path), report=params["report_dir"])
+        if (ev["source_sha256"] != baseline["source_sha256"]
+                or baseline["source_sha256"] != state.get("source_sha256")
+                or authority["source_sha256"] == baseline["source_sha256"]
+                or file_digest(baseline_path / "capture-manifest.json") != ev["capture_manifest_sha256"]
+                or file_digest(Path(ev["renders"]) / "capture-manifest.json") != ev["capture_manifest_sha256"]):
+            raise ValueError("baseline source or capture-stage binding differs")
+        if (baseline["review_image_basis"] != "verified_canvas"
+                or authority["review_image_basis"] != "verified_canvas"
+                or baseline["lineage_status"] != "all_fresh"
+                or authority["lineage_status"] != "all_fresh"):
+            raise ValueError("exact current fresh canvas evidence unavailable")
+        before, after = baseline["review_images"], authority["review_images"]
+        if (not before or set(before) != set(after)
+                or not set(touched) <= set(before)
+                or any(before[page]["pixels"] != after[page]["pixels"] for page in before)):
+            raise ValueError("canvas inventories or dimensions differ")
+        identical = sorted(page for page in before
+                           if before[page]["sha256"] == after[page]["sha256"])
+        changed = sorted(set(before) - set(identical))
+        result.update({
+            "status": "canvas_bytes_changed" if changed else "no_visible_effect",
+            "baseline_source_sha256": baseline["source_sha256"],
+            "candidate_source_sha256": authority["source_sha256"],
+            "baseline_bundle_sha256": baseline["bundle_sha256"],
+            "candidate_bundle_sha256": authority["bundle_sha256"],
+            "identical_pages": identical, "changed_pages": changed,
+            "reason": ("different canvas bytes; actual improvement requires review"
+                       if changed else
+                       "all verified report canvases are byte-identical; geometry repair has no demonstrated visible effect"),
+        })
+    except (OSError, ValueError, TypeError, KeyError, StopIteration, AttributeError) as exc:
+        result["reason"] = str(exc) or "missing current baseline capture evidence"
+    return result
+
+
 def _handoff_stage(params: dict, state: dict, renders: str,
                    run_dir: Any, out: str, *,
                    run_id: str = "coordinator",
                    stages: list | None = None) -> dict:
-    """Pack the visual bundle, obtain reviewer observations, and enforce authoritative QA (T01/T02/S01-S03)."""
+    """Verify capture, measure local QA, then obtain optional independent review."""
     from vqs.capture_plan import _issue_coordinator_capture_proof
     from vqs.review.bundle import pack
     from vqs.review.bundle import verify as verify_bundle
@@ -1395,50 +1600,6 @@ def _handoff_stage(params: dict, state: dict, renders: str,
     except (OSError, ValueError, TypeError) as exc:
         return _stage("handoff", "blocked",
                       reason=f"{type(exc).__name__}: {exc}")
-    try:
-        reviewer, reviewer_id = resolve_reviewer(params.get("reviewer"))
-    except ReviewError as exc:
-        return _stage("handoff", "blocked", reason=f"reviewer refused: {exc}",
-                      evidence={"bundle": out, "manifest": bundle})
-    if reviewer is None:
-        return _stage(
-            "handoff", "blocked",
-            reason=("no reviewer capability: visual acceptance blocked; "
-                    "pass an explicit reviewer provider (--reviewer) or "
-                    "use vqs request-review as a debugging escape hatch"),
-            evidence={"bundle": out, "manifest": bundle})
-    assert reviewer_id is not None
-    try:
-        specialist_provider = resolve_specialist_provider(params.get("specialist_provider"))
-    except ReviewError as exc:
-        return _stage("handoff", "blocked", reason=f"specialist_provider refused: {exc}",
-                      evidence={"bundle": out, "manifest": bundle, "reviewer": reviewer_id})
-    try:
-        record_doc = review_bundle(
-            bundle_dir=out, reviewer=reviewer,
-            reviewer_id=reviewer_id, fixer_id=params["fixer_id"])
-    except ReviewError as exc:
-        return _stage("handoff", "blocked", reason=f"reviewer refused: {exc}",
-                      evidence={"bundle": out, "manifest": bundle,
-                                "reviewer": reviewer_id})
-    if record_doc["visual"] == "blocked":
-        return _stage("handoff", "blocked",
-                      reason="reviewer could not evaluate the renders",
-                      evidence={"bundle": out, "manifest": bundle,
-                                "reviewer": reviewer_id})
-    try:
-        reviewer_path = Path(run_dir) / "reviewer.json"
-        reviewer_bytes = json.dumps(record_doc, indent=2,
-                                    ensure_ascii=False,
-                                    default=str).encode("utf-8")
-        reviewer_path.write_bytes(reviewer_bytes)
-        reviewer_sha = hashlib.sha256(reviewer_bytes).hexdigest()
-    except OSError as exc:
-        return _stage("handoff", "blocked",
-                      reason=f"cannot persist reviewer evidence: {exc}",
-                      evidence={"bundle": out, "manifest": bundle,
-                                "reviewer": reviewer_id})
-
     # T01 + S02: Verify actual passed capture-stage evidence BEFORE issuing an
     # in-process CoordinatorCaptureProof bound to exact manifest bytes, source,
     # PID, run/stage identity, and original capture timestamp (never defaulting
@@ -1508,33 +1669,123 @@ def _handoff_stage(params: dict, state: dict, renders: str,
         return _stage("handoff", "blocked",
                       reason=f"cannot seal run capture receipt: {exc}",
                       evidence={"bundle": out, "manifest": bundle,
-                                "reviewer": reviewer_id,
-                                "reviewer_evidence": "reviewer.json",
-                                "reviewer_sha256": reviewer_sha,
                                 "visual_acceptance": "blocked"})
 
-    # S01 + S03 + T01 + T02: Intelligent Visual QA is the SOLE authoritative acceptance gate.
-    # Exceptions, missing mandatory coverage, or blocked stages ALWAYS block handoff.
+    render_progress = (
+        _geometry_render_progress(params, state, authority, effective_stages, Path(run_dir))
+        if cap_stage_name == "recapture" else {"status": "not_applicable"}
+    )
+    no_visible_effect = render_progress["status"] == "no_visible_effect"
+    # This is a conservative stop, not acceptance. Preserve candidate local
+    # QA and the capture receipt; do not pay for a review of unchanged pixels.
+    if no_visible_effect:
+        params = {**params, "reviewer": None, "specialist_provider": None}
+
+    # Optional review must not prevent deterministic measurement. Resolve only
+    # explicitly configured ports, after capture authority is established.
+    record_doc: dict[str, Any] | None = None
+    review_error: str | None = None
+    review_integrity_error: str | None = None
+    reviewer_evidence: dict[str, Any] = {}
+    specialist_provider = None
+    page_port = None
+
+    def assert_unchanged_bundle() -> None:
+        current = verify_bundle(out, report=source)
+        if current["bundle_sha256"] != authority["bundle_sha256"]:
+            raise ValueError("review bundle changed after capture proof")
+
+    try:
+        reviewer, reviewer_id = resolve_reviewer(params.get("reviewer"))
+    except Exception as exc:  # noqa: BLE001 - optional adapter boundary; fail closed
+        # A configured Python adapter may fail during import/initialization.
+        # Do not let optional adapter errors discard eligible local QA.
+        review_error = f"reviewer refused: {type(exc).__name__}: {exc}"
+    else:
+        if reviewer is None:
+            review_error = (
+                "geometry candidate has no demonstrated visible effect; "
+                "inspect the candidate reload/capture or choose a different repair"
+                if no_visible_effect else
+                "no reviewer capability: visual acceptance blocked; "
+                "pass an explicit reviewer provider (--reviewer) or "
+                "use vqs request-review as a debugging escape hatch"
+            )
+        else:
+            assert reviewer_id is not None
+            reviewer_evidence["reviewer"] = reviewer_id
+            try:
+                specialist_provider = resolve_specialist_provider(params.get("specialist_provider"))
+            except Exception as exc:  # noqa: BLE001 - optional adapter boundary; fail closed
+                review_error = f"specialist_provider refused: {type(exc).__name__}: {exc}"
+            else:
+                class _SealingPageReviewer:
+                    """Invoke the bound port once, after local measurements, and seal its record."""
+
+                    def __init__(self) -> None:
+                        rev_mode = getattr(reviewer, "mode", None)
+                        if rev_mode in ("page_composition", "legacy"):
+                            self.mode = rev_mode
+
+                    def review(self, bundle_dir: str) -> dict[str, Any]:
+                        nonlocal record_doc, review_error, review_integrity_error
+                        try:
+                            doc = review_bundle(
+                                bundle_dir=bundle_dir, reviewer=reviewer,
+                                reviewer_id=reviewer_id, fixer_id=params["fixer_id"])
+                            if doc["visual"] == "blocked":
+                                raise ReviewError("reviewer could not evaluate the renders")
+                        except ReviewError as exc:
+                            review_error = f"reviewer refused: {exc}"
+                            try:
+                                assert_unchanged_bundle()
+                            except (OSError, ValueError, TypeError, KeyError) as integrity_exc:
+                                review_integrity_error = f"review evidence changed: {integrity_exc}"
+                            raise
+                        # The port ran after capture proof. Recheck the exact
+                        # bundle/source before sealing any observation or allowing
+                        # further specialist calls.
+                        try:
+                            assert_unchanged_bundle()
+                        except (OSError, ValueError, TypeError, KeyError) as exc:
+                            review_integrity_error = f"review evidence changed: {exc}"
+                            raise ReviewError(review_integrity_error) from exc
+                        try:
+                            reviewer_bytes = json.dumps(
+                                doc, indent=2, ensure_ascii=False, default=str,
+                            ).encode("utf-8")
+                            (Path(run_dir) / "reviewer.json").write_bytes(reviewer_bytes)
+                        except OSError as exc:
+                            review_error = f"cannot persist reviewer evidence: {exc}"
+                            raise ReviewError(review_error) from exc
+                        reviewer_evidence.update({
+                            "reviewer_evidence": "reviewer.json",
+                            "reviewer_sha256": hashlib.sha256(reviewer_bytes).hexdigest(),
+                        })
+                        record_doc = doc
+                        return {"observations": list(doc["observations"])}
+
+                try:
+                    page_port = _SealingPageReviewer()
+                except Exception as exc:  # noqa: BLE001 - optional adapter boundary; fail closed
+                    review_error = f"reviewer refused: {type(exc).__name__}: {exc}"
+                    specialist_provider = None
+
+    # S01 + S03 + T01 + T02: the same authoritative QA gate, even without
+    # a reviewer. Missing review/coverage still blocks formal acceptance.
     try:
         from vqs.visual.qa_orchestrator import run_visual_qa
 
-        class _PrecomputedPageReviewer:
-            def __init__(self, observations: list[dict[str, Any]], source_reviewer: Any) -> None:
-                self._observations = observations
-                rev_mode = getattr(source_reviewer, "mode", None)
-                if rev_mode in ("page_composition", "legacy"):
-                    self.mode = rev_mode
-
-            def review(self, _bundle_dir: str) -> dict[str, Any]:
-                return {"observations": list(self._observations)}
-
+        measurement_work: dict[str, int] = {}
         qa_result = run_visual_qa(
             source,
             bundle_dir=out,
             baseline_bundle=state.get("run_baseline_bundle") or params.get("baseline_bundle"),
             capture_receipt=capture_proof,
             provider=specialist_provider,
-            page_reviewer=_PrecomputedPageReviewer(record_doc["observations"], reviewer),
+            page_reviewer=page_port,
+            _require_page_sweep_for_specialists=True,
+            _measurement_work=measurement_work,
             cache_path=str(Path(run_dir) / "review-cache.json"),
             allow_unresolved_model=True,
             _capture_binding={
@@ -1544,6 +1795,10 @@ def _handoff_stage(params: dict, state: dict, renders: str,
                 "desktop_pid": cap_pid,
             },
         )
+        if review_integrity_error is not None:
+            raise ValueError(review_integrity_error)
+        if specialist_provider is not None and record_doc is not None:
+            assert_unchanged_bundle()
         qa_path = Path(run_dir) / "visual-qa.json"
         qa_bytes = json.dumps(
             qa_result, indent=2, ensure_ascii=False, default=str,
@@ -1556,9 +1811,7 @@ def _handoff_stage(params: dict, state: dict, renders: str,
         return _stage("handoff", "blocked",
                       reason=f"intelligent visual QA failed: {type(exc).__name__}: {exc}",
                       evidence={"bundle": out, "manifest": bundle,
-                                "reviewer": reviewer_id,
-                                "reviewer_evidence": "reviewer.json",
-                                "reviewer_sha256": reviewer_sha,
+                                **reviewer_evidence,
                                 "capture_receipt_sha256": capture_receipt_sha,
                                 "visual_acceptance": "blocked",
                                 "visual_qa": err_summary})
@@ -1587,8 +1840,11 @@ def _handoff_stage(params: dict, state: dict, renders: str,
         "blocked_stages": cov.get("blocked_stages", []),
         "mandatory_missing": cov.get("mandatory_missing", []),
         "bundle_evidence_mode": cov.get("bundle_evidence_mode"),
+        "subject": "candidate" if cap_stage_name == "recapture" else "baseline",
         "visual_acceptance": qa_visual,
         "review_cache_stats": qa_result.get("review_cache_stats"),
+        "pixel_measurement_work": measurement_work,
+        "render_progress": render_progress,
     }
     state["visual_qa_runtime"] = visual_qa_summary
 
@@ -1601,6 +1857,8 @@ def _handoff_stage(params: dict, state: dict, renders: str,
         for m in (cov.get("mandatory_missing") or [])
         if isinstance(m, dict)
     ]
+    if record_doc is None:
+        blocked_parts.insert(0, review_error or "reviewer evidence unavailable")
     has_blocked_finding = any(
         isinstance(f, dict) and f.get("severity") == "blocked"
         for f in (unified.get("findings") or [])
@@ -1610,7 +1868,8 @@ def _handoff_stage(params: dict, state: dict, renders: str,
         (isinstance(spec_ev.get("blocked_tasks"), int) and spec_ev["blocked_tasks"] > 0)
         or (isinstance(spec_ev.get("skipped_by_budget"), int) and spec_ev["skipped_by_budget"] > 0)
     )
-    if (qa_visual == "blocked"
+    if (record_doc is None
+            or qa_visual == "blocked"
             or qa_status == "blocked"
             or unified.get("status") == "blocked"
             or has_blocked_finding
@@ -1624,11 +1883,10 @@ def _handoff_stage(params: dict, state: dict, renders: str,
         return _stage("handoff", "blocked",
                       reason=qa_block_reason,
                       evidence={"bundle": out, "manifest": bundle,
-                                "reviewer": reviewer_id,
-                                "reviewer_evidence": "reviewer.json",
-                                "reviewer_sha256": reviewer_sha,
+                                **reviewer_evidence,
                                 "capture_receipt_sha256": capture_receipt_sha,
-                                "observations": record_doc["observations"],
+                                **({"observations": record_doc["observations"]}
+                                   if record_doc is not None else {}),
                                 "visual_acceptance": "blocked",
                                 "visual_qa": visual_qa_summary,
                                 "visual_qa_findings": qa_finding_keys})
@@ -1639,9 +1897,7 @@ def _handoff_stage(params: dict, state: dict, renders: str,
         else "fail"
     )
     return _stage("handoff", "pass", evidence={
-        "bundle": out, "manifest": bundle, "reviewer": reviewer_id,
-        "reviewer_evidence": "reviewer.json",
-        "reviewer_sha256": reviewer_sha,
+        "bundle": out, "manifest": bundle, **reviewer_evidence,
         "capture_receipt_sha256": capture_receipt_sha,
         "observations": record_doc["observations"],
         "geometry_calibration": record_doc.get("geometry_calibration",
@@ -2085,7 +2341,9 @@ def _finish(run_dir: Any, rid: str, stages: list, state: dict,
         visual=visual_acceptance["status"],
         runtime=scope in RUNTIME_SCOPES, scope=scope,
         authority=str(reviewer_authority.get("status")))
-    acceptance = acceptance and not evidence_blockers and not deferred_ids
+    acceptance = (acceptance and not evidence_blockers and not deferred_ids
+                  and not state.get("held_repair_operations")
+                  and not any(entry["status"] in ("fail", "blocked") for entry in stages))
     summary = {
         "mode": mode, "scope": scope,
         "review_verdict": state.get("review_verdict"),
@@ -2131,6 +2389,7 @@ def _finish(run_dir: Any, rid: str, stages: list, state: dict,
             "static": state.get("visual_qa_static"),
             "runtime": state.get("visual_qa_runtime"),
             "after_repair": state.get("visual_qa_after"),
+            "geometry_guard": state.get("geometry_guard"),
         },
         "reviewer_authority": reviewer_authority,
         "blocked_stages": [entry["stage"] for entry in stages

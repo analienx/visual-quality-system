@@ -6,6 +6,7 @@ import pytest
 
 from tests.test_capture_gates import FakePort, _make_report, _ready, _stub, _write_png
 from vqs import capture as capture_mod
+from vqs.powerbi.modeling import ModelBindingUnavailable
 
 
 def _with_priming(monkeypatch, report, events, status="ok"):
@@ -28,32 +29,46 @@ def _with_priming(monkeypatch, report, events, status="ok"):
     monkeypatch.setattr(capture_mod, "_bridge", bridge)
 
 
+def _cold_then_ready(port, events):
+    existing = port.readiness
+    cold = True
+
+    def readiness(scope):
+        nonlocal cold
+        events.append("readiness")
+        if cold:
+            cold = False
+            raise ModelBindingUnavailable("target Desktop PID 111 has no OS-bound "
+                                "semantic model instance; refusing another model")
+        return existing(scope)
+
+    port.readiness = readiness
+
+
 def test_owned_auto_port_warms_then_proves_twice_then_captures(
         tmp_path, monkeypatch):
     report = _make_report(tmp_path)
     events = []
     _with_priming(monkeypatch, report, events)
     original = FakePort([_ready(), _ready()])
-    existing_readiness = original.readiness
-
-    def readiness(scope):
-        events.append("readiness")
-        return existing_readiness(scope)
-
-    original.readiness = readiness
+    _cold_then_ready(original, events)
     monkeypatch.setattr(capture_mod, "_resolve_modeling",
                         lambda _modeling, target_pid=None, live_data=False: (
                             original, True))
     manifest = capture_mod.capture(
         str(report), str(tmp_path / "renders"), wait_seconds=1,
         owned_candidate=True)
-    assert events == ["warmup", "readiness", "authoritative", "readiness"]
+    assert events == ["readiness", "warmup", "readiness", "authoritative", "readiness"]
     assert manifest["modeling"]["status"] == "ready"
     assert manifest["data_readiness"]["populated"] is True
     assert manifest["model_warmup"]["evidence"] == (
         "discarded-before-authoritative-capture")
     assert not (tmp_path / "renders" / "warmup.png").exists()
     assert original.closed  # run-owned auto port closes after capture
+    work = json.loads((tmp_path / "renders" / "capture-work.json").read_text(encoding="utf-8"))
+    assert work["warmup_requests"] == 1
+    assert work["requested_page_attempts"] == work["bridge_screenshot_requests"] == 2
+    assert work["fresh_verified_pages"] == 1
 
 
 def test_user_owned_or_explicit_model_port_never_drives_warmup(
@@ -91,6 +106,7 @@ def test_invalid_warmup_blocks_without_authenticating_images(
     events = []
     _with_priming(monkeypatch, report, events, failure)
     port = FakePort([_ready(), _ready()])
+    _cold_then_ready(port, events)
     monkeypatch.setattr(capture_mod, "_resolve_modeling",
                         lambda *_args, **_kwargs: (port, True))
     renders = tmp_path / "renders"
@@ -98,7 +114,10 @@ def test_invalid_warmup_blocks_without_authenticating_images(
         capture_mod.capture(
             str(report), str(renders), wait_seconds=1,
             owned_candidate=True)
-    assert events == ["warmup"]
+    assert events == ["readiness", "warmup"]
     assert not port.calls
+    work = json.loads((renders / "capture-work.json").read_text(encoding="utf-8"))
+    assert work["warmup_requests"] == work["requested_page_attempts"] == 1
+    assert work["status"] == "unsealed"
     assert not (renders / "capture-manifest.json").exists()
     assert not (renders / "p1.png").exists()

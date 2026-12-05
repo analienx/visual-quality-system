@@ -49,7 +49,7 @@ def _check_precision(op_type: str, value: Any, side: str) -> None:
 
 LEAF_OPS = frozenset({"typography.size", "axis.tick_format", "axis.title",
                       "axis.precision", "label.format", "theme.set",
-                      "palette.assign"})
+                      "palette.assign", "container.padding.set"})
 GEOMETRY_OPS = frozenset({"chart.resize", "spacing.adjust"})
 # U7: narrow typography declaration ops. Cohorts only track font/text
 # sizes, so these recipes address exactly those terminals, and only
@@ -81,6 +81,67 @@ _LEAF_TERMINALS = {
     "format.set_explicit": frozenset({"fontSize", "textSize"}),
 }
 
+# Only native visuals with predictable container semantics. Unknown/custom
+# types are not inferred from their name or a generic chart role.
+PADDING_NATIVE_TYPES = frozenset({
+    "card", "cardvisual", "multirowcard", "kpi", "newcard", "slicer",
+    "clusteredcolumnchart", "clusteredbarchart", "columnchart", "barchart",
+    "linechart", "areachart", "stackedcolumnchart", "stackedbarchart",
+    "tableex", "table", "matrix", "pivottable",
+})
+PADDING_SIDES = ("top", "right", "bottom", "left")
+_PADDING_LITERAL = re.compile(r"(?:0|[1-9][0-9]?)D\Z")
+
+
+def padding_literal(value: Any) -> int | None:
+    """Canonical integer PBIR double, limited to a conservative 0..64px."""
+    if isinstance(value, str) and _PADDING_LITERAL.fullmatch(value):
+        amount = int(value[:-1])
+        if amount <= 64:
+            return amount
+    return None
+
+
+def padding_values(visual_doc: dict) -> dict[str, int] | None:
+    """Four explicit, unscoped, native container declarations or unknown."""
+    if (not isinstance(visual_doc, dict) or visual_doc.get("isHidden") is True
+            or visual_doc.get("parentGroupName") is not None
+            or "visualGroup" in visual_doc):
+        return None
+    visual = visual_doc.get("visual")
+    if not isinstance(visual, dict):
+        return None
+    if str(visual.get("visualType", "")).casefold() not in PADDING_NATIVE_TYPES:
+        return None
+    from ..visual.composition import _default_literal_slot
+
+    vco = visual.get("visualContainerObjects")
+    result = {}
+    for side in PADDING_SIDES:
+        slot = _default_literal_slot(vco, "padding", side)
+        value = padding_literal(slot["expr"]["Literal"]["Value"]) if slot else None
+        if value is None:
+            return None
+        result[side] = value
+    return result
+
+
+def padding_content_safe(position: Any, values: dict[str, int]) -> bool:
+    """Conservative source-only inner-space bound; not actual plot geometry."""
+    if not isinstance(position, dict):
+        return False
+    for axis, sides, minimum in (
+        ("width", ("left", "right"), 40), ("height", ("top", "bottom"), 24),
+    ):
+        size = position.get(axis)
+        if type(size) not in (int, float) or not math.isfinite(size) or size <= 0:
+            return False
+        consumed = sum(values[s] for s in sides)
+        if consumed > size * .35 or size - consumed < minimum:
+            return False
+    return True
+
+
 # Terminals the declaration ops may address (cohort-tracked properties).
 _FORMAT_TERMINALS = frozenset({"fontSize", "textSize"})
 
@@ -95,6 +156,14 @@ def validate_leaf_path(op_type: str, path: list) -> None:
     instead requires the labels formatting object). Shared by bind
     and regress declaration checks so the two cannot drift.
     """
+    if op_type == "container.padding.set":
+        if (not isinstance(path, list) or len(path) != 9
+                or path[:3] != ["visual", "visualContainerObjects", "padding"]
+                or type(path[3]) is not int or path[3] != 0
+                or path[4] != "properties" or path[5] not in PADDING_SIDES
+                or path[6:] != ["expr", "Literal", "Value"]):
+            raise RecipeError("container.padding.set: exact default container padding leaf required")
+        return
     for step in path:
         if step in _LEAF_BANNED_SEGMENTS:
             raise RecipeError(
@@ -204,6 +273,17 @@ def bind_leaf(op: dict, visual_doc: dict) -> dict:
                 "objects", "visualContainerObjects")):
         raise RecipeError(f"{op_type}: path must address visual.objects* "
                           f"or visual.visualContainerObjects*, not {path!r}")
+    if op_type == "container.padding.set":
+        validate_leaf_path(op_type, path)
+        values = padding_values(visual_doc)
+        old_pad, new_pad = padding_literal(op.get("old")), padding_literal(op.get("value"))
+        if values is None or old_pad is None or new_pad is None or old_pad == new_pad:
+            raise RecipeError("container.padding.set: explicit canonical old/new padding and native default group required")
+        if values[path[5]] != old_pad:
+            raise RecipeError("container.padding.set: stale padding precondition")
+        values[path[5]] = new_pad
+        if not padding_content_safe(visual_doc.get("position"), values):
+            raise RecipeError("container.padding.set: insufficient remaining content space")
     old = _walk(visual_doc, path)
     if old is None or isinstance(old, (dict, list)):
         raise RecipeError(f"{op_type}: path {path!r} is not a scalar leaf")

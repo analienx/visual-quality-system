@@ -759,9 +759,13 @@ def test_s02_self_declared_attestation_and_boolean_freshness_bypass_rejected(tmp
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("scenario", [
+    "improvement", "regressive-plan", "reload-refused", "capture-refused", "no-visible-effect",
+])
 def test_s03_positive_end_to_end_spacing_repair_loop_and_specialist_success(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scenario: str,
 ):
+    regressive = scenario == "regressive-plan"
     from tests.test_u6_reviewer import _renders
     from tests.test_visual_qa_benchmark import _make_defective_spacing_report
     from vqs import coordinator as coord_mod
@@ -810,9 +814,17 @@ def test_s03_positive_end_to_end_spacing_repair_loop_and_specialist_success(
         from vqs.evidence import digest as file_digest
 
         capture_calls.append((name, rep))
-        _renders(Path(rep), Path(renders), calibrated_canvas=True)
+        if scenario == "capture-refused" and name == "recapture":
+            return record(_stage(name, "blocked", reason="synthetic capture refusal"))
+        # No-effect control: the capture service returned valid populated
+        # baseline pixels again despite the new candidate source identity.
+        no_effect = scenario == "no-visible-effect" and name == "recapture"
+        _renders(report if no_effect else Path(rep), Path(renders), calibrated_canvas=True)
         manifest_path = Path(renders) / "capture-manifest.json"
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if no_effect:
+            manifest["source_sha256"] = source_digest(Path(rep))
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
         return record(_stage(name, "pass", evidence={
             "renders": renders,
             "source_sha256": manifest["source_sha256"],
@@ -826,8 +838,10 @@ def test_s03_positive_end_to_end_spacing_repair_loop_and_specialist_success(
 
     class _PassReviewer:
         reviewer_id = "independent-e2e-reviewer"
+        calls = 0
 
         def review(self, bundle_dir: str) -> dict:
+            self.calls += 1
             from vqs.review.muse import PAGE_COMPOSITION_CHECKS
 
             authority = verify_bundle(bundle_dir)
@@ -876,7 +890,11 @@ def test_s03_positive_end_to_end_spacing_repair_loop_and_specialist_success(
             }
 
     class _FakeBridgePort:
-        pass
+        def __init__(self):
+            if regressive:
+                raise AssertionError("source-regressive candidate must not reload")
+            if scenario == "reload-refused":
+                raise vqs_runtime.BridgeUnavailable("synthetic reload refusal")
 
     monkeypatch.setattr(vqs_desktop, "desktop_spike_readiness", lambda: {"verdict": "ready", "missing": []})
     monkeypatch.setattr(coord_mod, "_capture_stage", fake_capture_stage)
@@ -934,7 +952,22 @@ def test_s03_positive_end_to_end_spacing_repair_loop_and_specialist_success(
     )
 
     spec_provider = _PassSpecialist()
+    page_reviewer = _PassReviewer()
     run_root = tmp_path / "runs"
+    extra = {}
+    if regressive:
+        # Valid scalar position operation, no overlap or out-of-canvas edit.
+        # It worsens the existing tight gutter and gap discrepancy.
+        rel = "definition/pages/p1/visuals/c2/visual.json"
+        plan = {"schema": "vqs.repair-plan/1", "operations": [{
+            "type": "spacing.adjust", "selector": {"page": "p1", "visual": "c2"},
+            "path": ["position", "x"], "old": 204, "value": 202,
+            "writes": [rel], "reason": "synthetic regression control",
+        }], "write_targets": [rel],
+            "rollback": {"strategy": "discard_disposable_candidate", "original_unchanged": True}}
+        plan_path = tmp_path / "regression-plan.json"
+        plan_path.write_text(json.dumps(plan), encoding="utf-8")
+        extra["plan_path"] = str(plan_path)
     env = run_workflow(
         report_dir=str(report),
         mode="repair",
@@ -943,12 +976,53 @@ def test_s03_positive_end_to_end_spacing_repair_loop_and_specialist_success(
         run_root=str(run_root),
         run_id="s03-e2e-pass",
         authoring_backend="microsoft",
-        reviewer=_PassReviewer(),
+        reviewer=page_reviewer,
         specialist_provider=spec_provider,
+        **extra,
     )
 
     # Original report strictly untouched.
     assert source_digest(report) == original_sha
+    if regressive:
+        stages = {s["stage"]: s for s in env["stages"]}
+        assert stages["repair"]["status"] == stages["verify"]["status"] == "pass"
+        assert stages["candidate_reload"]["status"] == "fail"
+        guard = env["summary"]["visual_qa"]["geometry_guard"]
+        assert guard["status"] == "fail" and guard["regressions"]
+        assert stages["recapture"]["status"] == "blocked"
+        assert len(capture_calls) == 1
+        assert stages["handoff"]["status"] == "blocked"
+        assert env["summary"]["visual_qa"]["runtime"]["bundle_evidence_mode"] == "current_runtime_fresh"
+        assert env["summary"]["visual_qa"]["runtime"]["subject"] == "baseline"
+        assert spec_provider.calls == page_reviewer.calls == 0
+        assert env["summary"]["acceptance"] is False
+        return
+    if scenario in ("reload-refused", "capture-refused"):
+        stages = {s["stage"]: s for s in env["stages"]}
+        assert stages["repair"]["status"] == stages["verify"]["status"] == "pass"
+        assert stages["recapture"]["status"] == "blocked"
+        assert stages["handoff"]["status"] == "blocked"
+        assert env["summary"]["visual_qa"]["runtime"]["bundle_evidence_mode"] == "current_runtime_fresh"
+        assert env["summary"]["visual_qa"]["runtime"]["subject"] == "baseline"
+        assert spec_provider.calls == page_reviewer.calls == 0
+        assert env["summary"]["visual_acceptance"]["status"] == "blocked"
+        assert env["summary"]["acceptance"] is False
+        assert env["verdict"] == "blocked"
+        return
+    if scenario == "no-visible-effect":
+        stages = {s["stage"]: s for s in env["stages"]}
+        assert stages["repair"]["status"] == stages["verify"]["status"] == "pass"
+        assert stages["recapture"]["status"] == "pass"
+        assert stages["handoff"]["status"] == "blocked"
+        assert page_reviewer.calls == spec_provider.calls == 0
+        assert env["summary"]["visual_qa"]["runtime"]["subject"] == "candidate"
+        convergence = env["summary"]["visual_qa"]["runtime"]["render_progress"]
+        assert convergence["status"] == "no_visible_effect"
+        assert convergence["identical_pages"] == ["p1", "p2", "p3"]
+        assert env["summary"]["acceptance"] is False
+        return
+    assert env["summary"]["visual_qa"]["geometry_guard"]["status"] == "pass"
+    assert env["summary"]["visual_qa"]["runtime"]["subject"] == "candidate"
     # Propose synthesized spacing repairs automatically!
     propose_stage = next(s for s in env["stages"] if s["stage"] == "propose")
     assert propose_stage["status"] == "pass"

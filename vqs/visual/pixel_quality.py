@@ -18,15 +18,19 @@ an explicit source/bundle-bound design budget). Ambiguous signals emit
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import tempfile
-from collections import Counter
+from collections import Counter, OrderedDict
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from threading import Lock
 from typing import Any
 
 from ..evidence import _PNG_FILE_CAP, _decode_png, _unfilter_scanlines
+from .canvas import verify_canvas_scale
+from .composition import _extract_padding
 from .regions import RegionError, _region_pixels, verify_regions
 
 PIXEL_SCHEMA = "vqs.pixel-content-audit/1"
@@ -102,6 +106,34 @@ def _background(raw: bytes, width: int, height: int, channels: int
     matching = [v for v, bucket in zip(edge, bins, strict=True) if bucket == mode]
     background = tuple(round(sum(v[i] for v in matching) / len(matching)) for i in range(3))
     return background, support / len(edge)
+
+
+def _thin_uniform_frame(
+    raw: bytes, width: int, height: int, channels: int,
+    background: tuple[int, int, int],
+) -> int:
+    """Identify only a continuous, uniform 1–3 px four-sided frame.
+
+    A contrasting, fully closed ring is evidence of likely chrome, not
+    of readable content. Partial edges and wide filled panels are not
+    removed. No additional image decoding or capture is needed.
+    """
+    color = _pixel(raw, 0, channels)
+    if max(abs(a - b) for a, b in zip(color, background, strict=True)) < 32:
+        return 0
+    stride = width * channels
+    def matches(x: int, y: int) -> bool:
+        rgb = _pixel(raw, y * stride + x * channels, channels)
+        return all(abs(a - b) <= 8 for a, b in zip(rgb, color, strict=True))
+
+    for inset in range(4):
+        x1, y1 = width - 1 - inset, height - 1 - inset
+        if not (all(matches(x, inset) and matches(x, y1)
+                    for x in range(inset, x1 + 1))
+                and all(matches(inset, y) and matches(x1, y)
+                        for y in range(inset, y1 + 1))):
+            return inset
+    return 0  # too thick to identify conservatively
 
 
 def _measure_local_contrast(
@@ -197,33 +229,28 @@ def _detect_header_and_body(
     height: int,
 ) -> dict[str, float | None]:
     """Split a top title/header band from the main plot/table body via row projections."""
+    unknown = {
+        "title_to_body_gap_fraction": None,
+        "body_top_margin_fraction": None,
+        "body_bottom_margin_fraction": None,
+        "body_left_margin_fraction": None,
+        "body_right_margin_fraction": None,
+    }
     top_limit = max(1, int(height * 0.28))
-    first_fg = next((y for y in range(height) if row_counts[y] > 0), None)
-    if first_fg is None or first_fg >= top_limit:
-        return {
-            "title_to_body_gap_fraction": None,
-            "body_top_margin_fraction": None,
-            "body_bottom_margin_fraction": None,
-            "body_left_margin_fraction": None,
-            "body_right_margin_fraction": None,
-        }
-    # Find end of first contiguous top text band, then gap before body.
-    y = first_fg
-    while y < top_limit and row_counts[y] > 0:
-        y += 1
-    gap_start = y
-    while y < int(height * 0.45) and row_counts[y] == 0:
-        y += 1
-    body_start = y
+    first_fg = next((y for y in range(top_limit) if row_counts[y] > 0), None)
+    if first_fg is None:
+        return unknown
+    # Require a short, completed top band; never label a continuous plot
+    # as a title merely because a scan reached an arbitrary cutoff.
+    gap_start = first_fg
+    while gap_start < height and row_counts[gap_start] > 0:
+        gap_start += 1
+    if gap_start > top_limit or gap_start - first_fg > max(2, int(height * 0.16)):
+        return unknown
+    body_start = next((y for y in range(gap_start, height) if row_counts[y] > 0), None)
+    if body_start is None or body_start - gap_start < 2:
+        return unknown
     gap_px = body_start - gap_start
-    if gap_px < 2 or body_start >= height or not any(row_counts[r] > 0 for r in range(body_start, height)):
-        return {
-            "title_to_body_gap_fraction": None,
-            "body_top_margin_fraction": None,
-            "body_bottom_margin_fraction": None,
-            "body_left_margin_fraction": None,
-            "body_right_margin_fraction": None,
-        }
     min_x, max_x, min_y, max_y = width, -1, height, -1
     for r in range(body_start, height):
         if row_counts[r] == 0:
@@ -245,7 +272,7 @@ def _detect_header_and_body(
         }
     return {
         "title_to_body_gap_fraction": round(gap_px / height, 4),
-        "body_top_margin_fraction": round((min_y - body_start) / height, 4),
+        "body_top_margin_fraction": round(min_y / height, 4),
         "body_bottom_margin_fraction": round((height - 1 - max_y) / height, 4),
         "body_left_margin_fraction": round(min_x / width, 4),
         "body_right_margin_fraction": round((width - 1 - max_x) / width, 4),
@@ -343,6 +370,8 @@ def inspect_pixels(
         }
     background, support = _background(raw, width, height, channels)
     reliable = support >= 0.58
+    frame_px = (_thin_uniform_frame(raw, width, height, channels, background)
+                if reliable and _is_data_visual(kind) else 0)
     count = 0
     interior_count = 0
     plot_x0, plot_x1 = width * 12 // 100, width * 88 // 100
@@ -357,10 +386,10 @@ def inspect_pixels(
     fg_coords: list[tuple[int, int]] = []
     stride = width * channels
     if reliable:
-        for y in range(height):
+        for y in range(frame_px, height - frame_px):
             base = y * stride
             row_offset = y * width
-            for x in range(width):
+            for x in range(frame_px, width - frame_px):
                 rgb = _pixel(raw, base + x * channels, channels)
                 if max(abs(rgb[k] - background[k]) for k in range(3)) < 32:
                     continue
@@ -404,7 +433,7 @@ def inspect_pixels(
         "body_right_margin_fraction": None,
     }
     clipped_sides, edge_touch = (
-        _detect_edge_clipping(fg_mask, width, height, border_inset=declared_border_px)
+        _detect_edge_clipping(fg_mask, width, height, border_inset=max(declared_border_px, frame_px))
         if reliable and count else ([], {"top": 0.0, "right": 0.0, "bottom": 0.0, "left": 0.0})
     )
     min_contrast, med_contrast, low_contrast_frac = (
@@ -454,7 +483,10 @@ def inspect_pixels(
             if type(declared_padding.get(side)) in (int, float)
         }
         if deltas:
+            # This is foreground distance minus scaled declaration, not a
+            # measurement of the renderer's actual padding property.
             metric["declared_vs_rendered_padding_px"] = deltas
+            metric["declared_padding_px"] = {side: declared_padding[side] for side in deltas}
 
     findings: list[dict[str, Any]] = []
     if not reliable:
@@ -493,7 +525,7 @@ def inspect_pixels(
                     "severity": "fail",
                     "remedy": "Adjust ONLY a disposable PBIR candidate's visual/plot sizing or formatting; validate, reload and recapture",
                 })
-    if not budgets and not hard_blank and density > 0.0007 and _is_data_visual(kind):
+    if not hard_blank and density > 0.0007 and _is_data_visual(kind):
         if ((content_width < 0.42 and content_height < 0.48)
                 or blank_band > 0.53 or density < 0.035
                 or interior_density < 0.02):
@@ -502,9 +534,18 @@ def inspect_pixels(
         # Visual-type-aware padding skew thresholds: tighter on charts/tables,
         # forgiving for intentionally centered cards/KPIs.
         skew_limit = 0.22 if _is_cartesian_or_table(kind) else 0.40
-        if abs(left - right) > skew_limit or abs(top - bottom) > skew_limit:
+        body_left = header_body["body_left_margin_fraction"]
+        body_right = header_body["body_right_margin_fraction"]
+        title_gap = header_body["title_to_body_gap_fraction"]
+        body_skew = (_is_cartesian_or_table(kind)
+                     and body_left is not None and body_right is not None
+                     and abs(body_left - body_right) > skew_limit)
+        excessive_gap = (_is_cartesian_or_table(kind)
+                         and title_gap is not None and title_gap > skew_limit)
+        if (abs(left - right) > skew_limit or abs(top - bottom) > skew_limit
+                or body_skew or excessive_gap):
             findings.append({"kind": "unbalanced_visual_padding_review", "severity": "review",
-                             "remedy": "Compare visual content boundaries, axes, titles and legend with neighboring panels"})
+                             "remedy": "Compare plot-body margins, title gap, axes and legend with neighboring panels"})
         # Edge clipping ("ink touching boundary").
         if clipped_sides:
             findings.append({
@@ -743,23 +784,117 @@ def _policy(policy: Mapping[str, Any] | None, *, source: str, bundle: str
     return targets
 
 
+# Only pure measurement results, never source/bundle identities, screenshots,
+# model observations or acceptance receipts. Process-local bounded LRU: a
+# long-lived MCP host can reuse identical verified measurements across edits.
+_MAX_MEASUREMENT_CACHE = 128
+_measurement_lock = Lock()
+_measurement_cache: OrderedDict[tuple, dict[str, Any]] = OrderedDict()
+
+
+def _measure_verified_crop(frozen: bytes, *, crop_sha256: str,
+                           relative: list[int], visual_type: str | None,
+                           requirements: Mapping[str, float] | None,
+                           work: dict[str, int],
+                           declared_padding: Mapping[str, float] | None = None) -> dict[str, Any]:
+    # The caller has already checked the exact frozen bytes and verified the
+    # source-bound crop. A full input key is required; same crop digest alone
+    # is insufficient because target bounds and policy can differ.
+    key = (inspect_pixels, crop_sha256, tuple(relative), visual_type,
+           json.dumps(dict(requirements or {}), sort_keys=True, allow_nan=False),
+           json.dumps(dict(declared_padding or {}), sort_keys=True, allow_nan=False))
+    with _measurement_lock:
+        cached = _measurement_cache.get(key)
+        if cached is not None:
+            _measurement_cache.move_to_end(key)
+            work["reused_measurements"] += 1
+            return copy.deepcopy(cached)
+    with tempfile.TemporaryDirectory(prefix="vqs-pixel-frozen-") as scratch:
+        image = Path(scratch) / "verified.png"
+        image.write_bytes(frozen)
+        width, _height, channels, png = _decode_png(image)
+    raw = _unfilter_scanlines(width, channels, png)
+    pixels = _region_pixels(raw, width, channels, relative)
+    finding = inspect_pixels(pixels, relative[2] - relative[0],
+                             relative[3] - relative[1], channels,
+                             visual_type=visual_type, requirements=requirements,
+                             declared_padding=declared_padding)
+    work["fresh_measurements"] += 1
+    with _measurement_lock:
+        _measurement_cache[key] = copy.deepcopy(finding)
+        _measurement_cache.move_to_end(key)
+        while len(_measurement_cache) > _MAX_MEASUREMENT_CACHE:
+            _measurement_cache.popitem(last=False)
+    return finding
+
+
+def _read_padding_source(report: str | Path, page_id: str, visual_id: str) -> dict:
+    """Read only the expected, contained source visual; normalize read failures."""
+    try:
+        root = Path(report).resolve(strict=True)
+        path = root / "definition/pages" / page_id / "visuals" / visual_id / "visual.json"
+        resolved = path.resolve(strict=True)
+        if (resolved != path or not resolved.is_relative_to(root)
+                or path.is_symlink() or not path.is_file()):
+            raise RegionError("verified padding source visual escaped the report")
+        doc = json.loads(path.read_text(encoding="utf-8-sig"))
+        if not isinstance(doc, dict):
+            raise RegionError("verified padding source visual is not an object")
+        if path.resolve(strict=True) != resolved:
+            raise RegionError("verified padding source path changed during read")
+        return doc
+    except RegionError:
+        raise
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise RegionError("verified padding source visual unavailable or malformed") from exc
+
+
 def audit_regions(bundle_dir: str, regions_dir: str, *,
                   report: str | None = None,
-                  policy: Mapping[str, Any] | None = None) -> dict[str, Any]:
+                  policy: Mapping[str, Any] | None = None,
+                  _measurement_work: dict[str, int] | None = None) -> dict[str, Any]:
     """Reverify the real canvas/crops, then issue exact source-bound metrics.
 
     Results contain no image pixels. A clean metric report is NOT G2/G6 human
     acceptance; only a high-confidence defect or a declared budget can fail.
     """
-    authority = verify_regions(bundle_dir, regions_dir, report=report)
+    if _measurement_work is not None:
+        _measurement_work.clear()
+    verified_manifest: dict[str, bytes] = {}
+    authority = verify_regions(bundle_dir, regions_dir, report=report,
+                               _verified_manifest=verified_manifest)
     root = Path(regions_dir).resolve()
-    manifest_bytes = (root / "regions.json").read_bytes()
+    manifest_bytes = verified_manifest["bytes"]
+    if (root / "regions.json").read_bytes() != manifest_bytes:
+        raise RegionError("region manifest drifted during initial verification")
     manifest = json.loads(manifest_bytes.decode("utf-8"))
     budgets = _policy(policy, source=authority["source_sha256"],
                       bundle=authority["bundle_sha256"])
     available = {(v["page_id"], v["visual_id"]) for v in manifest["regions"]}
     if set(budgets) - available:
         raise RegionError("pixel policy selects visual absent from verified crops")
+    # The bundle contains verified geometry but its flattened property inventory
+    # cannot prove selector/default semantics. Read current source only when
+    # explicitly supplied, bound by both region verifications.
+    declared: dict[tuple[str, str], dict] = {}
+    if report is not None:
+        from ..pbir import source_digest
+
+        if source_digest(Path(report)) != authority["source_sha256"]:
+            raise RegionError("padding source drifted before measurement")
+        # Only read the visual documents selected by the verified region
+        # manifest, not the entire report (which may include large .pbi caches).
+        for item in manifest["regions"]:
+            key = (item["page_id"], item["visual_id"])
+            doc = _read_padding_source(report, *key)
+            visual = doc.get("visual") if isinstance(doc, dict) else None
+            if isinstance(visual, dict):
+                pad = _extract_padding(visual.get("visualContainerObjects"))
+                if any(value is not None for value in pad.values()):
+                    declared[key] = pad
+        if source_digest(Path(report)) != authority["source_sha256"]:
+            raise RegionError("padding source drifted during measurement")
+    work = {"fresh_measurements": 0, "reused_measurements": 0}
     records = []
     for item in manifest["regions"]:
         page_id, visual_id = item["page_id"], item["visual_id"]
@@ -771,20 +906,24 @@ def audit_regions(bundle_dir: str, regions_dir: str, *,
         if (len(frozen) > _PNG_FILE_CAP
                 or hashlib.sha256(frozen).hexdigest() != item["crop_sha256"]):
             raise RegionError("region crop drifted before pixel measurement")
-        with tempfile.TemporaryDirectory(prefix="vqs-pixel-frozen-") as scratch:
-            image = Path(scratch) / "verified.png"
-            image.write_bytes(frozen)
-            width, _height, channels, png = _decode_png(image)
-        raw = _unfilter_scanlines(width, channels, png)
         target = item["target_bbox_px"]
         context = item["context_bbox_px"]
         relative = [target[0] - context[0], target[1] - context[1],
                     target[2] - context[0], target[3] - context[1]]
-        pixels = _region_pixels(raw, width, channels, relative)
         pixel_width, pixel_height = relative[2] - relative[0], relative[3] - relative[1]
-        finding = inspect_pixels(pixels, pixel_width, pixel_height, channels,
-                                 visual_type=item.get("visual_type"),
-                                 requirements=budgets.get((page_id, visual_id)))
+        padding = declared.get((page_id, visual_id))
+        scaled_padding = None
+        if padding:
+            sx, sy, _ = verify_canvas_scale(*item["source_canvas_pixels"], *item["canvas_pbir"])
+            scaled_padding = {
+                side: float(value) * float(sx if side in ("left", "right") else sy)
+                for side, value in padding.items() if value is not None
+            }
+        finding = _measure_verified_crop(
+            frozen, crop_sha256=item["crop_sha256"], relative=relative,
+            visual_type=item.get("visual_type"),
+            requirements=budgets.get((page_id, visual_id)), work=work,
+            declared_padding=scaled_padding)
         records.append({"page_id": page_id, "visual_id": visual_id,
                         "visual_type": item.get("visual_type"),
                         "crop_sha256": item["crop_sha256"],
@@ -795,7 +934,13 @@ def audit_regions(bundle_dir: str, regions_dir: str, *,
     review = any(r["status"] == "review_required" for r in records)
     if (root / "regions.json").read_bytes() != manifest_bytes:
         raise RegionError("region manifest drifted during pixel audit")
-    verify_regions(bundle_dir, regions_dir, report=report)
+    final_authority = verify_regions(bundle_dir, regions_dir, report=report,
+                                     _verified_manifest=verified_manifest)
+    if (final_authority != authority or verified_manifest["bytes"] != manifest_bytes
+            or (root / "regions.json").read_bytes() != manifest_bytes):
+        raise RegionError("pixel audit evidence changed during final verification")
+    if _measurement_work is not None:
+        _measurement_work.update(work)
     return {
         "schema": PIXEL_SCHEMA, "source_sha256": authority["source_sha256"],
         "bundle_sha256": authority["bundle_sha256"],
