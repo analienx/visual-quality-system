@@ -25,6 +25,29 @@ below expose each stage separately for debugging (expert interface).
 works anywhere the installed `vqs` does.
 
 
+## Design (unreleased additive interface)
+
+```console
+vqs design REPORT --out NEW_PRIVATE_DIR
+vqs design REPORT --out NEW_PRIVATE_DIR --propose
+vqs design REPORT --out NEW_PRIVATE_DIR --bundle EXISTING_BUNDLE --regions EXISTING_REGIONS
+vqs design REPORT --out NEW_PRIVATE_DIR --intent SOURCE_BOUND_INTENT_JSON
+```
+
+The development-only command and corresponding MCP `vqs_design` tool
+combine source story and quality diagnosis, supported candidate-only
+geometry and explicit native padding repairs, and a bounded compact result.
+The full audit is stored once with an explicit reference from the plan.
+The result's `verdict` refers only to the requested source operation;
+`coverage.acceptance` remains `not_established`. Exit 0 means the source
+operation completed (including a genuine layout no-op); exit 2 is a
+blocked operation. Outstanding quality or story issues remain visible.
+No live capture, separate reviewer, publication or adoption is implied.
+Existing bundle/region inputs are optional, strictly source-bound
+historical diagnostics, never current candidate-render proof. Full
+owner choices and repair evidence remain in local details.
+The interface and new padding recipe require independent review before release.
+
 ## Simplified fixing (supported scope)
 
 For a standalone .pbip file, one unambiguous report root, or a `*.Report`

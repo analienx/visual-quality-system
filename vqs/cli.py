@@ -1354,6 +1354,13 @@ def main(argv: list[str] | None = None) -> int:
     plan_cap_cmd.add_argument("--desktop-version", default=None)
     plan_cap_cmd.add_argument("--data-snapshot-sha256", default=None)
     plan_cap_cmd.add_argument("--viewport", default=None)
+    design_cmd = commands.add_parser("design", help="Compact source story/quality review and disposable design repair")
+    design_cmd.add_argument("report", type=Path, help="Local PBIP or enhanced Report folder")
+    design_cmd.add_argument("--out", type=Path, required=True, help="New private result directory")
+    design_cmd.add_argument("--propose", action="store_true", help="Only plan, never materialize candidate")
+    design_cmd.add_argument("--bundle", type=Path, default=None, help="Reuse an existing verified image bundle")
+    design_cmd.add_argument("--regions", type=Path, default=None, help="Reuse verified regions of that bundle")
+    design_cmd.add_argument("--intent", type=Path, default=None, help="Source-bound premium design intent JSON")
     spacing_cmd = commands.add_parser(
         "spacing-audit", help="Run deterministic G0 spacing, grid, style-drift, and fidelity audit")
     spacing_cmd.add_argument("report", type=Path, help="Enhanced-format *.Report folder")
@@ -1763,6 +1770,22 @@ def main(argv: list[str] | None = None) -> int:
                         args.viewport)
     if args.command == "plan-capture":
         return _plan_capture(args)
+    if args.command == "design":
+        from vqs.design import _bytes, run_design
+
+        try:
+            intent = json.loads(args.intent.read_text(encoding="utf-8-sig")) if args.intent else None
+            if args.intent is not None and not isinstance(intent, dict):
+                raise ValueError("intent contract must be an object")
+        except (OSError, ValueError):
+            print(_bytes({"schema": "vqs.design/1", "tool": "vqs.design",
+                          "verdict": "blocked", "outcome": "invalid_intent"}).decode("utf-8"))
+            return 2
+        result = run_design(args.report, args.out, propose=args.propose,
+                            bundle_dir=args.bundle, regions_dir=args.regions,
+                            intent_contract=intent)
+        print(_bytes(result).decode("utf-8"))
+        return 0 if result["verdict"] == "pass" else 2
     if args.command == "spacing-audit":
         return _spacing_audit(args)
     if args.command == "visual-qa":

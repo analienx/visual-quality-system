@@ -173,6 +173,14 @@ def _dispatch(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             except ValueError as exc:
                 return pipeline.blocked_envelope("vqs.run", [str(exc)])
         return run_workflow(config=config, **run_params)
+    if name == "vqs_design":
+        from vqs.design import run_design
+
+        return run_design(arguments["report_dir"], arguments["out"],
+                          propose=arguments.get("propose", False),
+                          bundle_dir=arguments.get("bundle_dir"),
+                          regions_dir=arguments.get("regions_dir"),
+                          intent_contract=arguments.get("intent_contract"))
     if name == "vqs_visual_qa":
         from vqs.source_paths import resolve_project_input
 
@@ -385,8 +393,12 @@ def handle_message(message: Any,
                         "error": {"code": -32603, "message": f"Internal error: {exc}"}}
             envelope = {"tool": "vqs.run"}
         output = _compact_result(envelope, arguments) if compact else envelope
+        # The design brief's byte budget is defined on the compact UTF-8
+        # wire representation. Preserve the legacy serialization elsewhere.
+        wire = (json.dumps(output, ensure_ascii=False, separators=(",", ":"))
+                if spec["name"] == "vqs_design" else json.dumps(output, ensure_ascii=False))
         result: dict[str, Any] = {"content": [
-            {"type": "text", "text": json.dumps(output, ensure_ascii=False)}]}
+            {"type": "text", "text": wire}]}
         if compact:
             result["structuredContent"] = output
         if modern:

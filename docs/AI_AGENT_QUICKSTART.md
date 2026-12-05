@@ -45,38 +45,47 @@ The wheel above is the supported user installation. Contributors who need to
 change VQS itself can install a checkout as described in [Contributing](../CONTRIBUTING.md);
 a checkout can contain unreleased behavior.
 
-### Unreleased contributor experiment: compact design feedback
+### Unreleased lean design workflow (development branch)
 
-The lean-rebuild draft includes a **contributor-only** proof of the intended
-agent workflow. It is not the installed public CLI or MCP contract.
-
-On a fictional report fixture, from the development checkout with the pinned
-authoring CLI checked:
+The draft implementation now provides one installed entry point for source
+design work, with compact feedback, story triage, premium preflight and
+supported geometry/padding repairs. This is **not part of the v0.4.1 release**;
+the additive CLI/MCP contract is pending independent review.
 
 ```bash
-python scripts/lean_design_probe.py "C:/fixtures/Sales.Report" --out "C:/private/new-design-run" --repair
+vqs design "C:/fixtures/Sales.Report" --out "C:/private/new-design-run"
+vqs design "C:/fixtures/Sales.Report" --out "C:/private/new-proposal" --propose
 ```
 
-Omit `--repair` for a read-only proposal. Use a new private directory outside
-the report and semantic model. The probe prints a bounded compact result and
-keeps the original full QA, story triage, repair/verification records and
-source-bound plan locally. A verified candidate reports remaining source
-findings; a clean source spacing audit produces no candidate. Story decisions
-remain owner-dependent; inspect the full options before answering any.
-No provider, native capture or promotion is performed by this probe.
-A source-verified candidate is not rendered acceptance.
+MCP: call `vqs_design` with `report_dir`, `out` and optionally
+`propose: true`. The output directory must be new, private and outside
+source/model/evidence roots. Repair is the default and writes only a
+disposable candidate using the pinned Microsoft authoring path. The
+proposal mode does not materialize one.
 
-On the four fictional Contoso/Manufacturing fixtures, the final compact
-projection occupied 1,339–2,521 UTF-8 bytes versus 13,945–62,314 bytes of
-corrected full QA. Three actual disposable candidates passed the pinned
-Microsoft authoring route and sealed source verification; the clean
-Manufacturing fixture required no geometry edit. These are source-only
-measurements, not actual token or screenshot savings.
+The brief reports remaining source findings, story/owner decisions,
+proposed or applied operations, affected pages, and the relative plan
+and detailed evidence files with digests. A clean layout returns
+`no_spacing_edit_needed`. This is not a report acceptance verdict.
+The full owner options remain in local details; never choose them on
+the owner's behalf. A source-bound `--intent` JSON contract is optional;
+its story evaluation is not silently rebound to a modified report.
 
-The stable `vqs fix` and `vqs visual-qa` interfaces are unchanged until the
-explicit design profile and compact CLI/MCP contract receive independent
-review. See #214 / #215. Do not treat the prototype as a second supported
-product interface.
+Supply `--bundle <existing-bundle>` and optionally
+`--regions <existing-regions>` to analyze verified original-render
+evidence without launching Desktop, capturing again, or re-cropping
+verified regions. A stale bundle is blocked. Baseline pixels are not
+candidate pixels: affected pages still need current rendering and
+review. No extra vision provider is required.
+
+Native padding repair uses exact declared default literals and a strict
+majority among comparable native peer containers; matching template
+slots on other pages may supply reference evidence. Unsupported or
+ambiguous styles remain advisory. If Microsoft refuses the padding
+batch, an independently verified geometry-only proposal may still run.
+All source candidates remain subject to rendered and analytical acceptance.
+
+Legacy `vqs fix`, `vqs run` and `vqs visual-qa` are unchanged.
 
 ## 2. Connect your agent (MCP is best; terminal also works)
 

@@ -64,6 +64,14 @@ vqs decisions template --run-id sales-1 --out answers.json
 vqs fix "path/to/Sales.pbip" --run-id sales-2 --decisions answers.json
 ```
 
+**Development preview (unreleased):** `vqs design REPORT --out NEW_PRIVATE_DIR`
+combines compact story and quality feedback with supported disposable
+geometry/padding repairs. Use `--propose` for a plan only, or
+`--bundle` with existing verified image evidence. MCP: `vqs_design`.
+See [agent quickstart](docs/AI_AGENT_QUICKSTART.md) and
+[design command](docs/CLI.md#design-unreleased-additive-interface).
+No automatic capture or adoption. The v0.4.1 release retains its existing interfaces.
+
 An agent can use the same engine through the `vqs-mcp` entrypoint (11 tools, including `vqs_visual_qa` and `vqs_theme`). In CI, `vqs gate HEAD.pbip --baseline BASE.pbip --sarif vqs.sarif` flags *new* source findings, not every pre-existing issue.
 
 [**5-minute agent quickstart**](docs/AI_AGENT_QUICKSTART.md) · [User guide](docs/USER_GUIDE.md) · [Capabilities and limits](docs/CAPABILITIES.md) · [CLI reference](docs/CLI.md)

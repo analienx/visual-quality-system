@@ -6,8 +6,8 @@ import json
 
 import pytest
 
-from scripts import lean_design_probe as design
 from tests.test_wp66_agent_workflow import _report
+from vqs import design
 from vqs.pbir import source_digest
 
 

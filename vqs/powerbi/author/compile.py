@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from ...repair.execute import RepairError, tree_digest
-from ...repair.recipes import FORMAT_OPS, LEAF_OPS, RecipeError, bind_operation
+from ...repair.recipes import FORMAT_OPS, LEAF_OPS, RecipeError, bind_operation, padding_literal
 from . import metadata
 
 CONTRACT = "vqs.metadata-repair-gate/1"
@@ -149,7 +149,14 @@ def _evaluate_operation(
         and isinstance(bound.get("old"), str)
         and bound.get("old") in BOOL_LITERALS
     )
-    supported = precision or size or bool_prop
+    padding = (
+        kind == "container.padding.set" and object_name == "padding"
+        and prop["data"].get("_source") == "visualContainerObjects"
+        and field_type == "numeric"
+        and padding_literal(bound.get("old")) is not None
+        and padding_literal(new_value) is not None
+    )
+    supported = precision or size or bool_prop or padding
     if not supported:
         return None, f"Microsoft {field_type!r} property encoding not proven"
     return {

@@ -1278,6 +1278,10 @@ def _repair_candidate(plan_path: str, original: str,
     if writer_policy["status"] != "pass":
         return blocked_envelope("vqs.repair", [writer_policy["reason"]],
                                 extra={"writer_policy": writer_policy})
+    if (any(isinstance(op, dict) and op.get("type") == "container.padding.set"
+            for op in plan.get("operations", []))
+            and toolchain.get("validation_provider") != "microsoft"):
+        return blocked_envelope("vqs.repair", ["Container padding repair requires Microsoft VCO metadata"])
     gate = metadata_compiler.evaluate(plan, original, toolchain)
     if gate["status"] == "blocked":
         return blocked_envelope(
