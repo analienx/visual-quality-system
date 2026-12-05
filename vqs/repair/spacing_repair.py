@@ -745,3 +745,126 @@ def build_spacing_plan(
             },
         },
     }
+
+
+def compare_candidate_layout(
+    baseline: str | Path, candidate: str | Path, *,
+    baseline_sha256: str | None, candidate_sha256: str | None,
+    touched_pages: set[str],
+) -> dict[str, Any]:
+    """Compare actual candidate source geometry before any expensive reload.
+
+    This is a conservative source-only regression guard, not visual or data
+    acceptance. Unchanged pre-existing defects are not a new regression.
+    """
+    from ..pbir import read_report_files, source_inventory
+    from ..visual.composition import composition_facts
+
+    result: dict[str, Any] = {
+        "status": "blocked",
+        "baseline_source_sha256": baseline_sha256,
+        "candidate_source_sha256": candidate_sha256,
+        "authority": "source geometry only; no rendered or data acceptance",
+        "pages_checked": [],
+        "regressions": [],
+    }
+
+    def bound() -> bool:
+        for path, digest in ((baseline, baseline_sha256), (candidate, candidate_sha256)):
+            inventory = source_inventory(Path(path))
+            if (not digest or inventory["digest"] != digest or not inventory["report_files"]
+                    or any(issue["rule"] != "model_reference_absent" for issue in inventory["issues"])):
+                return False
+        return True
+
+    def geometry(page: dict) -> dict[str, dict[str, float]]:
+        coords = {}
+        for visual in page["visuals"]:
+            vid = visual["visual"]
+            rect = _rect(visual.get("position"))
+            if not isinstance(vid, str) or vid in coords or rect is None:
+                raise ValueError("invalid or duplicate visible visual geometry")
+            coords[vid] = rect
+        return coords
+
+    def findings(page: dict, digest: str) -> dict[tuple, tuple[int, float]]:
+        audit = audit_spacing([page], source_sha256=digest)
+        indexed: dict[tuple, tuple[int, float]] = {}
+        for item in audit["findings"]:
+            if item.get("category") not in _LAYOUT_CATS:
+                continue
+            key = _finding_identity(item)
+            rank = _SEVERITY_RANK.get(str(item.get("severity")), 2)
+            magnitude = _finding_magnitude(item)
+            old = indexed.get(key, (rank, magnitude))
+            # Never let a duplicate with a lower magnitude hide a regression.
+            indexed[key] = (min(rank, old[0]), max(magnitude, old[1]))
+        return indexed
+
+    def overflow(rect: dict, width: float, height: float) -> tuple[float, ...]:
+        return (max(0., -rect["x"]), max(0., -rect["y"]),
+                max(0., rect["x"] + rect["width"] - width),
+                max(0., rect["y"] + rect["height"] - height))
+
+    try:
+        if not touched_pages or not bound():
+            raise ValueError("missing or stale baseline/candidate source binding")
+        def measured(path: str | Path) -> dict[str, dict]:
+            report = read_report_files(Path(path))
+            # Refuse unreadable/missing visuals rather than comparing two
+            # equally incomplete inventories as if they were complete.
+            if any(issue["rule"] in {
+                "report_unreadable", "page_doc_missing", "page_doc_unreadable",
+                "visual_doc_missing", "visual_doc_unreadable", "visual_group_invalid",
+                "unsupported_schema",
+            } for issue in report["issues"]):
+                raise ValueError("incomplete PBIR page/visual inventory")
+            return {p["page"]: p for p in composition_facts(report)}
+
+        before, after = measured(baseline), measured(candidate)
+        if before.keys() != after.keys() or not touched_pages <= before.keys():
+            raise ValueError("page identities changed or touched page is absent")
+        regressions: list[dict[str, Any]] = []
+        # Read all pages: source geometry changes on an allegedly untouched
+        # page must never escape the guard. Compare only changed/touched pages.
+        for pid in sorted(before):
+            a, b = before[pid], after[pid]
+            if (a["width"], a["height"]) != (b["width"], b["height"]):
+                raise ValueError("page canvas changed")
+            if pid not in touched_pages and a == b:
+                continue
+            width, height = a["width"], a["height"]
+            if not (_finite(width) and _finite(height) and width > 0 and height > 0):
+                raise ValueError("invalid page canvas")
+            old, new = geometry(a), geometry(b)
+            if old.keys() != new.keys():
+                raise ValueError("visible visual identities changed")
+            result["pages_checked"].append(pid)
+            for vid, rect in new.items():
+                prev = old[vid]
+                if any(y > x + _EPS for x, y in zip(
+                        overflow(prev, width, height), overflow(rect, width, height), strict=True)):
+                    regressions.append({"page": pid, "visuals": [vid], "kind": "canvas_overflow"})
+                for axis, minimum in (("width", MIN_VISUAL_WIDTH), ("height", MIN_VISUAL_HEIGHT)):
+                    if rect[axis] < prev[axis] - _EPS and rect[axis] < minimum:
+                        regressions.append({"page": pid, "visuals": [vid], "kind": "minimum_" + axis})
+            ids = sorted(new)
+            changed = {vid for vid in ids if old[vid] != new[vid]}
+            for vid in sorted(changed):
+                for other in ids:
+                    if other == vid or (other in changed and other < vid):
+                        continue
+                    if _overlap_area(new[vid], new[other]) > _overlap_area(old[vid], old[other]) + _EPS:
+                        regressions.append({"page": pid, "visuals": [vid, other], "kind": "overlap"})
+            before_map, after_map = findings(a, baseline_sha256), findings(b, candidate_sha256)
+            for key, (rank, magnitude) in after_map.items():
+                previous = before_map.get(key)
+                if previous is None or rank < previous[0] or magnitude > previous[1] + _EPS:
+                    regressions.append({"page": pid, "kind": "spacing_defect", "identity": key})
+        if not bound():
+            raise ValueError("source changed during layout comparison")
+        result["regressions"] = regressions
+        result["status"] = "fail" if regressions else "pass"
+    except (OSError, ValueError, TypeError, KeyError, ArithmeticError) as exc:
+        result["reason"] = str(exc)
+    return result

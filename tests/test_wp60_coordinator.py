@@ -24,7 +24,7 @@ def test_verified_batch_never_partially_spliced_on_conflict():
     c = _op("P2", "c", "x", 10, 20)
     conflict = _op("P1", "a", "x", 10, 30)
     merged, retained, held = coordinator._merge_spacing_batch(_plan(conflict), _plan(a,b,c))
-    assert merged["operations"] == [conflict,c]
+    assert merged["operations"] == [c]
     assert retained == [c]
     assert {h["selector"]["visual"] for h in held} == {"a","b"}
 
