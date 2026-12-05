@@ -828,6 +828,27 @@ def _measure_verified_crop(frozen: bytes, *, crop_sha256: str,
     return finding
 
 
+def _read_padding_source(report: str | Path, page_id: str, visual_id: str) -> dict:
+    """Read only the expected, contained source visual; normalize read failures."""
+    try:
+        root = Path(report).resolve(strict=True)
+        path = root / "definition/pages" / page_id / "visuals" / visual_id / "visual.json"
+        resolved = path.resolve(strict=True)
+        if (resolved != path or not resolved.is_relative_to(root)
+                or path.is_symlink() or not path.is_file()):
+            raise RegionError("verified padding source visual escaped the report")
+        doc = json.loads(path.read_text(encoding="utf-8-sig"))
+        if not isinstance(doc, dict):
+            raise RegionError("verified padding source visual is not an object")
+        if path.resolve(strict=True) != resolved:
+            raise RegionError("verified padding source path changed during read")
+        return doc
+    except RegionError:
+        raise
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise RegionError("verified padding source visual unavailable or malformed") from exc
+
+
 def audit_regions(bundle_dir: str, regions_dir: str, *,
                   report: str | None = None,
                   policy: Mapping[str, Any] | None = None,
@@ -865,10 +886,7 @@ def audit_regions(bundle_dir: str, regions_dir: str, *,
         # manifest, not the entire report (which may include large .pbi caches).
         for item in manifest["regions"]:
             key = (item["page_id"], item["visual_id"])
-            path = Path(report) / "definition/pages" / key[0] / "visuals" / key[1] / "visual.json"
-            if path.is_symlink() or not path.is_file():
-                raise RegionError("verified padding source visual unavailable")
-            doc = json.loads(path.read_text(encoding="utf-8-sig"))
+            doc = _read_padding_source(report, *key)
             visual = doc.get("visual") if isinstance(doc, dict) else None
             if isinstance(visual, dict):
                 pad = _extract_padding(visual.get("visualContainerObjects"))

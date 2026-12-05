@@ -17,7 +17,7 @@ from typing import Any
 from .pbir import report_context, source_digest
 from .series_readability import categorical_series_findings, distance
 from .triage import _report_input
-from .visual.composition import _bool_literal, _default_literal_slot, _default_numeric_property
+from .visual.composition import _title_typography
 
 SCHEMA = "vqs.premium-design/1"
 EXCEPTIONS = frozenset({"spacing.peer_gutters", "typography.explicit_title_scale",
@@ -108,17 +108,17 @@ def _area_covered(rects: list[tuple[float, float, float, float]]) -> float:
 def _explicit_title_size(report: Path, page_id: str, visual_id: str) -> float | None:
     path = report / "definition/pages" / page_id / "visuals" / visual_id / "visual.json"
     try:
-        if path.is_symlink() or not path.is_file():
+        root = report.resolve()
+        expected = root / path.relative_to(report)
+        if (path.is_symlink() or not path.is_file()
+                or expected.resolve() != expected or not expected.resolve().is_relative_to(root)):
             return None
-        doc = json.loads(path.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError):
+        doc = json.loads(expected.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError, RuntimeError):
         return None
     visual = doc.get("visual") if isinstance(doc, dict) else None
     vco = visual.get("visualContainerObjects") if isinstance(visual, dict) else None
-    if _bool_literal(_default_literal_slot(vco, "title", "show")) is False:
-        return None
-    size = _default_numeric_property(vco, "title", "fontSize")
-    return size if size is not None and size > 0 else None
+    return _title_typography(vco)[2]
 
 
 def _assigned_categorical_colors(

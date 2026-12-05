@@ -226,7 +226,7 @@ def _inner_deficits(visual: Mapping[str, Any], rect: Mapping[str, float]) -> dic
     asserted to be zero. These are geometry safeguards, not plot measurements.
     """
     padding = visual.get("padding")
-    if not isinstance(padding, Mapping) or _role(visual.get("type")) not in ("card", "chart", "table"):
+    if not isinstance(padding, Mapping) or _role(visual.get("type")) not in ("card", "chart", "table", "slicer"):
         return {}
     result = {}
     for axis, sides, minimum in (
@@ -514,7 +514,10 @@ def _optimize_tight_gutters(
 
     best = seed
     best_findings, best_map = measure(seed)
-    if not _compare_layout_maps(baseline_map, best_map)[0] or not _preserves_prominence(page, original, seed):
+    if (not _compare_layout_maps(baseline_map, best_map)[0]
+            or not _invariants_hold(original, seed, width, height)[0]
+            or not _preserves_prominence(page, original, seed)
+            or _inner_space_regressions(page, page, original, seed)):
         best, best_findings, best_map = original, baseline, baseline_map
     best_score = score(best, best_map)
     trials = 0
@@ -586,6 +589,8 @@ def solve_spacing_repairs(
                          "reason": "automatic repair requires complete unique visual geometry"})
             continue
         updated = copy.deepcopy(original)
+        meta = {v["visual"]: v for v in page["visuals"]}
+        edge_holds: list[tuple[dict, str, str, str]] = []
         reasons: dict[tuple[str, str], str] = {}
         edit_basis: dict[tuple[str, str], str] = {}
 
@@ -620,6 +625,59 @@ def solve_spacing_repairs(
             anchor_px = meas.get("anchor_px")
             if vid not in updated or edge not in ("left", "top", "right", "bottom") or not _finite(anchor_px):
                 continue
+            # Earlier repairs can move the anchor. Never snap to stale
+            # coordinates from the initial audit or reintroduce a fixed drift.
+            anchor = meas.get("anchor_visual")
+            if anchor not in updated or anchor == vid:
+                continue
+            start_axis, dim = ("x", "width") if edge in ("left", "right") else ("y", "height")
+            trailing = edge in ("right", "bottom")
+            def edge_value(rect: Mapping[str, float], start: str = start_axis,
+                           size: str = dim, end: bool = trailing) -> float:
+                return float(rect[start]) + (float(rect[size]) if end else 0.)
+            anchor_px = edge_value(updated[anchor])
+            target_px = edge_value(updated[vid])
+            if abs(anchor_px - target_px) < _EPS:
+                continue
+            # For aligned same-type peers, prefer expanding the smaller
+            # trailing edge over shrinking the larger. No new query/format
+            # changes; the whole-page proof must still strictly improve.
+            if (trailing
+                    and abs(updated[anchor][start_axis] - updated[vid][start_axis]) < _EPS
+                    and str(meta[anchor].get("type")).casefold() == str(meta[vid].get("type")).casefold()
+                    and _role(meta[vid].get("type")) in ("card", "chart", "table")
+                    and meta[anchor].get("parent_group") == meta[vid].get("parent_group")):
+                # Grow the complete matching peer set, not just one pair.
+                # Otherwise growing one of three equal small peers would
+                # introduce a new edge finding and force an avoidable shrink.
+                low, high = sorted((anchor_px, target_px))
+                growth = copy.deepcopy(updated)
+                touched = []
+                orth = "y" if start_axis == "x" else "x"
+                orth_size = "height" if orth == "y" else "width"
+                for peer in sorted(updated):
+                    if (str(meta[peer].get("type")).casefold() != str(meta[vid].get("type")).casefold()
+                            or meta[peer].get("parent_group") != meta[vid].get("parent_group")
+                            or abs(updated[peer][start_axis] - updated[vid][start_axis]) >= _EPS
+                            or abs(edge_value(updated[peer]) - low) >= _EPS):
+                        continue
+                    if peer not in (vid, anchor) and any(
+                        updated[peer][orth] < updated[other][orth] + updated[other][orth_size]
+                        and updated[other][orth] < updated[peer][orth] + updated[peer][orth_size]
+                        for other in (vid, anchor)):
+                        continue
+                    growth[peer][dim] = _as_type(original[peer][dim], high - growth[peer][start_axis])
+                    touched.append(peer)
+                if (touched and _invariants_hold(original, growth, float(pw), float(ph))[0]
+                        and _layout_improves(page, updated, growth, policy=policy,
+                                             source_sha256=source_sha256, require_strict=True)[0]):
+                    updated = growth
+                    for peer in touched:
+                        reasons[(peer, dim)] = f"expand peer {edge} edge without shrinking content"
+                        # The policy may require alignment, but it does not
+                        # dictate this particular growth or choice of peers.
+                        edit_basis[(peer, dim)] = "advisory"
+                    continue
             trial = copy.deepcopy(updated)
             touched_axes: list[str] = []
             if edge == "left":
@@ -667,7 +725,9 @@ def solve_spacing_repairs(
                     reasons[(vid, ax)] = f"snap {edge} edge drift to {meas.get('anchor_visual')}"
                     _record_basis((vid, ax), f)
             else:
-                held.append({"page": pid, "visual": vid, "subtype": "edge_alignment_drift", "reason": why})
+                item = {"page": pid, "visual": vid, "subtype": "edge_alignment_drift", "reason": why}
+                held.append(item)
+                edge_holds.append((item, vid, anchor, edge))
 
         # 2. Peer size inconsistency (match modal/minimum safe height or width).
         for f in page_findings:
@@ -826,6 +886,21 @@ def solve_spacing_repairs(
             if not improved:
                 held.append({"page": pid, "subtype": "page_net_improvement", "reason": why})
                 continue
+
+        # A later safe operation may have resolved a rejected edge snap.
+        # Remove only the exact resolved hold, only after final page proof,
+        # and only on ungrouped pages (group translation can still be pruned).
+        if edge_holds and not any(v.get("parent_group") for v in meta.values()):
+            resolved = set()
+            for item, vid, anchor, edge in edge_holds:
+                axis, dim = ("x", "width") if edge in ("left", "right") else ("y", "height")
+                a, b = updated[vid][axis], updated[anchor][axis]
+                if edge in ("right", "bottom"):
+                    a += updated[vid][dim]
+                    b += updated[anchor][dim]
+                if abs(a - b) < _EPS:
+                    resolved.add(id(item))
+            held[:] = [item for item in held if id(item) not in resolved]
 
         for (vid, axis), reason in sorted(reasons.items()):
             if original[vid][axis] == updated[vid][axis]:

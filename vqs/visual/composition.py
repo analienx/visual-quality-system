@@ -84,14 +84,19 @@ def _property_slot(owner: Any, group: str, name: str) -> Any:
     return props.get(name) if isinstance(props, dict) else None
 
 
-def _default_literal_slot(owner: Any, group: str, name: str) -> dict | None:
-    """Find a single unconditional property; never resolve selector precedence."""
+def _default_properties(owner: Any, group: str) -> dict | None:
+    """Find a single unconditional property group; do not resolve selectors."""
     entries = owner.get(group) if isinstance(owner, dict) else None
     if (not isinstance(entries, list) or len(entries) != 1
             or not isinstance(entries[0], dict) or set(entries[0]) != {"properties"}):
         return None
     props = entries[0]["properties"]
-    slot = props.get(name) if isinstance(props, dict) else None
+    return props if isinstance(props, dict) else None
+
+
+def _default_literal_slot(owner: Any, group: str, name: str) -> dict | None:
+    props = _default_properties(owner, group)
+    slot = props.get(name) if props is not None else None
     if not isinstance(slot, dict) or set(slot) != {"expr"}:
         return None
     expr = slot["expr"]
@@ -112,6 +117,28 @@ def _default_numeric_property(owner: Any, group: str, name: str) -> float | None
         return None
     measured = _num_literal(slot)
     return measured if measured is not None and measured >= 0 else None
+
+
+def _title_typography(vco: Any) -> tuple[bool | None, str | None, float | None]:
+    """Declared default title style, excluding hidden or conditional titles.
+
+    Missing show is inherited/unknown (not a visibility claim); an explicit
+    show expression must prove true before treating its style as comparable.
+    """
+    props = _default_properties(vco, "title")
+    if props is None:
+        return None, None, None
+    slot = _default_literal_slot(vco, "title", "show")
+    raw = slot["expr"]["Literal"]["Value"] if slot is not None else None
+    shown = (raw if type(raw) is bool else
+             raw.casefold() == "true" if isinstance(raw, str) and raw.casefold() in ("true", "false")
+             else None)
+    if "show" in props and shown is not True:
+        return shown, None, None
+    family = _literal(_default_literal_slot(vco, "title", "fontFamily"))
+    size = _default_numeric_property(vco, "title", "fontSize")
+    return (shown, family if isinstance(family, str) and family.strip() else None,
+            size if size is not None and size > 0 else None)
 
 
 def _extract_padding(vco: Any) -> dict[str, float | None]:
@@ -256,6 +283,7 @@ def composition_facts(found: dict[str, Any]) -> list[dict[str, Any]]:
             )
             display_units = _num_literal(_property_slot(objects, "labels", "labelDisplayUnits"))
             precision = _num_literal(_property_slot(objects, "labels", "labelPrecision"))
+            title_shown, title_family, title_size = _title_typography(vco)
             member: dict[str, Any] = {
                 "visual": visual_id,
                 "type": "visualGroup" if is_group else visual.get("visualType"),
@@ -270,9 +298,9 @@ def composition_facts(found: dict[str, Any]) -> list[dict[str, Any]]:
                 "is_visual_group": is_group,
                 "padding": _extract_padding(vco),
                 "title_text": _property(vco, "title", "text"),
-                "title_shown": _bool_literal(_property_slot(vco, "title", "show")),
-                "title_font_family": _property(vco, "title", "fontFamily"),
-                "title_font_size": _num_literal(_property_slot(vco, "title", "fontSize")),
+                "title_shown": title_shown,
+                "title_font_family": title_family,
+                "title_font_size": title_size,
                 "border_shown": _bool_literal(_property_slot(vco, "border", "show")),
                 "border_radius": _num_literal(_property_slot(vco, "border", "radius")),
                 "drop_shadow_shown": _bool_literal(_property_slot(vco, "dropShadow", "show")),

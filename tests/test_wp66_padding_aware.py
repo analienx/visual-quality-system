@@ -235,3 +235,183 @@ def test_actual_candidate_guard_rejects_flattened_strong_prominence(tmp_path):
                 candidate_sha256=source_digest(candidate),touched_pages={"P1"})
     assert proof["status"] == "fail"
     assert any(r["kind"] == "data_visual_prominence" for r in proof["regressions"])
+
+
+@pytest.mark.parametrize("show", [
+    {"expr":{"Conditional":{"Cases":[]}}},
+    {"expr":{"Literal":{"Value":"maybe"}}},
+    None,
+])
+def test_conditional_or_malformed_title_show_does_not_prove_typography(tmp_path, show):
+    from vqs.pbir import read_report_files
+    from vqs.visual.composition import composition_facts
+
+    report = _report(tmp_path)
+    _write_cards(report, off_grid=False)
+    for vid,size in (("cardx",20),("peer1",12),("peer2",12)):
+        path = report/f"definition/pages/P1/visuals/{vid}/visual.json"
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        props = {"fontSize":_slot(f"{size}D"),"fontFamily":_slot("'Arial'")}
+        if vid == "cardx":
+            props["show"] = show
+        doc["visual"].setdefault("visualContainerObjects",{})["title"] = [{"properties":props}]
+        path.write_text(json.dumps(doc),encoding="utf-8")
+    assert not any(f["rule"]=="typography.explicit_title_scale" for f in audit(str(report))["findings"])
+    page = next(p for p in composition_facts(read_report_files(report)) if p["page"]=="P1")
+    card = next(v for v in page["visuals"] if v["visual"]=="cardx")
+    assert card["title_shown"] is None
+    assert card["title_font_size"] is card["title_font_family"] is None
+
+
+def test_scoped_hidden_title_composition_does_not_claim_default_style(tmp_path):
+    from vqs.pbir import read_report_files
+    from vqs.visual.composition import composition_facts
+
+    report = _report(tmp_path)
+    path = report/"definition/pages/P1/visuals/cardx/visual.json"
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    doc["visual"]["visualContainerObjects"] = {"title":[{"selector":{"metadata":"Sales.Revenue"},
+        "properties":{"show":_slot("false"),"fontSize":_slot("20D"),"fontFamily":_slot("'Arial'")}}]}
+    path.write_text(json.dumps(doc),encoding="utf-8")
+    page = next(p for p in composition_facts(read_report_files(report)) if p["page"]=="P1")
+    card = next(v for v in page["visuals"] if v["visual"]=="cardx")
+    assert card["title_shown"] is card["title_font_size"] is card["title_font_family"] is None
+
+
+@pytest.mark.parametrize("delta", [1,6,8])
+@pytest.mark.parametrize("pad", [20,40])
+@pytest.mark.parametrize("axis", ["height","width"])
+def test_small_peer_edge_drift_prefers_expansion(delta,pad,axis):
+    page = _page([20,144],width=280,heights=[100,100+delta])
+    if axis == "width":
+        page["width"],page["height"]=page["height"],page["width"]
+        for v in page["visuals"]:
+            r=v["position"]
+            r["x"],r["y"],r["width"],r["height"]=r["y"],r["x"],r["height"],r["width"]
+    for v in page["visuals"]:
+        v["padding"] = dict.fromkeys(("top","bottom","left","right"),pad)
+    edits,held,after = _solve(page)
+    assert [v["position"][axis] for v in after["visuals"]] == [100+delta]*2
+    assert edits and not held
+    assert not audit_spacing([after])["findings"]
+
+
+def test_padded_slicer_inner_space_is_protected():
+    page = _page([20,144],width=280,heights=[100,112],kind="slicer")
+    for v in page["visuals"]:
+        v["padding"]={"top":40,"bottom":40}
+    before={v["visual"]:dict(v["position"]) for v in page["visuals"]}
+    after={vid:dict(rect) for vid,rect in before.items()}
+    after["b"]["height"]=100
+    assert repair._inner_space_regressions(page,page,before,after)==[("b","height")]
+
+
+def test_optimizer_rejects_unsafe_greedy_seed(monkeypatch):
+    page = _page([20,124],width=280,heights=[100,112])
+    for v in page["visuals"]:
+        v["padding"]={"top":40,"bottom":40}
+    original={v["visual"]:dict(v["position"]) for v in page["visuals"]}
+    seed={vid:dict(rect) for vid,rect in original.items()}
+    seed["b"]["height"]=100
+    monkeypatch.setattr(repair,"_MAX_OPTIMIZER_TRIALS",0)
+    result=repair._optimize_tight_gutters(page,original,seed,policy=None,source_sha256=None)
+    assert result==original
+
+
+@pytest.mark.parametrize("failure", ["json","io"])
+def test_padding_source_read_failure_is_region_error(tmp_path,monkeypatch,failure):
+    from pathlib import Path
+
+    from tests.test_wp65_pixel_reuse import _audit, _scene
+    from vqs.visual.regions import RegionError
+
+    scene=_scene(tmp_path/"a")
+    source=scene[0]/"definition/pages/p1/visuals/v1/visual.json"
+    original_verify=pixel.verify_regions
+    original_read=Path.read_text
+    def read(self,*args,**kwargs):
+        if self==source:
+            if failure=="io":
+                raise OSError("synthetic read failure")
+            return "{"
+        return original_read(self,*args,**kwargs)
+    def verify(*args,**kwargs):
+        out=original_verify(*args,**kwargs)
+        monkeypatch.setattr(Path,"read_text",read)
+        return out
+    monkeypatch.setattr(pixel,"verify_regions",verify)
+    with pytest.raises(RegionError):
+        _audit(scene)
+
+
+def test_padding_source_symlinked_parent_refused(tmp_path):
+    from vqs.visual.regions import RegionError
+
+    report=tmp_path/"report"
+    parent=report/"definition/pages/p1/visuals"
+    parent.mkdir(parents=True)
+    external=tmp_path/"external"
+    external.mkdir()
+    (external/"visual.json").write_text(json.dumps({"visual":{"visualContainerObjects":_padding(left="8D")}}))
+    try:
+        (parent/"v1").symlink_to(external,target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"symlink unavailable: {exc}")
+    with pytest.raises(RegionError):
+        pixel._read_padding_source(report,"p1","v1")
+
+
+@pytest.mark.parametrize("delta", [6,8])
+@pytest.mark.parametrize("heights", [[100,106,100],[106,100,100],[100,100,106]])
+def test_near_miss_multi_peer_growth_is_atomic(delta,heights):
+    heights = [100+delta if h>100 else 100 for h in heights]
+    page = _page([20,144,268],width=388,heights=heights)
+    for v in page["visuals"]:
+        v["padding"] = dict.fromkeys(("top","bottom","left","right"),20)
+    edits,held,after = _solve(page)
+    assert [v["position"]["height"] for v in after["visuals"]] == [100+delta]*3
+    assert edits and not held
+    assert not audit_spacing([after])["findings"]
+
+
+def test_resolved_edge_hold_removed_after_later_peer_batch(monkeypatch):
+    page = _page([20,144],width=280,heights=[100,108])
+    for v in page["visuals"]:
+        v["padding"] = {"top":40,"bottom":40}
+    real = repair._layout_improves
+    # Simulate the first attempt being refused by a conservative trial gate.
+    # The later peer-size pass may still prove the exact same safe batch.
+    refused = False
+    def gate(*args,**kwargs):
+        nonlocal refused
+        if not refused and kwargs.get("require_strict") is True:
+            refused = True
+            return False, "synthetic first trial refused"
+        return real(*args,**kwargs)
+    monkeypatch.setattr(repair,"_layout_improves",gate)
+    edits,held,after = _solve(page)
+    assert refused and edits and not held
+    assert [v["position"]["height"] for v in after["visuals"]] == [108,108]
+
+
+def test_unresolved_edge_hold_is_not_removed():
+    page = _page([20,144],width=280,heights=[100,106])
+    for v in page["visuals"]:
+        v["padding"] = {"top":40,"bottom":40}
+    page["visuals"].append({"visual":"shape","type":"shape",
+                            "position":{"x":20,"y":122,"width":100,"height":10}})
+    edits,held,after = _solve(page)
+    assert not edits
+    assert any(h["subtype"]=="edge_alignment_drift" for h in held)
+    assert after==page
+
+
+def test_edge_growth_does_not_inflate_policy_authority():
+    page = _page([20,144],width=280,heights=[100,106])
+    sha = "a"*64
+    policy = {"schema":"vqs.spacing-policy/1","source_sha256":sha,
+              "rules":{"max_alignment_drift":2}}
+    edits,held,after = _solve(page,policy=policy,source_sha256=sha)
+    assert edits and not held
+    assert all(e["basis"]=="advisory" for e in edits)
+    assert all(v["position"]["height"]==106 for v in after["visuals"])
