@@ -6,12 +6,13 @@ and geometry share a single source-bound plan. No rendering claim is made.
 from __future__ import annotations
 
 import copy
+import re
 from collections import Counter
 from pathlib import Path
 from typing import Any
 
 from ..pbir import read_report_files, source_digest
-from ..visual.composition import composition_facts
+from ..visual.composition import _default_literal_slot, _default_properties, composition_facts
 from ..visual.spacing_audit import _audit_composition, _load_tmdl_measure_formats
 from .recipes import PADDING_NATIVE_TYPES, PADDING_SIDES, RecipeError, bind_operation, padding_values
 from .spacing_repair import (
@@ -28,6 +29,101 @@ from .spacing_repair import (
 
 _LAYOUT = frozenset({"outer_layout", "internal_padding"})
 _PADDING_FINDINGS = frozenset({"peer_padding_inconsistency", "zero_framed_padding"})
+_TITLE_FINDING = "inconsistent_title_font_size"
+
+
+def _title_findings(findings):
+    return [f for f in findings if f.get("subtype") == _TITLE_FINDING]
+
+
+def _title_style(doc, visual):
+    if (not isinstance(doc, dict) or visual.get("parent_group")
+            or visual.get("geometry_error") or visual.get("title_shown") is not True):
+        return None
+    native = doc.get("visual", {})
+    if str(native.get("visualType", "")).casefold() not in PADDING_NATIVE_TYPES:
+        return None
+    vco = native.get("visualContainerObjects")
+    props = _default_properties(vco, "title")
+    size = _default_literal_slot(vco, "title", "fontSize")
+    text = _default_literal_slot(vco, "title", "text")
+    if props is None or size is None or text is None:
+        return None
+    raw = size["expr"]["Literal"]["Value"]
+    label = visual.get("title_text")
+    if (not isinstance(raw, str) or not re.fullmatch(r"[1-9][0-9]?D", raw)
+            or not 10 <= int(raw[:-1]) <= 24
+            or not isinstance(label, str) or not label.strip()
+            or any(ord(c) < 32 for c in label)):
+        return None
+    # Match the entire declared title style except the literal text and
+    # size. Do not equate missing styles with effective inherited styles.
+    if (_default_literal_slot(vco, "title", "fontFamily") is None
+            or not isinstance(visual.get("title_font_family"), str)
+            or not visual["title_font_family"].strip()):
+        return None
+    return (raw, {k: v for k,v in props.items() if k not in ("text","fontSize")}, label)
+
+
+def _title_repairs(page, documents, findings, policy):
+    """Bounded same-page title normalization, not a rendered-fit claim."""
+    pid = page["page"]
+    if "typography.explicit_title_scale" in policy.get("exceptions", []):
+        return []
+    focal = policy.get("focal_visual_id")
+    targets = {f["visual_id"]:f["measured_discrepancy"].get("peer_mode")
+               for f in _title_findings(findings)}
+    if not targets:
+        return []
+    candidates = []
+    for v in page["visuals"]:
+        vid = v["visual"]
+        doc = documents.get((pid, vid))
+        rect = _rect(v.get("position"))
+        style = _title_style(doc,v)
+        if vid != focal and rect is not None and style is not None:
+            candidates.append((v,doc,rect,style))
+    operations = []
+    for v,doc,rect,style in candidates:
+        vid = v["visual"]
+        if vid not in targets:
+            continue
+        old, signature, label = style
+        peers = [(int(s[0][:-1])) for pv,pdoc,pr,s in candidates
+                 if pv.get("type")==v.get("type") and s[1]==signature
+                 and _frame(pdoc)==_frame(doc)
+                 and all(min(rect[d],pr[d]) >= .9*max(rect[d],pr[d])
+                         for d in ("width","height"))]
+        counts = Counter(peers)
+        if len(peers)<3:
+            continue
+        target,n = counts.most_common(1)[0]
+        prior=int(old[:-1])
+        if (target != targets[vid] or target==prior or n<2 or n*3<len(peers)*2
+                or abs(target-prior)>3 or max(target,prior)>1.25*min(target,prior)):
+            continue
+        if target>prior:
+            # Unknown padding cannot establish available inner space. This
+            # conservative text-capacity heuristic is only a trial filter.
+            pad = v.get("padding")
+            if not isinstance(pad,dict) or not all(_finite(pad.get(side)) for side in PADDING_SIDES):
+                continue
+            if (len(label)*target*4/3 > rect["width"]-pad["left"]-pad["right"]-12
+                    or target*4/3+24 > rect["height"]-pad["top"]-pad["bottom"]):
+                continue
+        rel=f"definition/pages/{pid}/visuals/{vid}/visual.json"
+        op={"type":"typography.size","selector":{"page":pid,"visual":vid},
+            "path":["visual","visualContainerObjects","title",0,"properties",
+                    "fontSize","expr","Literal","Value"],
+            "old":old,"value":f"{target}D","basis":"advisory","writes":[rel],
+            "reason":"Match explicit title size of comparable native peers; verify rendered fit"}
+        try:
+            bind_operation(op,doc)
+        except RecipeError:
+            continue
+        operations.append(op)
+    return operations
+
 
 
 def _frame(doc):
@@ -102,7 +198,7 @@ def _operations(pid, vid, doc, target, position):
     return operations
 
 
-def _extend_plan(pages, documents, built, formats):
+def _extend_plan(pages, documents, built, formats, intent=None):
     sha = built["source_sha256"]
     result = copy.deepcopy(built)
     ops = result["plan"]["operations"]
@@ -116,15 +212,20 @@ def _extend_plan(pages, documents, built, formats):
                 cohort.append((page["page"], v, doc, values))
     added = []
     page_deltas: dict[str, int] = {}
+    title_deltas: dict[str, int] = {}
+    padding_pages = []
+    title_before = len(_title_findings(built["audit"]["findings"]))
+    policies = {p["page_id"]:p for p in (intent or {}).get("pages", [])}
 
     def audit(page):
-        return [f for f in _audit_composition([page], sha, formats)["findings"]
-                if f["category"] in _LAYOUT]
+        return _audit_composition([page], sha, formats)["findings"]
+
+    def layout(findings):
+        return [f for f in findings if f["category"] in _LAYOUT]
 
     for page in pages:
         pid = page["page"]
-        # Group-local geometry requires a separate transform proof. Do not
-        # extrapolate ungrouped container changes into that coordinate system.
+        # Group-local geometry requires a separate transform proof.
         if any(v.get("parent_group") or v.get("geometry_error") for v in page["visuals"]):
             continue
         current = copy.deepcopy(page)
@@ -132,61 +233,85 @@ def _extend_plan(pages, documents, built, formats):
         for op in geometry:
             if op["selector"]["page"] == pid:
                 by_id[op["selector"]["visual"]]["position"][op["path"][-1]] = op["value"]
-        before = audit(current)
+        initial = audit(current)
+        before = layout(initial)
+        current_findings = initial
         affected = {vid for f in before if f["subtype"] in _PADDING_FINDINGS
                     for vid in [f.get("visual_id"), *f.get("related_visuals", [])]}
-        if not affected:
-            continue
-        trial = copy.deepcopy(current)
-        trial_by_id = {v["visual"]: v for v in trial["visuals"]}
         batch = []
-        for row in cohort:
-            p, v, doc, _ = row
-            vid = v["visual"]
-            if p != pid or vid not in affected:
-                continue
-            target = _target(row, cohort)
-            if target is None:
-                continue
-            try:
-                new_ops = _operations(pid, vid, doc, target, by_id[vid]["position"])
-            except RecipeError:
-                continue
-            if new_ops:
-                batch.extend(new_ops)
-                trial_by_id[vid]["padding"] = dict(target)
-        if not batch:
-            continue
-        after = audit(trial)
-        # A padding batch must improve the whole page, not merely normalize
-        # one declared side at the cost of a new source finding elsewhere.
-        coords = {v["visual"]: _rect(v.get("position")) for v in current["visuals"]}
-        if any(r is None for r in coords.values()):
-            continue
-        if _inner_space_regressions(current, trial, coords, coords):
-            continue
-        ok, _ = _compare_layout_maps(_finding_map(before), _finding_map(after), require_strict=True)
-        if not ok:
-            continue
-        added.extend(batch)
-        page_deltas[pid] = len(after) - len(before)
+        if affected:
+            trial = copy.deepcopy(current)
+            trial_by_id = {v["visual"]: v for v in trial["visuals"]}
+            padding_ops = []
+            for row in cohort:
+                p, v, doc, _ = row
+                vid = v["visual"]
+                if p != pid or vid not in affected:
+                    continue
+                target = _target(row, cohort)
+                if target is None:
+                    continue
+                try:
+                    new_ops = _operations(pid, vid, doc, target, by_id[vid]["position"])
+                except RecipeError:
+                    continue
+                if new_ops:
+                    padding_ops.extend(new_ops)
+                    trial_by_id[vid]["padding"] = dict(target)
+            if padding_ops:
+                trial_findings = audit(trial)
+                after = layout(trial_findings)
+                coords = {v["visual"]: _rect(v.get("position")) for v in current["visuals"]}
+                if (all(r is not None for r in coords.values())
+                        and not _inner_space_regressions(current, trial, coords, coords)
+                        and _compare_layout_maps(_finding_map(before), _finding_map(after), require_strict=True)[0]):
+                    current = trial
+                    current_findings = trial_findings
+                    batch.extend(padding_ops)
+                    padding_pages.append(pid)
+        # Title changes are evaluated on the post-geometry/padding page.
+        # Both formatting families form a single page-local atomic batch.
+        pre_title = current_findings
+        title_ops = _title_repairs(current, documents, pre_title, policies.get(pid, {}))
+        if title_ops:
+            trial = copy.deepcopy(current)
+            by_id = {v["visual"]:v for v in trial["visuals"]}
+            for op in title_ops:
+                by_id[op["selector"]["visual"]]["title_font_size"] = float(op["value"][:-1])
+            after_title = audit(trial)
+            delta = len(_title_findings(after_title))-len(_title_findings(pre_title))
+            if (delta < 0 and _compare_layout_maps(_finding_map(pre_title),
+                                                  _finding_map(after_title), require_strict=True)[0]
+                    and _finding_map(layout(pre_title)) == _finding_map(layout(after_title))):
+                current = trial
+                current_findings = after_title
+                batch.extend(title_ops)
+                title_deltas[pid] = delta
+        if batch:
+            added.extend(batch)
+            page_deltas[pid] = len(layout(current_findings)) - len(before)
     if added:
-        # Keep the already-proven geometry-only result for the narrow
-        # metadata-refusal fallback. Never execute a partial padding batch.
+        # Keep the independently proven geometry prefix. Refusal of one
+        # formatting operation discards that page's entire formatting batch.
         result["geometry_fallback"] = {
             "operation_count": len(geometry),
             "verification": copy.deepcopy(result["verification"]),
             "edit_count": len(result["edits"]),
-            # Each page batch was checked against its post-geometry layout
-            # independently. Removing a whole page batch preserves that proof.
             "page_deltas": page_deltas,
+            "padding_pages": padding_pages,
+            "title_page_deltas": title_deltas,
+            "title_finding_before": title_before,
         }
         ops.extend(added)
         result["plan"]["write_targets"] = sorted({target for op in ops for target in op["writes"]})
         verification = result["verification"]
         verification["after_layout_finding_count"] += sum(page_deltas.values())
         verification["no_edits_applied"] = False
-        verification["net_improvement_verified"] = True
+        verification["net_improvement_verified"] = bool(verification["net_improvement_verified"] or padding_pages)
+        if title_deltas:
+            verification.update(title_finding_before=title_before,
+                                title_finding_after=title_before+sum(title_deltas.values()),
+                                title_improvement_verified=True)
         verification["advisory_edit_count"] += len(added)
         verification["affected_pages"] = sorted({op["selector"]["page"] for op in ops})
         verification["rendered_verification_status"] = "pending_affected_page_recapture"
@@ -342,7 +467,7 @@ def _extend_render_trials(pages, documents, built, rendered):
     return built
 
 
-def build_design_plan(report: str | Path, *, _rendered_qa=None) -> dict[str, Any]:
+def build_design_plan(report: str | Path, *, _rendered_qa=None, _intent_contract=None) -> dict[str, Any]:
     """Read one composition and propose a combined geometry/padding batch."""
     path = Path(report)
     sha = source_digest(path)
@@ -357,7 +482,9 @@ def build_design_plan(report: str | Path, *, _rendered_qa=None) -> dict[str, Any
     formats = _load_tmdl_measure_formats(path)
     audit = _audit_composition(pages, sha, formats)
     built = _build_spacing_plan_from_audit(pages, audit)
-    result = _extend_plan(pages, found["visuals"], built, formats)
+    if _intent_contract is not None and _intent_contract.get("source_sha256") != sha:
+        raise ValueError("title repair intent is stale")
+    result = _extend_plan(pages, found["visuals"], built, formats, _intent_contract)
     result = _extend_render_trials(pages, found["visuals"], result, _rendered_qa)
     if source_digest(path) != sha:
         raise ValueError("report source changed during design planning")

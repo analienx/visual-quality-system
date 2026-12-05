@@ -49,7 +49,7 @@ a checkout can contain unreleased behavior.
 
 The draft implementation now provides one installed entry point for source
 design work, with compact feedback, story triage, premium preflight and
-supported geometry/padding repairs. This is **not part of the v0.4.1 release**;
+supported geometry, padding and native title-size repairs. This is **not part of the v0.4.1 release**;
 the additive CLI/MCP contract is pending independent review.
 
 ```bash
@@ -93,11 +93,18 @@ Native padding repair uses exact declared default literals and a strict
 majority among comparable native peer containers. A complete local cohort
 takes precedence over template copies on other pages; matching template
 slots may supply reference evidence when the local cohort is too small.
-Unsupported or ambiguous styles remain advisory. If Microsoft refuses a
-padding operation before materializing a candidate, the workflow may
-retry once with that page's entire padding batch omitted, retaining
-other independently proven page batches and geometry. No partial
-page-padding batch is applied. Coupled peer edges are aligned together
+Unsupported or ambiguous styles remain advisory. Native title-size
+normalization uses the existing typed typography recipe and Microsoft
+container-title metadata. It requires a strong local majority of
+same-type, similarly sized peers with matching explicit visible title
+styles, bounds the size change, and protects declared focal visuals
+and typography exceptions. Increases require known padding and a
+conservative text-capacity check; actual rendered fit is not inferred.
+The candidate title findings are remeasured separately from geometry.
+If Microsoft refuses a formatting operation before materializing a
+candidate, the workflow may retry once with that page's entire padding
+and title batch omitted, retaining other independently proven page
+batches and geometry. No partial page-formatting batch is applied. Coupled peer edges are aligned together
 where a non-shrinking band envelope passes the whole-page guard.
 The brief prioritizes stronger measured defects, includes numeric
 discrepancies where available, and identifies safe story comparison

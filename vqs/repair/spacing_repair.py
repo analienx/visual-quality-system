@@ -139,6 +139,10 @@ def _finding_magnitude(finding: Mapping[str, Any]) -> float:
         val = meas.get(key)
         if _finite(val):
             return abs(float(val))
+    if finding.get("subtype") == "inconsistent_title_font_size":
+        actual, mode = meas.get("value"), meas.get("peer_mode")
+        if _finite(actual) and _finite(mode):
+            return abs(float(actual)-float(mode))
     if finding.get("subtype") == "zero_framed_padding":
         sides = meas.get("zero_sides")
         if isinstance(sides, list):

@@ -1140,6 +1140,7 @@
         "tests/test_design_partial_padding.py",
         "tests/test_design_feedback.py",
         "tests/test_render_guided_design.py",
+        "tests/test_design_typography.py",
         "vqs/cli.py",
         "vqs/mcp/schemas.py",
         "vqs/mcp/server.py",

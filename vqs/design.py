@@ -12,8 +12,13 @@ from vqs.compact_result import _displayable
 from vqs.pbir import source_digest
 from vqs.pipeline import repair_candidate, verify_candidate
 from vqs.premium import audit as premium_audit
-from vqs.repair.padding_repair import build_design_plan
-from vqs.repair.spacing_repair import _finding_magnitude, compare_candidate_layout
+from vqs.repair.padding_repair import _title_findings, build_design_plan
+from vqs.repair.spacing_repair import (
+    _compare_layout_maps,
+    _finding_magnitude,
+    _finding_map,
+    compare_candidate_layout,
+)
 from vqs.review.findings import unify_findings
 from vqs.run_store import _has_link
 from vqs.triage import _report_input, analyze
@@ -169,6 +174,7 @@ def compact_feedback(evidence, digest):
                                     "visual": _safe(op["selector"]["visual"]),
                                     "property": ("padding." + op["path"][5]
                                                  if op["type"] == "container.padding.set"
+                                                 else "title.fontSize" if op["type"]=="typography.size"
                                                  else op["path"][-1]),
                                     "from": op["old"], "to": op["value"]}
                                    for op in ops[:3]], "omitted": max(0,len(ops)-3)},
@@ -194,6 +200,12 @@ def compact_feedback(evidence, digest):
             "held": "Review held findings and missing evidence before changing the source.",
         }[repair["status"]],
     }
+    if plan["verification"].get("title_improvement_verified") and repair["status"] in (
+            "proposed", "source_verified_candidate"):
+        proof = plan["verification"]
+        summary["next"] = (f"Peer-title inconsistencies {proof['title_finding_before']} to {proof['title_finding_after']} "
+                           f"({'remeasured' if measured_after is not None else 'predicted'}); verify rendered title fit and hierarchy. "
+                           + summary["next"])
     if plan["verification"].get("render_guided_trial_count") and repair["status"] in (
             "proposed", "source_verified_candidate"):
         summary["next"] = ("Bounded historical-pixel resize trial, not proven visual improvement. "
@@ -213,7 +225,7 @@ def compact_feedback(evidence, digest):
 
 
 def _geometry_fallback(built, response):
-    """Retry once without the refused page's entire atomic padding batch."""
+    """Retry once without the refused page's entire atomic formatting batch."""
     fallback = built.get("geometry_fallback")
     gate = response.get("metadata_gate")
     if (not isinstance(fallback, dict) or not isinstance(gate, dict)
@@ -223,7 +235,7 @@ def _geometry_fallback(built, response):
     index = gate.get("operation_index")
     n = fallback["operation_count"]
     if (type(index) is not int or not n <= index < len(ops)
-            or ops[index]["type"] != "container.padding.set"):
+            or ops[index]["type"] not in ("container.padding.set", "typography.size")):
         return None
     refused = ops[index]["selector"]["page"]
     deltas = fallback["page_deltas"]
@@ -240,7 +252,14 @@ def _geometry_fallback(built, response):
     proof["after_layout_finding_count"] += sum(delta for page, delta in deltas.items()
                                                if page != refused)
     proof["no_edits_applied"] = False
-    proof["net_improvement_verified"] = bool(proof["net_improvement_verified"] or kept)
+    proof["net_improvement_verified"] = bool(proof["net_improvement_verified"]
+                                            or any(op["type"]=="container.padding.set" for op in kept))
+    title_deltas = fallback.get("title_page_deltas", {})
+    if any(op["type"]=="typography.size" for op in kept):
+        before = fallback["title_finding_before"]
+        proof.update(title_finding_before=before,
+                     title_finding_after=before+sum(delta for page,delta in title_deltas.items() if page!=refused),
+                     title_improvement_verified=True)
     proof["advisory_edit_count"] += len(kept)
     proof["affected_pages"] = sorted({op["selector"]["page"] for op in remaining})
     proof["rendered_verification_status"] = "pending_affected_page_recapture"
@@ -250,8 +269,9 @@ def _geometry_fallback(built, response):
         edit for edit in reduced["edits"][start:] if edit["page"] != refused
     ]
     reduced.pop("geometry_fallback", None)
-    reduced["held"].append({"page": refused, "subtype": "padding_metadata",
-                            "reason": "Microsoft metadata refused this page's atomic padding batch"})
+    reduced["held"].append({"page": refused,
+                            "subtype": "padding_metadata" if ops[index]["type"]=="container.padding.set" else "typography_metadata",
+                            "reason": "Microsoft metadata refused this page's atomic formatting batch"})
     return reduced
 
 
@@ -280,7 +300,11 @@ def probe(source, out, *, repair=False, backend="microsoft",
         rendered = run_visual_qa(report, bundle_dir=bundle_dir, regions_dir=regions_dir)
         if rendered["source_sha256"] != sha:
             raise ValueError("rendered analysis is not bound to the current source")
-    built = build_design_plan(report, _rendered_qa=rendered)
+    premium = premium_audit(str(report), contract=intent_contract)
+    premium_subject = "original"
+    if premium["source_sha256"] != sha:
+        raise ValueError("report changed during story preflight")
+    built = build_design_plan(report, _rendered_qa=rendered, _intent_contract=intent_contract)
     # No capture planning, pixel crops, or specialist routing for source-only
     # design. The compact path must not execute unrelated engines.
     audit = built["audit"]
@@ -289,10 +313,6 @@ def probe(source, out, *, repair=False, backend="microsoft",
           "unified_findings": unify_findings(spacing_audit=audit),
           "coverage": {"mandatory_missing": [{"stage": stage} for stage in
                        ("pixel_quality", "intersection_audit", "page_composition_review")]}}
-    premium = premium_audit(str(report), contract=intent_contract)
-    premium_subject = "original"
-    if premium["source_sha256"] != sha:
-        raise ValueError("report changed during story preflight")
     story = analyze(str(report), model, run_root=str(out/"runs"), run_id="story")
     if qa["source_sha256"] != sha or source_digest(report) != sha:
         raise ValueError("report changed during design probe")
@@ -304,6 +324,7 @@ def probe(source, out, *, repair=False, backend="microsoft",
         raise ValueError("stale spacing plan")
     ops = built["plan"]["operations"]
     status = ("proposed" if ops and (built["verification"]["net_improvement_verified"]
+                                     or built["verification"].get("title_improvement_verified")
                                      or built["verification"].get("render_guided_trial_count"))
               else "no_spacing_edit_needed" if built["verification"]["before_layout_finding_count"] == 0
                    and not built["held"] and audit["status"] != "unknown"
@@ -325,17 +346,20 @@ def probe(source, out, *, repair=False, backend="microsoft",
             response = repair_candidate(str(plan_path), str(report), str(candidate),
                                         run_root=str(out/"runs"), run_id="spacing",
                                         authoring_backend=backend)
-            refused_padding = None
+            refused_formatting = None
+            refused_op_type = None
             if (response.get("verdict") == "blocked" and not candidate.exists()
                     and source_digest(report) == sha):
                 reduced = _geometry_fallback(built, response)
                 if reduced is not None:
-                    refused_padding = response
+                    refused_formatting = response
+                    refused_op_type = ops[response["metadata_gate"]["operation_index"]]["type"]
                     built = reduced
                     ops = built["plan"]["operations"]
                     qa["spacing_repair_plan"] = built
-                    plan_path = out/("partial-padding-plan.json" if any(
-                        op["type"] == "container.padding.set" for op in ops) else "geometry-plan.json")
+                    plan_path = out/("partial-formatting-plan.json" if any(op["type"]=="typography.size" for op in ops)
+                                     else "partial-padding-plan.json" if any(op["type"]=="container.padding.set" for op in ops)
+                                     else "geometry-plan.json")
                     with plan_path.open("xb") as f:
                         f.write(_bytes(built["plan"]))
                     response = repair_candidate(str(plan_path), str(report), str(candidate),
@@ -343,8 +367,11 @@ def probe(source, out, *, repair=False, backend="microsoft",
                                                 authoring_backend=backend)
             applied = {"status": "repair_blocked", "repair_result": response,
                        "plan_file": plan_path.name}
-            if refused_padding is not None:
-                applied["refused_padding"] = refused_padding
+            if refused_formatting is not None:
+                applied["refused_formatting"] = refused_formatting
+                # Preserve the old field only for an actual padding refusal.
+                if refused_op_type == "container.padding.set":
+                    applied["refused_padding"] = refused_formatting
                 applied["original_proposal_file"] = "spacing-plan.json"
             if response["verdict"] == "pass":
                 verified = verify_candidate(run_root=str(out/"runs"),run_id="spacing")
@@ -360,7 +387,15 @@ def probe(source, out, *, repair=False, backend="microsoft",
                     applied.update(geometry_guard=guard["status"], guard=guard, after=after,
                                    actual_layout_after=actual_layout,
                                    actual_total_spacing_after=after["finding_count"])
-                    if (guard["status"] == "pass" and after["source_sha256"] == candidate_sha
+                    title_ok = True
+                    if built["verification"].get("title_improvement_verified"):
+                        old_titles = _title_findings(audit["findings"])
+                        new_titles = _title_findings(after["findings"])
+                        title_ok = (len(new_titles)==built["verification"]["title_finding_after"]
+                                    and _compare_layout_maps(_finding_map(old_titles), _finding_map(new_titles),
+                                                             require_strict=True)[0])
+                        applied.update(actual_title_after=len(new_titles),title_guard="pass" if title_ok else "fail")
+                    if (title_ok and guard["status"] == "pass" and after["source_sha256"] == candidate_sha
                             and source_digest(candidate) == candidate_sha
                             and actual_layout == built["verification"]["after_layout_finding_count"]):
                         applied.update(status="source_verified_candidate",
