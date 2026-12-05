@@ -589,8 +589,10 @@ def _check_internal_padding(
                 related_visuals=[vid for vid, _ in entries[1:]],
                 category="internal_padding",
                 subtype="peer_padding_inconsistency",
-                severity="fail" if min_pad is not None else "review",
-                evidence_basis="source_policy_violation" if min_pad is not None else "measured_source_signal",
+                # A minimum is not a uniformity mandate. Above-minimum
+                # differences may be deliberate for the content/story.
+                severity="review",
+                evidence_basis="measured_source_signal",
                 detail=f"Peer {role} visuals declare inconsistent container padding values.",
                 measured={
                     "role": role,

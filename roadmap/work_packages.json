@@ -979,6 +979,37 @@
       "verified_commit": null,
       "evidence_uri": null,
       "blocker": "Implemented candidate; formal progression requires independent verification of WP-60 and native acceptance."
+    },
+    {
+      "id": "WP-62",
+      "stage": "S12",
+      "title": "Bounded synchronized page repair optimization and hierarchy protection",
+      "issue": 205,
+      "depends_on": [
+        "WP-61"
+      ],
+      "lane": "repair-engine",
+      "owned_paths": [
+        "vqs/repair/spacing_repair.py",
+        "vqs/visual/spacing_audit.py",
+        "tests/test_wp62_page_optimizer.py",
+        "tests/test_visual_qa_benchmark.py"
+      ],
+      "state": "blocked",
+      "verification": "partial",
+      "required_gate": "G0-G4",
+      "evidence_required": [
+        "tight-gutter-chain-candidate-application",
+        "synchronized-grid-negative-controls",
+        "source-prominence-and-authority-guard",
+        "bounded-search-comparative-benchmark",
+        "independent-review",
+        "native-two-report-check"
+      ],
+      "pull_request": 207,
+      "verified_commit": null,
+      "evidence_uri": null,
+      "blocker": "Implemented candidate; formal progression requires independent verification of WP-61 and native acceptance. General padding mutation interface requires review (#206)."
     }
   ],
   "first_ready_package": "WP-00",

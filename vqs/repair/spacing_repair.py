@@ -21,6 +21,7 @@ import math
 from collections import Counter
 from collections.abc import Mapping
 from fractions import Fraction
+from itertools import islice, pairwise
 from pathlib import Path
 from typing import Any
 
@@ -34,9 +35,16 @@ _MULTI_VISUAL_SUBTYPES = frozenset({
     "gutter_inconsistency",
     "visual_group_gutter_inconsistency",
     "peer_size_inconsistency",
+    "peer_padding_inconsistency",
 })
 MIN_VISUAL_WIDTH = 40.0
 MIN_VISUAL_HEIGHT = 24.0
+# Limit extra search work independently of report size. Existing solver and
+# final verification remain the fallback when the optional search is bounded.
+_MAX_OPTIMIZER_VISUALS = 64
+_MAX_OPTIMIZER_FINDINGS = 128
+_MAX_OPTIMIZER_TRIALS = 24
+_MAX_OPTIMIZER_ROUNDS = 3
 
 
 def _finite(value: Any) -> bool:
@@ -125,6 +133,22 @@ def _finding_magnitude(finding: Mapping[str, Any]) -> float:
         val = meas.get(key)
         if _finite(val):
             return abs(float(val))
+    if finding.get("subtype") == "zero_framed_padding":
+        sides = meas.get("zero_sides")
+        if isinstance(sides, list):
+            return float(len({side for side in sides if isinstance(side, str)}))
+    if finding.get("subtype") == "peer_padding_inconsistency":
+        values = meas.get("declared_by_visual")
+        if isinstance(values, Mapping):
+            # Only compare explicitly measured sides; never treat an inherited
+            # or unknown value as zero padding.
+            rows = [v for v in values.values() if isinstance(v, list) and len(v) == 4]
+            spread = 0.0
+            for index in range(4):
+                nums = [float(row[index]) for row in rows if _finite(row[index])]
+                if len(nums) >= 2:
+                    spread += max(nums) - min(nums)
+            return spread
     gaps = meas.get("gaps_px")
     if isinstance(gaps, list):
         nums = [float(g) for g in gaps if _finite(g)]
@@ -154,6 +178,47 @@ def _layout_findings(
     return [f for f in res["findings"] if f.get("category") in _LAYOUT_CATS]
 
 
+def _preserves_prominence(page: Mapping[str, Any],
+                          before: dict[str, dict[str, float]],
+                          after: dict[str, dict[str, float]]) -> bool:
+    """Preserve a clearly dominant existing data visual, without inferring intent.
+
+    Deliberately conservative for automatic spacing edits only: size is a
+    source signal, not proof of the owner's focal visual or analytical story.
+    """
+    data_ids = [v["visual"] for v in page.get("visuals", [])
+                if isinstance(v, Mapping) and v.get("visual") in before
+                and _role(v.get("type")) in ("card", "chart", "table")]
+    if len(data_ids) < 2:
+        return True
+
+    def area(rects: dict, vid: str) -> float:
+        return float(rects[vid]["width"]) * float(rects[vid]["height"])
+
+    ordered = sorted(data_ids, key=lambda vid: (-area(before, vid), vid))
+    focal, peers = ordered[0], ordered[1:]
+    old_area = area(before, focal)
+    old_ratio = old_area / max(area(before, vid) for vid in peers)
+    if old_ratio < 1.25:
+        return True
+    new_area = area(after, focal)
+    new_ratio = new_area / max(area(after, vid) for vid in peers)
+    return new_area >= old_area * .95 and new_ratio >= old_ratio * .95
+
+
+def _finding_map(findings: list[dict[str, Any]]) -> dict[tuple[Any, ...], tuple[int, float]]:
+    indexed: dict[tuple[Any, ...], tuple[int, float]] = {}
+    for finding in findings:
+        ident = _finding_identity(finding)
+        rank = _SEVERITY_RANK.get(str(finding.get("severity") or "review"), 2)
+        magnitude = _finding_magnitude(finding)
+        prior = indexed.get(ident, (rank, magnitude))
+        # Keep the worst rank AND magnitude even when duplicate findings
+        # disagree; the last duplicate must never hide a regression.
+        indexed[ident] = (min(rank, prior[0]), max(magnitude, prior[1]))
+    return indexed
+
+
 def _layout_improves(
     page: dict[str, Any],
     before_coords: dict[str, dict[str, float]],
@@ -164,27 +229,17 @@ def _layout_improves(
     require_strict: bool = False,
 ) -> tuple[bool, str | None]:
     """Compare per-finding identity, severity, and discrepancy magnitude (R07)."""
-    before = _layout_findings(page, before_coords, policy=policy, source_sha256=source_sha256)
-    after = _layout_findings(page, trial_coords, policy=policy, source_sha256=source_sha256)
+    if not _preserves_prominence(page, before_coords, trial_coords):
+        return False, "repair would flatten existing data-visual prominence"
+    before_map = _finding_map(_layout_findings(
+        page, before_coords, policy=policy, source_sha256=source_sha256))
+    after_map = _finding_map(_layout_findings(
+        page, trial_coords, policy=policy, source_sha256=source_sha256))
+    return _compare_layout_maps(before_map, after_map, require_strict=require_strict)
 
-    before_map: dict[tuple[Any, ...], tuple[int, float]] = {}
-    for f in before:
-        ident = _finding_identity(f)
-        sev = _SEVERITY_RANK.get(str(f.get("severity") or "review"), 2)
-        mag = _finding_magnitude(f)
-        prev = before_map.get(ident)
-        if prev is None or sev < prev[0] or (sev == prev[0] and mag > prev[1]):
-            before_map[ident] = (sev, mag)
 
-    after_map: dict[tuple[Any, ...], tuple[int, float]] = {}
-    for f in after:
-        ident = _finding_identity(f)
-        sev = _SEVERITY_RANK.get(str(f.get("severity") or "review"), 2)
-        mag = _finding_magnitude(f)
-        prev = after_map.get(ident)
-        if prev is None or sev < prev[0] or (sev == prev[0] and mag > prev[1]):
-            after_map[ident] = (sev, mag)
-
+def _compare_layout_maps(before_map: dict, after_map: dict, *,
+                         require_strict: bool = False) -> tuple[bool, str | None]:
     # 1. Reject any newly introduced finding on a previously clean visual/edge.
     introduced = [ident for ident in after_map if ident not in before_map]
     if introduced:
@@ -253,6 +308,206 @@ def _margin_translation(
     return trial, None
 
 
+def _tight_chain_trials(coords: dict[str, dict[str, float]],
+                        findings: list[dict[str, Any]],
+                        width: float, height: float):
+    """Propose complete translations of connected measured tight-gutter chains.
+
+    Keep visual order and dimensions. Each trial fixes the entire chain at
+    its largest declared minimum. Anchoring alternatives allow neighbors and
+    outer margins to decide whether moving left, right or both is feasible.
+    """
+    for axis, pos, size, extent in (
+            ("horizontal", "x", "width", width), ("vertical", "y", "height", height)):
+        edges: dict[tuple[str, str], Fraction] = {}
+        graph: dict[str, set[str]] = {}
+        for f in findings:
+            if f.get("subtype") != "tight_visual_gutter":
+                continue
+            meas = f.get("measured_discrepancy", {})
+            related = f.get("related_visuals", [])
+            vid = f.get("visual_id")
+            if (meas.get("axis") != axis or not isinstance(related, list)
+                    or len(related) != 1 or vid not in coords or related[0] not in coords
+                    or not _finite(meas.get("min_gutter_px"))):
+                continue
+            pair = tuple(sorted((vid, related[0])))
+            if pair[0] == pair[1]:
+                continue
+            limit = Fraction(str(meas["min_gutter_px"]))
+            if limit <= 0:
+                continue
+            edges[pair] = max(edges.get(pair, limit), limit)
+            graph.setdefault(pair[0], set()).add(pair[1])
+            graph.setdefault(pair[1], set()).add(pair[0])
+        unseen = set(graph)
+        while unseen:
+            stack = [min(unseen)]
+            component: set[str] = set()
+            while stack:
+                node = stack.pop()
+                if node in component:
+                    continue
+                component.add(node)
+                stack.extend(sorted(graph[node] - component))
+            unseen -= component
+            members = sorted(component, key=lambda v: (coords[v][pos], v))
+            pairs = [tuple(sorted((a, b))) for a, b in pairwise(members)]
+            if (not pairs or not all(pair in edges for pair in pairs)
+                    or sum(len(graph[v]) for v in members) != 2 * len(pairs)):
+                continue  # not a simple ordered chain
+            gap = max(edges[pair] for pair in pairs)
+            offsets = [Fraction(0)]
+            for vid in members[:-1]:
+                offsets.append(offsets[-1] + Fraction(str(coords[vid][size])) + gap)
+            span = offsets[-1] + Fraction(str(coords[members[-1]][size]))
+            upper = Fraction(str(extent)) - span
+            if upper < 0:
+                continue
+            anchors = sorted(Fraction(str(coords[v][pos])) - delta
+                             for v, delta in zip(members, offsets, strict=True))
+            # Median minimizes total translation for a fixed-size chain.
+            # Try both endpoints too: one may preserve a nearby alignment.
+            n = len(anchors)
+            options = [((anchors[(n-1)//2] + anchors[n//2]) / 2),
+                       anchors[0], anchors[-1], (anchors[0] + anchors[-1]) / 2]
+            tried = set()
+            for anchor in options:
+                anchor = min(max(anchor, Fraction(0)), upper)
+                if anchor in tried:
+                    continue
+                tried.add(anchor)
+                trial = copy.deepcopy(coords)
+                for vid, offset in zip(members, offsets, strict=True):
+                    value = anchor + offset
+                    trial[vid][pos] = int(value) if value.denominator == 1 else float(value)
+                if trial != coords:
+                    yield trial
+
+
+def _joint_chain_trials(coords: dict[str, dict[str, float]],
+                        findings: list[dict[str, Any]],
+                        width: float, height: float):
+    """Offer synchronized rows/columns before isolated trials.
+
+    A row-only move can introduce column alignment drift, making it
+    impossible to find the better grid through monotonic single-row edits.
+    Parallel chains with identical source-relative changes can be evaluated
+    as one atomic candidate. The same whole-page veto applies to the union.
+    """
+    raw = list(islice(_tight_chain_trials(coords, findings, width, height),
+                      _MAX_OPTIMIZER_TRIALS))
+    cohorts: dict[tuple, list[dict[tuple[str, str], float]]] = {}
+    for trial in raw:
+        delta = {(vid, axis): rect[axis]
+                 for vid, rect in trial.items() for axis in ("x", "y")
+                 if rect[axis] != coords[vid][axis]}
+        pattern = tuple(sorted(
+            (axis, coords[vid][axis], coords[vid]["width" if axis == "x" else "height"], value)
+            for (vid, axis), value in delta.items()))
+        if pattern:
+            cohorts.setdefault(pattern, []).append(delta)
+    for deltas in cohorts.values():
+        combined: dict[tuple[str, str], float] = {}
+        conflict = False
+        for delta in deltas:
+            for key, value in delta.items():
+                if key in combined and combined[key] != value:
+                    conflict = True
+                    break
+                combined[key] = value
+            if conflict:
+                break
+        if conflict or len(deltas) < 2 or len(combined) <= max(map(len, deltas)):
+            continue
+        joint = copy.deepcopy(coords)
+        for (vid, axis), value in combined.items():
+            joint[vid][axis] = value
+        yield joint
+    yield from raw
+
+
+def _optimize_tight_gutters(
+    page: dict[str, Any], original: dict[str, dict[str, float]],
+    seed: dict[str, dict[str, float]], *,
+    policy: Mapping[str, Any] | None, source_sha256: str | None,
+) -> dict[str, dict[str, float]]:
+    """Bounded search over verified whole-page alternatives, no screenshots.
+
+    Re-audit every accepted state. Compare all trials to the original source,
+    never trade a new/worsened defect for a prettier aggregate score.
+    """
+    visuals = page.get("visuals", [])
+    if (len(original) > _MAX_OPTIMIZER_VISUALS or len(original) != len(visuals)
+            or any(not isinstance(v, Mapping) or v.get("parent_group")
+                   or v.get("is_visual_group")
+                   or _role(v.get("type")) in ("decorative", "unknown")
+                   for v in visuals)):
+        return seed
+    width, height = float(page["width"]), float(page["height"])
+    baseline = _layout_findings(page, original, policy=policy, source_sha256=source_sha256)
+    if (len(baseline) > _MAX_OPTIMIZER_FINDINGS
+            or not any(f["subtype"] == "tight_visual_gutter" for f in baseline)):
+        return seed
+    baseline_map = _finding_map(baseline)
+    movable = {v["visual"] for v in visuals
+               if _role(v.get("type")) in ("card", "chart", "table")}
+    cache: dict[tuple, tuple[list[dict[str, Any]], dict]] = {}
+    def signature(coords: dict) -> tuple:
+        return tuple((vid, *(coords[vid][key] for key in _RECT)) for vid in sorted(coords))
+    cache[signature(original)] = (baseline, baseline_map)
+
+    def score(coords: dict, indexed: dict) -> tuple:
+        defects = []
+        for rank in (0, 1, 2):
+            magnitudes = [m for r, m in indexed.values() if r == rank]
+            defects.extend((len(magnitudes), round(sum(magnitudes), 8)))
+        deltas = [abs(float(coords[vid][key]) - float(original[vid][key]))
+                  for vid in coords for key in _RECT]
+        return (*defects, sum(d > _EPS for d in deltas), round(sum(deltas), 8))
+
+    def measure(coords: dict) -> tuple[list[dict[str, Any]], dict]:
+        key = signature(coords)
+        if key not in cache:
+            findings = _layout_findings(page, coords, policy=policy, source_sha256=source_sha256)
+            cache[key] = (findings, _finding_map(findings))
+        return cache[key]
+
+    best = seed
+    best_findings, best_map = measure(seed)
+    if not _compare_layout_maps(baseline_map, best_map)[0] or not _preserves_prominence(page, original, seed):
+        best, best_findings, best_map = original, baseline, baseline_map
+    best_score = score(best, best_map)
+    trials = 0
+    for round_index in range(_MAX_OPTIMIZER_ROUNDS):
+        prior = best
+        # First pass also explores the unmodified source if the greedy
+        # seed consumed slack that could be used by a better batch.
+        starts = [(best, best_findings)]
+        if round_index == 0 and best != original:
+            starts.append((original, baseline))
+        for start, findings in starts:
+            for trial in _joint_chain_trials(start, findings, width, height):
+                if trials >= _MAX_OPTIMIZER_TRIALS:
+                    return best
+                trials += 1
+                if any(trial[vid] != start[vid] for vid in trial.keys() - movable):
+                    continue
+                if not _invariants_hold(original, trial, width, height)[0]:
+                    continue
+                if not _preserves_prominence(page, original, trial):
+                    continue
+                measured, indexed = measure(trial)
+                if not _compare_layout_maps(baseline_map, indexed, require_strict=True)[0]:
+                    continue
+                candidate_score = score(trial, indexed)
+                if candidate_score < best_score:
+                    best, best_findings, best_map, best_score = trial, measured, indexed, candidate_score
+        if best == prior:
+            break
+    return best
+
+
 def solve_spacing_repairs(
     pages: list[dict[str, Any]],
     audit_result: Mapping[str, Any],
@@ -286,6 +541,10 @@ def solve_spacing_repairs(
             r = _rect(v.get("position"))
             if r is not None:
                 original[v["visual"]] = r
+        if len(original) != len(page.get("visuals", [])):
+            held.append({"page": pid, "subtype": "incomplete_geometry",
+                         "reason": "automatic repair requires complete unique visual geometry"})
+            continue
         updated = copy.deepcopy(original)
         reasons: dict[tuple[str, str], str] = {}
         edit_basis: dict[tuple[str, str], str] = {}
@@ -293,8 +552,9 @@ def solve_spacing_repairs(
         def _basis_for(finding: Mapping[str, Any]) -> str:
             return (
                 "policy_mandated"
-                if finding.get("severity") == "fail"
-                or finding.get("evidence_basis") == "source_policy_violation"
+                if (finding.get("evidence_basis") == "source_policy_violation"
+                    and isinstance(policy, Mapping) and isinstance(source_sha256, str)
+                    and len(source_sha256) == 64 and policy.get("source_sha256") == source_sha256)
                 else "advisory"
             )
 
@@ -304,8 +564,11 @@ def solve_spacing_repairs(
             basis_map: dict[tuple[str, str], str] = edit_basis,
         ) -> None:
             incoming = _basis_for(finding)
-            if basis_map.get(key) != "policy_mandated":
-                basis_map[key] = incoming
+            # A coordinate carrying any advisory delta cannot be promoted
+            # to policy-mandated just because a later policy translation also
+            # changes that coordinate.
+            previous = basis_map.get(key)
+            basis_map[key] = incoming if previous in (None, incoming) else "advisory"
 
         # 1. Edge alignment drift (left/top/right/bottom snap within <= 8px).
         for f in page_findings:
@@ -475,13 +738,33 @@ def solve_spacing_repairs(
                     for vid in trial:
                         for axis in ("x", "y"):
                             if trial[vid][axis] != updated[vid][axis]:
-                                reasons[(vid, axis)] = "translate page to satisfy explicit margin policy"
-                                _record_basis((vid, axis), margin_findings[0])
+                                key = (vid, axis)
+                                previous = reasons.get(key)
+                                reason = "translate page to satisfy explicit margin policy"
+                                reasons[key] = f"{previous}; {reason}" if previous else reason
+                                _record_basis(key, margin_findings[0])
                     updated = trial
                 else:
                     held.append({"page": pid, "subtype": "page_margin_policy", "reason": why})
             else:
                 held.append({"page": pid, "subtype": "page_margin_policy", "reason": why})
+
+        # 5. Try coordinated, size-preserving translations of tight chains.
+        # These are advisory candidate choices even when they satisfy an
+        # explicit minimum: the policy does not dictate this exact movement.
+        optimized = _optimize_tight_gutters(
+            page, original, updated, policy=policy, source_sha256=source_sha256)
+        if optimized != updated:
+            for vid, rect in optimized.items():
+                for axis in _RECT:
+                    key = (vid, axis)
+                    if rect[axis] == original[vid][axis]:
+                        reasons.pop(key, None)
+                        edit_basis.pop(key, None)
+                    elif rect[axis] != updated[vid][axis]:
+                        reasons[key] = "optimize measured tight-gutter chain as a page batch"
+                        edit_basis[key] = "advisory"
+            updated = optimized
 
         # Final page-level objective improvement gate (F09 + R07).
         if any(original[vid][ax] != updated[vid][ax] for (vid, ax) in reasons):
@@ -662,14 +945,8 @@ def build_spacing_plan(
     # R07: Verify per-finding improvement across the combined plan; empty edits are NEVER verified improvements.
     plan_improved = False
     if edits:
-        before_by_id = {_finding_identity(f): (
-            _SEVERITY_RANK.get(str(f.get("severity") or "review"), 2),
-            _finding_magnitude(f),
-        ) for f in before_layout}
-        after_by_id = {_finding_identity(f): (
-            _SEVERITY_RANK.get(str(f.get("severity") or "review"), 2),
-            _finding_magnitude(f),
-        ) for f in after_layout}
+        before_by_id = _finding_map(before_layout)
+        after_by_id = _finding_map(after_layout)
         no_new = all(ident in before_by_id for ident in after_by_id)
         no_regress = all(
             after_by_id[ident][0] >= before_by_id[ident][0]
@@ -789,17 +1066,8 @@ def compare_candidate_layout(
 
     def findings(page: dict, digest: str) -> dict[tuple, tuple[int, float]]:
         audit = audit_spacing([page], source_sha256=digest)
-        indexed: dict[tuple, tuple[int, float]] = {}
-        for item in audit["findings"]:
-            if item.get("category") not in _LAYOUT_CATS:
-                continue
-            key = _finding_identity(item)
-            rank = _SEVERITY_RANK.get(str(item.get("severity")), 2)
-            magnitude = _finding_magnitude(item)
-            old = indexed.get(key, (rank, magnitude))
-            # Never let a duplicate with a lower magnitude hide a regression.
-            indexed[key] = (min(rank, old[0]), max(magnitude, old[1]))
-        return indexed
+        return _finding_map([item for item in audit["findings"]
+                             if item.get("category") in _LAYOUT_CATS])
 
     def overflow(rect: dict, width: float, height: float) -> tuple[float, ...]:
         return (max(0., -rect["x"]), max(0., -rect["y"]),
