@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import math
 from collections import Counter
 from pathlib import Path
 
@@ -12,7 +13,7 @@ from vqs.pbir import source_digest
 from vqs.pipeline import repair_candidate, verify_candidate
 from vqs.premium import audit as premium_audit
 from vqs.repair.padding_repair import build_design_plan
-from vqs.repair.spacing_repair import compare_candidate_layout
+from vqs.repair.spacing_repair import _finding_magnitude, compare_candidate_layout
 from vqs.review.findings import unify_findings
 from vqs.run_store import _has_link
 from vqs.triage import _report_input, analyze
@@ -41,7 +42,7 @@ def _rank(f):
     if subtype == "edge_alignment_drift":
         priority = 5
     return ({"fail": 0, "blocked": 1, "review": 2}.get(f.get("severity"), 3),
-            priority, str(f.get("finding_key")))
+            priority, -_finding_magnitude(f), str(f.get("finding_key")))
 
 
 def _action(finding):
@@ -51,7 +52,41 @@ def _action(finding):
         "peer_size_inconsistency": "Match comparable peer sizes only where content space and hierarchy are preserved.",
         "edge_alignment_drift": "Align comparable peers to a coherent existing edge; verify adjacent visuals.",
     }
-    return _safe(finding.get("remediation_hint"), 240) or fallback.get(finding.get("subtype"))
+    advice = _safe(finding.get("remediation_hint"), 240) or fallback.get(finding.get("subtype"))
+    # State the observed discrepancy, not just a generic recommendation.
+    # Only known numeric fields are copied; raw report strings stay local.
+    measured = finding.get("measured_discrepancy") or {}
+    fields = (("gap_px", "gap"), ("min_gutter_px", "reference minimum"),
+              ("delta_px", "drift"), ("spread_px", "spread"),
+              ("declared_px", "declared padding"), ("limit_px", "reference limit"),
+              ("overlap_px", "overlap"), ("deficit_px", "deficit"))
+    values = [f"{label} {float(measured[key]):.2f}".rstrip("0").rstrip(".") + " px"
+              for key, label in fields if type(measured.get(key)) in (int, float)
+              and math.isfinite(measured[key])]
+    if values:
+        fact = "; ".join(values[:3])
+        if advice and len((advice + " (" + fact + ")").encode("utf-8")) <= 320:
+            return advice + " (" + fact + ")"
+        return fact
+    return advice
+
+
+def _story_action(finding):
+    advice = _safe(finding.get("recommendation"), 240)
+    locations = []
+    for location in finding.get("locations", []):
+        if not isinstance(location, str) or location.count("/") != 1:
+            continue
+        page, visual = location.split("/")
+        if _safe(page, 80) and _safe(visual, 80):
+            locations.append(f"{page}: {visual}")
+        if len(locations) == 2:
+            break
+    if locations:
+        text = (advice + " " if advice else "") + "See " + "; ".join(locations) + "."
+        if len(text.encode("utf-8")) <= 360:
+            return text
+    return advice
 
 
 def compact_feedback(evidence, digest):
@@ -78,7 +113,7 @@ def compact_feedback(evidence, digest):
                       if str(f.get("check", "")).startswith("insight.")]
     story_top = [{"check": _safe(f["check"]), "status": f["status"],
                   "owner_decisions": f["decision_count"],
-                  "action": _safe(f.get("recommendation"), 240)}
+                   "action": _story_action(f)}
                  for f in story_findings[:2]]
     rendered = evidence.get("rendered_qa")
     rendered_findings = []
@@ -151,9 +186,13 @@ def compact_feedback(evidence, digest):
                     "plan_sha256": hashlib.sha256(_bytes(plan["plan"])).hexdigest() if ops else None,
                     "candidate": repair.get("candidate"),
                     "candidate_sha256": repair.get("candidate_sha256")},
-        "next": ("No spacing edit needed. Native and story evidence remain separate."
-                 if repair["status"] == "no_spacing_edit_needed" else
-                 "Inspect the affected pages in Desktop; review remaining findings and full owner options. Never promote from this probe."),
+        "next": {
+            "no_spacing_edit_needed": "No measured spacing edit needed. Review remaining story, source fidelity and native evidence separately.",
+            "proposed": "Review the proposed plan and materialize an isolated candidate before requesting affected-page renders.",
+            "source_verified_candidate": "Render affected candidate pages; compare against existing baseline evidence, then address remaining findings. Review full owner options before story decisions.",
+            "repair_blocked": "Inspect the local repair refusal. Do not review or promote an unverified candidate.",
+            "held": "Review held findings and missing evidence before changing the source.",
+        }[repair["status"]],
     }
     # Hard byte budget (including newline); do not silently omit decisions or
     # evidence status. Full details are still available from the same run.
@@ -170,7 +209,7 @@ def compact_feedback(evidence, digest):
 
 
 def _geometry_fallback(built, response):
-    """Retry only an explicit pre-candidate padding metadata refusal."""
+    """Retry once without the refused page's entire atomic padding batch."""
     fallback = built.get("geometry_fallback")
     gate = response.get("metadata_gate")
     if (not isinstance(fallback, dict) or not isinstance(gate, dict)
@@ -179,18 +218,36 @@ def _geometry_fallback(built, response):
     ops = built["plan"]["operations"]
     index = gate.get("operation_index")
     n = fallback["operation_count"]
-    if (type(index) is not int or not n or not n <= index < len(ops)
+    if (type(index) is not int or not n <= index < len(ops)
             or ops[index]["type"] != "container.padding.set"):
         return None
+    refused = ops[index]["selector"]["page"]
+    deltas = fallback["page_deltas"]
+    if refused not in deltas:
+        return None
+    kept = [op for op in ops[n:] if op["selector"]["page"] != refused]
+    if not n and not kept:
+        return None
     reduced = copy.deepcopy(built)
-    reduced["plan"]["operations"] = copy.deepcopy(ops[:n])
-    reduced["plan"]["write_targets"] = sorted({w for op in ops[:n] for w in op["writes"]})
-    reduced["verification"] = copy.deepcopy(fallback["verification"])
-    reduced["edits"] = reduced["edits"][:fallback["edit_count"]]
+    remaining = copy.deepcopy(ops[:n] + kept)
+    reduced["plan"]["operations"] = remaining
+    reduced["plan"]["write_targets"] = sorted({w for op in remaining for w in op["writes"]})
+    proof = copy.deepcopy(fallback["verification"])
+    proof["after_layout_finding_count"] += sum(delta for page, delta in deltas.items()
+                                               if page != refused)
+    proof["no_edits_applied"] = False
+    proof["net_improvement_verified"] = True
+    proof["advisory_edit_count"] += len(kept)
+    proof["affected_pages"] = sorted({op["selector"]["page"] for op in remaining})
+    proof["rendered_verification_status"] = "pending_affected_page_recapture"
+    reduced["verification"] = proof
+    start = fallback["edit_count"]
+    reduced["edits"] = reduced["edits"][:start] + [
+        edit for edit in reduced["edits"][start:] if edit["page"] != refused
+    ]
     reduced.pop("geometry_fallback", None)
-    for page in sorted({op["selector"]["page"] for op in ops[n:]}):
-        reduced["held"].append({"page": page, "subtype": "padding_metadata",
-                                "reason": "Microsoft metadata refused the combined padding batch"})
+    reduced["held"].append({"page": refused, "subtype": "padding_metadata",
+                            "reason": "Microsoft metadata refused this page's atomic padding batch"})
     return reduced
 
 
@@ -245,7 +302,9 @@ def probe(source, out, *, repair=False, backend="microsoft",
     ops = built["plan"]["operations"]
     status = ("proposed" if ops and built["verification"]["net_improvement_verified"]
               else "no_spacing_edit_needed" if built["verification"]["before_layout_finding_count"] == 0
-                   and not built["held"]
+                   and not built["held"] and audit["status"] != "unknown"
+                   and all(p["status"] != "unknown" and not p.get("invalid_geometry_count")
+                           for p in audit["pages"])
               else "held")
     applied = {"status": status}
     if ops:
@@ -271,7 +330,8 @@ def probe(source, out, *, repair=False, backend="microsoft",
                     built = reduced
                     ops = built["plan"]["operations"]
                     qa["spacing_repair_plan"] = built
-                    plan_path = out/"geometry-plan.json"
+                    plan_path = out/("partial-padding-plan.json" if any(
+                        op["type"] == "container.padding.set" for op in ops) else "geometry-plan.json")
                     with plan_path.open("xb") as f:
                         f.write(_bytes(built["plan"]))
                     response = repair_candidate(str(plan_path), str(report), str(candidate),

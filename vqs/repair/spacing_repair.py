@@ -621,6 +621,75 @@ def solve_spacing_repairs(
             previous = basis_map.get(key)
             basis_map[key] = incoming if previous in (None, incoming) else "advisory"
 
+        # Both ends of a row/column can drift together. A leading-only
+        # translation may worsen the trailing edge, and resizing one peer
+        # may introduce a size discrepancy. Try one atomic, non-shrinking
+        # band envelope before either greedy pass. Use existing edges only.
+        if len(original) <= _MAX_OPTIMIZER_VISUALS and not any(v.get("parent_group") for v in meta.values()):
+            for leading, trailing, axis, dim, orth, orth_dim in (
+                ("left", "right", "x", "width", "y", "height"),
+                ("top", "bottom", "y", "height", "x", "width"),
+            ):
+                links: dict[str, set[str]] = {}
+                pairs = []
+                for f in page_findings:
+                    m = f.get("measured_discrepancy")
+                    if f.get("subtype") != "edge_alignment_drift" or not isinstance(m, Mapping):
+                        continue
+                    a, b = m.get("anchor_visual"), f.get("visual_id")
+                    if (m.get("edge") not in (leading, trailing)
+                            or not isinstance(a, str) or not isinstance(b, str)
+                            or a not in original or b not in original
+                            or _role(meta[a].get("type")) not in ("card", "chart", "table")
+                            or meta[a].get("type") != meta[b].get("type")):
+                        continue
+                    links.setdefault(a, set()).add(b)
+                    links.setdefault(b, set()).add(a)
+                    pairs.append((a, b, m["edge"]))
+                while links:
+                    members: set[str] = set()
+                    stack = [min(links)]
+                    while stack:
+                        vid = stack.pop()
+                        if vid in members:
+                            continue
+                        members.add(vid)
+                        stack.extend(sorted(links.pop(vid, ()), reverse=True))
+                    if len(members) < 3 or {edge for a, b, edge in pairs if a in members and b in members} != {leading, trailing}:
+                        continue
+                    # A band is a set of side-by-side peers, not a nested,
+                    # overlapping or wrapped grid. Check the entire band.
+                    ordered = sorted(members, key=lambda v: (updated[v][orth], v))
+                    if any(updated[a][orth] + updated[a][orth_dim] > updated[b][orth] + _EPS
+                           for a, b in pairwise(ordered)):
+                        continue
+                    starts = [float(updated[v][axis]) for v in ordered]
+                    ends = [float(updated[v][axis] + updated[v][dim]) for v in ordered]
+                    if (max(starts) - min(starts) > 8.0 or max(ends) - min(ends) > 8.0
+                            or max(updated[v][dim] for v in ordered) - min(updated[v][dim] for v in ordered) < _EPS):
+                        continue
+                    start, end = min(starts), max(ends)
+                    # Keep coherent integral edges integral; leave mixed
+                    # fractional bounds to the existing conservative solver.
+                    if ((not start.is_integer() and any(x.is_integer() for x in starts))
+                            or (not end.is_integer() and any(x.is_integer() for x in ends))):
+                        continue
+                    trial = copy.deepcopy(updated)
+                    for v in ordered:
+                        trial[v][axis] = _as_type(original[v][axis], start)
+                        trial[v][dim] = _as_type(original[v][dim], end - start)
+                    if (any(trial[v][dim] < updated[v][dim] - _EPS for v in ordered)
+                            or not _invariants_hold(original, trial, float(pw), float(ph))[0]
+                            or not _layout_improves(page, updated, trial, policy=policy,
+                                                    source_sha256=source_sha256, require_strict=True)[0]):
+                        continue
+                    for v in ordered:
+                        for prop in (axis, dim):
+                            if abs(trial[v][prop] - updated[v][prop]) >= _EPS:
+                                reasons[(v, prop)] = f"align coupled {leading}/{trailing} edges without shrinking content"
+                                edit_basis[(v, prop)] = "advisory"
+                    updated = trial
+
         # First try coupled leading-edge translations on complete ungrouped
         # peer components. Existing integer anchors outrank fractional ones;
         # modal support and minimal movement break ties. Never invent a grid.

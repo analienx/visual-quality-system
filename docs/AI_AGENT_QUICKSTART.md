@@ -79,10 +79,19 @@ candidate pixels: affected pages still need current rendering and
 review. No extra vision provider is required.
 
 Native padding repair uses exact declared default literals and a strict
-majority among comparable native peer containers; matching template
-slots on other pages may supply reference evidence. Unsupported or
-ambiguous styles remain advisory. If Microsoft refuses the padding
-batch, an independently verified geometry-only proposal may still run.
+majority among comparable native peer containers. A complete local cohort
+takes precedence over template copies on other pages; matching template
+slots may supply reference evidence when the local cohort is too small.
+Unsupported or ambiguous styles remain advisory. If Microsoft refuses a
+padding operation before materializing a candidate, the workflow may
+retry once with that page's entire padding batch omitted, retaining
+other independently proven page batches and geometry. No partial
+page-padding batch is applied. Coupled peer edges are aligned together
+where a non-shrinking band envelope passes the whole-page guard.
+The brief prioritizes stronger measured defects, includes numeric
+discrepancies where available, and identifies safe story comparison
+locations. Proposal, verified candidate and missing evidence lead to
+different next actions.
 All source candidates remain subject to rendered and analytical acceptance.
 
 Legacy `vqs fix`, `vqs run` and `vqs visual-qa` are unchanged.

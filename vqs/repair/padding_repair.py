@@ -51,6 +51,13 @@ def _comparable(a, b):
 def _target(row, cohort):
     values = tuple(row[3][side] for side in PADDING_SIDES)
     peers = [r for r in cohort if _comparable(row, r)]
+    # A complete local peer cohort is stronger evidence than copies of
+    # a template slot on other pages. Duplicated outliers must not cancel
+    # the majority within each page. Cross-page slots help only when the
+    # local cohort is too small to establish an independent majority.
+    local = [r for r in peers if r[0] == row[0]]
+    if len(local) >= 3:
+        peers = local
     counts = Counter(tuple(r[3][s] for s in PADDING_SIDES) for r in peers)
     if not counts:
         return None
@@ -104,7 +111,7 @@ def _extend_plan(pages, documents, built, formats):
             if values is not None and not v.get("parent_group") and not v.get("geometry_error"):
                 cohort.append((page["page"], v, doc, values))
     added = []
-    count_delta = 0
+    page_deltas: dict[str, int] = {}
 
     def audit(page):
         return [f for f in _audit_composition([page], sha, formats)["findings"]
@@ -158,7 +165,7 @@ def _extend_plan(pages, documents, built, formats):
         if not ok:
             continue
         added.extend(batch)
-        count_delta += len(after) - len(before)
+        page_deltas[pid] = len(after) - len(before)
     if added:
         # Keep the already-proven geometry-only result for the narrow
         # metadata-refusal fallback. Never execute a partial padding batch.
@@ -166,11 +173,14 @@ def _extend_plan(pages, documents, built, formats):
             "operation_count": len(geometry),
             "verification": copy.deepcopy(result["verification"]),
             "edit_count": len(result["edits"]),
+            # Each page batch was checked against its post-geometry layout
+            # independently. Removing a whole page batch preserves that proof.
+            "page_deltas": page_deltas,
         }
         ops.extend(added)
         result["plan"]["write_targets"] = sorted({target for op in ops for target in op["writes"]})
         verification = result["verification"]
-        verification["after_layout_finding_count"] += count_delta
+        verification["after_layout_finding_count"] += sum(page_deltas.values())
         verification["no_edits_applied"] = False
         verification["net_improvement_verified"] = True
         verification["advisory_edit_count"] += len(added)
