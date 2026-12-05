@@ -1010,6 +1010,38 @@
       "verified_commit": null,
       "evidence_uri": null,
       "blocker": "Implemented candidate; formal progression requires independent verification of WP-61 and native acceptance. General padding mutation interface requires review (#206)."
+    },
+    {
+      "id": "WP-64",
+      "stage": "S12",
+      "title": "Exact-evidence review scheduling and bounded retry efficiency",
+      "issue": 208,
+      "depends_on": [
+        "WP-62"
+      ],
+      "lane": "review-engine",
+      "owned_paths": [
+        "vqs/review/adaptive_port.py",
+        "vqs/review/cache.py",
+        "vqs/visual/qa_orchestrator.py",
+        "tests/test_wp64_review_efficiency.py"
+      ],
+      "state": "blocked",
+      "verification": "partial",
+      "required_gate": "G0-G4",
+      "evidence_required": [
+        "actual-provider-attempt-budget",
+        "exact-task-cache-negative-controls",
+        "historical-local-qa-without-review",
+        "current-runtime-no-unsealed-cache",
+        "paired-provider-call-counts",
+        "independent-review",
+        "native-two-report-check"
+      ],
+      "pull_request": 209,
+      "verified_commit": null,
+      "evidence_uri": null,
+      "blocker": "Implemented candidate; formal progression requires independent verification of WP-62 and native acceptance. Cross-revision review reuse requires a separately reviewed evidence contract."
     }
   ],
   "first_ready_package": "WP-00",
