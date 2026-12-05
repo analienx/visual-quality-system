@@ -519,9 +519,16 @@
       "stage": "S10",
       "title": "v0.2.0 source-bound rendered comparison evidence integrity",
       "issue": 130,
-      "depends_on": ["WP-05", "WP-07"],
+      "depends_on": [
+        "WP-05",
+        "WP-07"
+      ],
       "lane": "powerbi-visual-evidence",
-      "owned_paths": ["vqs/visual/compare.py", "tests/test_render_comparison.py", "docs/CLI.md"],
+      "owned_paths": [
+        "vqs/visual/compare.py",
+        "tests/test_render_comparison.py",
+        "docs/CLI.md"
+      ],
       "state": "planned",
       "verification": "not_run",
       "required_gate": "G0-G2-G4",
@@ -539,9 +546,16 @@
       "stage": "S10",
       "title": "v0.2.0 scoped answer-regression integrity",
       "issue": 133,
-      "depends_on": ["WP-30", "WP-10"],
+      "depends_on": [
+        "WP-30",
+        "WP-10"
+      ],
       "lane": "powerbi-semantic-evidence",
-      "owned_paths": ["vqs/coordinator.py", "tests/test_p1_answer_regression.py", "docs/CLI.md"],
+      "owned_paths": [
+        "vqs/coordinator.py",
+        "tests/test_p1_answer_regression.py",
+        "docs/CLI.md"
+      ],
       "state": "planned",
       "verification": "not_run",
       "required_gate": "G0-G1-G4",
@@ -560,9 +574,15 @@
       "stage": "S10",
       "title": "v0.2.0 complete and shell-safe guided adoption",
       "issue": 135,
-      "depends_on": ["WP-31"],
+      "depends_on": [
+        "WP-31"
+      ],
       "lane": "agent-workflow",
-      "owned_paths": ["vqs/agent_summary.py", "tests/test_guided_adoption_summary.py", "docs/OWNER_DECISIONS_AND_PR_GATE.md"],
+      "owned_paths": [
+        "vqs/agent_summary.py",
+        "tests/test_guided_adoption_summary.py",
+        "docs/OWNER_DECISIONS_AND_PR_GATE.md"
+      ],
       "state": "planned",
       "verification": "not_run",
       "required_gate": "G0-G3",
@@ -580,9 +600,14 @@
       "stage": "S10",
       "title": "v0.2.0 PowerShell smart-quote adoption command safety",
       "issue": 139,
-      "depends_on": ["WP-32"],
+      "depends_on": [
+        "WP-32"
+      ],
       "lane": "agent-workflow-security",
-      "owned_paths": ["vqs/agent_summary.py", "tests/test_guided_adoption_summary.py"],
+      "owned_paths": [
+        "vqs/agent_summary.py",
+        "tests/test_guided_adoption_summary.py"
+      ],
       "state": "planned",
       "verification": "not_run",
       "required_gate": "G0-G3",
@@ -600,9 +625,16 @@
       "stage": "S10",
       "title": "v0.2.0 reproducible agent and pull-request gate adoption",
       "issue": 137,
-      "depends_on": ["WP-34"],
+      "depends_on": [
+        "WP-34"
+      ],
       "lane": "agent-ci-adoption",
-      "owned_paths": ["docs/CLI.md", "docs/AI_AGENT_QUICKSTART.md", "examples/ci/powerbi-quality.yml", "tests/test_agent_ci_kit.py"],
+      "owned_paths": [
+        "docs/CLI.md",
+        "docs/AI_AGENT_QUICKSTART.md",
+        "examples/ci/powerbi-quality.yml",
+        "tests/test_agent_ci_kit.py"
+      ],
       "state": "planned",
       "verification": "not_run",
       "required_gate": "G0",
@@ -620,9 +652,16 @@
       "stage": "S10",
       "title": "v0.2.0 fail-closed analytical intent contract validation",
       "issue": 143,
-      "depends_on": ["WP-33"],
+      "depends_on": [
+        "WP-33"
+      ],
       "lane": "analytical-contract-safety",
-      "owned_paths": ["vqs/cli.py", "vqs/premium.py", "tests/test_premium_preflight.py", "docs/CLI.md"],
+      "owned_paths": [
+        "vqs/cli.py",
+        "vqs/premium.py",
+        "tests/test_premium_preflight.py",
+        "docs/CLI.md"
+      ],
       "state": "planned",
       "verification": "not_run",
       "required_gate": "G0",
@@ -640,9 +679,16 @@
       "stage": "S10",
       "title": "v0.2.0 human-readable sealed stage evidence report",
       "issue": 145,
-      "depends_on": ["WP-35"],
+      "depends_on": [
+        "WP-35"
+      ],
       "lane": "evidence-presentation",
-      "owned_paths": ["vqs/evidence_report.py", "vqs/cli.py", "vqs/agent_summary.py", "tests/test_evidence_report.py"],
+      "owned_paths": [
+        "vqs/evidence_report.py",
+        "vqs/cli.py",
+        "vqs/agent_summary.py",
+        "tests/test_evidence_report.py"
+      ],
       "state": "planned",
       "verification": "not_run",
       "required_gate": "G0",
@@ -660,9 +706,16 @@
       "stage": "S10",
       "title": "v0.2.0 fail-closed live capture readiness",
       "issue": 147,
-      "depends_on": ["WP-36"],
+      "depends_on": [
+        "WP-36"
+      ],
       "lane": "powerbi-data-evidence",
-      "owned_paths": ["vqs/capture.py", "tests/test_capture_gates.py", "tests/powerbi/test_modeling.py", "docs/CLI.md"],
+      "owned_paths": [
+        "vqs/capture.py",
+        "tests/test_capture_gates.py",
+        "tests/powerbi/test_modeling.py",
+        "docs/CLI.md"
+      ],
       "state": "planned",
       "verification": "not_run",
       "required_gate": "G0-G1-G4",
@@ -680,9 +733,16 @@
       "stage": "S10",
       "title": "v0.2.0 reject contradictory readiness receipt counts",
       "issue": 150,
-      "depends_on": ["WP-37"],
+      "depends_on": [
+        "WP-37"
+      ],
       "lane": "powerbi-data-evidence",
-      "owned_paths": ["vqs/evidence.py", "tests/test_f06_populated.py", "tests/test_f03_renders.py", "docs/CLI.md"],
+      "owned_paths": [
+        "vqs/evidence.py",
+        "tests/test_f06_populated.py",
+        "tests/test_f03_renders.py",
+        "docs/CLI.md"
+      ],
       "state": "planned",
       "verification": "not_run",
       "required_gate": "G0-G1",
@@ -723,92 +783,290 @@
       "evidence_uri": null
     },
     {
-      "id": "WP-40", "stage": "S11", "title": "Distinguish duplicate analyses", "issue": 170,
-      "depends_on": [], "lane": "design-rules",
-      "owned_paths": ["vqs/design_rules.py", "vqs/powerbi/insights.py", "tests/test_insight_rules.py", "tests/powerbi/test_insights.py"],
-      "state": "verified", "verification": "verified",
-      "required_gate": "G0", "evidence_required": ["synthetic-grain-and-filter-negative-controls", "two-fictional-source-triage", "independent-review"],
-      "pull_request": 182, "verified_commit": "7993e73b9b33be9034bdf3ca2258e4bf5ac35a6b", "evidence_uri": "https://github.com/analienx/visual-quality-system/issues/170#issuecomment-7218870609"
+      "id": "WP-40",
+      "stage": "S11",
+      "title": "Distinguish duplicate analyses",
+      "issue": 170,
+      "depends_on": [],
+      "lane": "design-rules",
+      "owned_paths": [
+        "vqs/design_rules.py",
+        "vqs/powerbi/insights.py",
+        "tests/test_insight_rules.py",
+        "tests/powerbi/test_insights.py"
+      ],
+      "state": "verified",
+      "verification": "verified",
+      "required_gate": "G0",
+      "evidence_required": [
+        "synthetic-grain-and-filter-negative-controls",
+        "two-fictional-source-triage",
+        "independent-review"
+      ],
+      "pull_request": 182,
+      "verified_commit": "7993e73b9b33be9034bdf3ca2258e4bf5ac35a6b",
+      "evidence_uri": "https://github.com/analienx/visual-quality-system/issues/170#issuecomment-7218870609"
     },
     {
-      "id": "WP-41", "stage": "S11", "title": "Detect worsening geometry in the PR gate", "issue": 176,
-      "depends_on": ["WP-42"], "lane": "quality-gate",
-      "owned_paths": ["vqs/gate.py", "vqs/cli.py", "tests/test_gate.py"],
-      "state": "verified", "verification": "verified",
-      "required_gate": "G0", "evidence_required": ["baseline-migration-negative-controls", "geometry-regression-tests", "independent-review"],
-      "pull_request": 182, "verified_commit": "7993e73b9b33be9034bdf3ca2258e4bf5ac35a6b", "evidence_uri": "https://github.com/analienx/visual-quality-system/issues/176#issuecomment-7218873393"
+      "id": "WP-41",
+      "stage": "S11",
+      "title": "Detect worsening geometry in the PR gate",
+      "issue": 176,
+      "depends_on": [
+        "WP-42"
+      ],
+      "lane": "quality-gate",
+      "owned_paths": [
+        "vqs/gate.py",
+        "vqs/cli.py",
+        "tests/test_gate.py"
+      ],
+      "state": "verified",
+      "verification": "verified",
+      "required_gate": "G0",
+      "evidence_required": [
+        "baseline-migration-negative-controls",
+        "geometry-regression-tests",
+        "independent-review"
+      ],
+      "pull_request": 182,
+      "verified_commit": "7993e73b9b33be9034bdf3ca2258e4bf5ac35a6b",
+      "evidence_uri": "https://github.com/analienx/visual-quality-system/issues/176#issuecomment-7218873393"
     },
     {
-      "id": "WP-42", "stage": "S11", "title": "Make typography and KPI style policies opt-in", "issue": 172,
-      "depends_on": [], "lane": "design-policy",
-      "owned_paths": ["vqs/config.py", "vqs/pipeline.py", "vqs/repair/composition_reflow.py"],
-      "state": "verified", "verification": "verified",
-      "required_gate": "G0-G3", "evidence_required": ["policy-default-and-opt-in-controls", "cli-mcp-consistency", "independent-review"],
-      "pull_request": 182, "verified_commit": "7993e73b9b33be9034bdf3ca2258e4bf5ac35a6b", "evidence_uri": "https://github.com/analienx/visual-quality-system/issues/172#issuecomment-7218871555"
-    },
-    {
-      "id": "WP-43", "stage": "S11", "title": "Make triage the first author workflow", "issue": 171,
-      "depends_on": ["WP-40", "WP-42"], "lane": "author-experience",
-      "owned_paths": ["vqs/triage.py", "vqs/cli.py", "tests/test_actionable_triage.py", "README.md"],
-      "state": "verified", "verification": "verified", "required_gate": "G0",
-      "evidence_required": ["installed-wheel-triage", "malformed-and-non-ascii-negative-controls", "independent-review"],
-      "pull_request": 182, "verified_commit": "7993e73b9b33be9034bdf3ca2258e4bf5ac35a6b", "evidence_uri": "https://github.com/analienx/visual-quality-system/issues/171#issuecomment-7218871082"
-    },
-    {
-      "id": "WP-44", "stage": "S11", "title": "Distribute a reproducible overlap-repair demo", "issue": 173,
-      "depends_on": ["WP-43"], "lane": "distribution",
-      "owned_paths": ["examples", "scripts/ci_v011_runner_e2e.py"],
-      "state": "blocked", "verification": "partial", "blocker": "Power BI Desktop marks the report dirty on open and witnessed Save rewrites tracked PBIR files and strips $schema; native before/after demonstration and independent render review remain pending.",
+      "id": "WP-42",
+      "stage": "S11",
+      "title": "Make typography and KPI style policies opt-in",
+      "issue": 172,
+      "depends_on": [],
+      "lane": "design-policy",
+      "owned_paths": [
+        "vqs/config.py",
+        "vqs/pipeline.py",
+        "vqs/repair/composition_reflow.py"
+      ],
+      "state": "verified",
+      "verification": "verified",
       "required_gate": "G0-G3",
-      "evidence_required": ["fictional-overlap-fixture", "installed-wheel-windows-linux", "source-and-model-digest-controls", "independent-review"],
-      "pull_request": null, "verified_commit": null, "evidence_uri": null
+      "evidence_required": [
+        "policy-default-and-opt-in-controls",
+        "cli-mcp-consistency",
+        "independent-review"
+      ],
+      "pull_request": 182,
+      "verified_commit": "7993e73b9b33be9034bdf3ca2258e4bf5ac35a6b",
+      "evidence_uri": "https://github.com/analienx/visual-quality-system/issues/172#issuecomment-7218871555"
     },
     {
-      "id": "WP-45", "stage": "S11", "title": "Group typography decisions and permit deferral", "issue": 175,
-      "depends_on": ["WP-42"], "lane": "owner-decisions",
-      "owned_paths": ["vqs/repair/decisions.py", "vqs/coordinator.py", "vqs/agent_summary.py"],
-      "state": "verified", "verification": "verified", "required_gate": "G0-G3",
-      "evidence_required": ["deferred-decision-and-stale-answer-controls", "cli-mcp-compatibility", "independent-review"],
-      "pull_request": 182, "verified_commit": "7993e73b9b33be9034bdf3ca2258e4bf5ac35a6b", "evidence_uri": "https://github.com/analienx/visual-quality-system/issues/175#issuecomment-7218873006"
+      "id": "WP-43",
+      "stage": "S11",
+      "title": "Make triage the first author workflow",
+      "issue": 171,
+      "depends_on": [
+        "WP-40",
+        "WP-42"
+      ],
+      "lane": "author-experience",
+      "owned_paths": [
+        "vqs/triage.py",
+        "vqs/cli.py",
+        "tests/test_actionable_triage.py",
+        "README.md"
+      ],
+      "state": "verified",
+      "verification": "verified",
+      "required_gate": "G0",
+      "evidence_required": [
+        "installed-wheel-triage",
+        "malformed-and-non-ascii-negative-controls",
+        "independent-review"
+      ],
+      "pull_request": 182,
+      "verified_commit": "7993e73b9b33be9034bdf3ca2258e4bf5ac35a6b",
+      "evidence_uri": "https://github.com/analienx/visual-quality-system/issues/171#issuecomment-7218871082"
     },
     {
-      "id": "WP-46", "stage": "S11", "title": "Seal complete run results and verified changes", "issue": 177,
-      "depends_on": [], "lane": "evidence",
-      "owned_paths": ["vqs/coordinator.py", "vqs/run_store.py", "vqs/evidence_report.py", "vqs/repair/regress.py"],
-      "state": "verified", "verification": "verified",
-      "required_gate": "G0-G3", "evidence_required": ["atomic-seal-and-tamper-controls", "historical-run-compatibility", "independent-review"],
-      "pull_request": 182, "verified_commit": "7993e73b9b33be9034bdf3ca2258e4bf5ac35a6b", "evidence_uri": "https://github.com/analienx/visual-quality-system/issues/177#issuecomment-7313014422"
+      "id": "WP-44",
+      "stage": "S11",
+      "title": "Distribute a reproducible overlap-repair demo",
+      "issue": 173,
+      "depends_on": [
+        "WP-43"
+      ],
+      "lane": "distribution",
+      "owned_paths": [
+        "examples",
+        "scripts/ci_v011_runner_e2e.py"
+      ],
+      "state": "blocked",
+      "verification": "partial",
+      "blocker": "Power BI Desktop marks the report dirty on open and witnessed Save rewrites tracked PBIR files and strips $schema; native before/after demonstration and independent render review remain pending.",
+      "required_gate": "G0-G3",
+      "evidence_required": [
+        "fictional-overlap-fixture",
+        "installed-wheel-windows-linux",
+        "source-and-model-digest-controls",
+        "independent-review"
+      ],
+      "pull_request": null,
+      "verified_commit": null,
+      "evidence_uri": null
     },
     {
-      "id": "WP-47", "stage": "S11", "title": "Simplify consumer PR gate configuration", "issue": 174,
-      "depends_on": ["WP-41", "WP-42"], "lane": "consumer-ci",
-      "owned_paths": ["action.yml", "scripts/consumer_gate.py", "examples/ci/powerbi-quality.yml", "tests/test_agent_ci_kit.py"],
-      "state": "verified", "verification": "verified", "required_gate": "G0",
-      "evidence_required": ["consumer-pr-annotation", "path-and-baseline-negative-controls", "independent-review"],
-      "pull_request": 182, "verified_commit": "7993e73b9b33be9034bdf3ca2258e4bf5ac35a6b", "evidence_uri": "https://github.com/analienx/visual-quality-system/issues/174#issuecomment-7313396108"
+      "id": "WP-45",
+      "stage": "S11",
+      "title": "Group typography decisions and permit deferral",
+      "issue": 175,
+      "depends_on": [
+        "WP-42"
+      ],
+      "lane": "owner-decisions",
+      "owned_paths": [
+        "vqs/repair/decisions.py",
+        "vqs/coordinator.py",
+        "vqs/agent_summary.py"
+      ],
+      "state": "verified",
+      "verification": "verified",
+      "required_gate": "G0-G3",
+      "evidence_required": [
+        "deferred-decision-and-stale-answer-controls",
+        "cli-mcp-compatibility",
+        "independent-review"
+      ],
+      "pull_request": 182,
+      "verified_commit": "7993e73b9b33be9034bdf3ca2258e4bf5ac35a6b",
+      "evidence_uri": "https://github.com/analienx/visual-quality-system/issues/175#issuecomment-7218873006"
     },
     {
-      "id": "WP-48", "stage": "S11", "title": "Demonstrate a reader-visible Contoso matrix repair", "issue": 179,
-      "depends_on": [], "lane": "powerbi-desktop",
-      "owned_paths": ["docs/POWER_BI_CORE_REPAIR_ACCEPTANCE_2026-10-22.md"],
-      "state": "blocked", "verification": "not_run", "blocker": "Power BI Desktop dirty-on-open / witnessed-Save blocker, task-specific Desktop authorization, source pin, and independent render review remain pending.",
-      "required_gate": "G0-G4", "evidence_required": ["fictional-matrix-before-after", "scoped-dax-parity", "independent-render-review"],
-      "pull_request": null, "verified_commit": null, "evidence_uri": null
+      "id": "WP-46",
+      "stage": "S11",
+      "title": "Seal complete run results and verified changes",
+      "issue": 177,
+      "depends_on": [],
+      "lane": "evidence",
+      "owned_paths": [
+        "vqs/coordinator.py",
+        "vqs/run_store.py",
+        "vqs/evidence_report.py",
+        "vqs/repair/regress.py"
+      ],
+      "state": "verified",
+      "verification": "verified",
+      "required_gate": "G0-G3",
+      "evidence_required": [
+        "atomic-seal-and-tamper-controls",
+        "historical-run-compatibility",
+        "independent-review"
+      ],
+      "pull_request": 182,
+      "verified_commit": "7993e73b9b33be9034bdf3ca2258e4bf5ac35a6b",
+      "evidence_uri": "https://github.com/analienx/visual-quality-system/issues/177#issuecomment-7313014422"
     },
     {
-      "id": "WP-49", "stage": "S11", "title": "Measure author adoption on two fictional reports", "issue": 178,
-      "depends_on": ["WP-40", "WP-42", "WP-43", "WP-45", "WP-46"], "lane": "product-evaluation",
-      "owned_paths": ["docs"], "state": "planned", "verification": "partial", "required_gate": "G0",
-      "evidence_required": ["frozen-pilot-protocol", "two-author-session-records", "seven-day-retention", "independent-review"],
-      "pull_request": null, "verified_commit": null, "evidence_uri": null
+      "id": "WP-47",
+      "stage": "S11",
+      "title": "Simplify consumer PR gate configuration",
+      "issue": 174,
+      "depends_on": [
+        "WP-41",
+        "WP-42"
+      ],
+      "lane": "consumer-ci",
+      "owned_paths": [
+        "action.yml",
+        "scripts/consumer_gate.py",
+        "examples/ci/powerbi-quality.yml",
+        "tests/test_agent_ci_kit.py"
+      ],
+      "state": "verified",
+      "verification": "verified",
+      "required_gate": "G0",
+      "evidence_required": [
+        "consumer-pr-annotation",
+        "path-and-baseline-negative-controls",
+        "independent-review"
+      ],
+      "pull_request": 182,
+      "verified_commit": "7993e73b9b33be9034bdf3ca2258e4bf5ac35a6b",
+      "evidence_uri": "https://github.com/analienx/visual-quality-system/issues/174#issuecomment-7313396108"
     },
     {
-      "id": "WP-50", "stage": "S11", "title": "Record usability work-package dependency graph", "issue": 180,
-      "depends_on": [], "lane": "integrator",
-      "owned_paths": ["roadmap/work_packages.json", "roadmap/STATUS.md", ".github/ISSUE_TEMPLATE/work_package.yml", "tests/test_roadmap_report.py", "tests/e2e/test_program_ledger_e2e.py"],
-      "state": "review", "verification": "partial", "required_gate": "G0",
-      "evidence_required": ["ledger-dag-and-issue-mapping-tests", "independent-review"],
-      "pull_request": null, "verified_commit": null, "evidence_uri": null
+      "id": "WP-48",
+      "stage": "S11",
+      "title": "Demonstrate a reader-visible Contoso matrix repair",
+      "issue": 179,
+      "depends_on": [],
+      "lane": "powerbi-desktop",
+      "owned_paths": [
+        "docs/POWER_BI_CORE_REPAIR_ACCEPTANCE_2026-10-22.md"
+      ],
+      "state": "blocked",
+      "verification": "not_run",
+      "blocker": "Power BI Desktop dirty-on-open / witnessed-Save blocker, task-specific Desktop authorization, source pin, and independent render review remain pending.",
+      "required_gate": "G0-G4",
+      "evidence_required": [
+        "fictional-matrix-before-after",
+        "scoped-dax-parity",
+        "independent-render-review"
+      ],
+      "pull_request": null,
+      "verified_commit": null,
+      "evidence_uri": null
+    },
+    {
+      "id": "WP-49",
+      "stage": "S11",
+      "title": "Measure author adoption on two fictional reports",
+      "issue": 178,
+      "depends_on": [
+        "WP-40",
+        "WP-42",
+        "WP-43",
+        "WP-45",
+        "WP-46"
+      ],
+      "lane": "product-evaluation",
+      "owned_paths": [
+        "docs"
+      ],
+      "state": "planned",
+      "verification": "partial",
+      "required_gate": "G0",
+      "evidence_required": [
+        "frozen-pilot-protocol",
+        "two-author-session-records",
+        "seven-day-retention",
+        "independent-review"
+      ],
+      "pull_request": null,
+      "verified_commit": null,
+      "evidence_uri": null
+    },
+    {
+      "id": "WP-50",
+      "stage": "S11",
+      "title": "Record usability work-package dependency graph",
+      "issue": 180,
+      "depends_on": [],
+      "lane": "integrator",
+      "owned_paths": [
+        "roadmap/work_packages.json",
+        "roadmap/STATUS.md",
+        ".github/ISSUE_TEMPLATE/work_package.yml",
+        "tests/test_roadmap_report.py",
+        "tests/e2e/test_program_ledger_e2e.py"
+      ],
+      "state": "review",
+      "verification": "partial",
+      "required_gate": "G0",
+      "evidence_required": [
+        "ledger-dag-and-issue-mapping-tests",
+        "independent-review"
+      ],
+      "pull_request": null,
+      "verified_commit": null,
+      "evidence_uri": null
     },
     {
       "id": "WP-56",
@@ -910,6 +1168,42 @@
       "pull_request": 200,
       "verified_commit": null,
       "evidence_uri": null
+    },
+    {
+      "id": "WP-60",
+      "stage": "S12",
+      "title": "Preserve coordinated repair proofs and avoid wasted capture work",
+      "issue": 201,
+      "depends_on": [
+        "WP-56",
+        "WP-58",
+        "WP-59"
+      ],
+      "lane": "coordinator-capture",
+      "owned_paths": [
+        "vqs/coordinator.py",
+        "vqs/capture.py",
+        "vqs/powerbi/modeling.py",
+        "tests/test_wp60_coordinator.py",
+        "tests/test_wp60_capture_work.py",
+        "tests/test_model_warmup.py",
+        "tests/test_capture_retry.py"
+      ],
+      "state": "blocked",
+      "verification": "partial",
+      "required_gate": "G0-G4",
+      "evidence_required": [
+        "source-bound-atomic-plan-negative-controls",
+        "blocked-repair-baseline-qa",
+        "exact-capture-request-accounting",
+        "cold-model-negative-controls",
+        "independent-review",
+        "native-two-report-check"
+      ],
+      "pull_request": 202,
+      "verified_commit": null,
+      "evidence_uri": null,
+      "blocker": "Implemented candidate; formal progression requires independent verification of WP-56, WP-58 and WP-59."
     }
   ],
   "first_ready_package": "WP-00",

@@ -16,8 +16,9 @@
 | WP-57 | [#194](https://github.com/analienx/visual-quality-system/issues/194) | — | Documentation candidate, independent review pending |
 | WP-58 | [#197](https://github.com/analienx/visual-quality-system/issues/197) | — | [Draft PR #199](https://github.com/analienx/visual-quality-system/pull/199), synthetic measurement controls passed |
 | WP-59 | [#198](https://github.com/analienx/visual-quality-system/issues/198) | — | [Draft PR #200](https://github.com/analienx/visual-quality-system/pull/200), synthetic candidate repair controls passed |
+| WP-60 | [#201](https://github.com/analienx/visual-quality-system/issues/201) | WP-56, WP-58, WP-59 | [Draft PR #202](https://github.com/analienx/visual-quality-system/pull/202), coordinated repair and capture controls passed; formal progression blocked by prerequisite verification |
 
-Both require independent review. No new release, native acceptance, or measured token/capture savings are claimed.
+All require independent review. No new release, native acceptance, or measured token/capture savings are claimed.
 
 ## Usability work packages — 1 December 2026
 
