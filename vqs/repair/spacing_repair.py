@@ -219,6 +219,42 @@ def _finding_map(findings: list[dict[str, Any]]) -> dict[tuple[Any, ...], tuple[
     return indexed
 
 
+def _inner_deficits(visual: Mapping[str, Any], rect: Mapping[str, float]) -> dict[str, float]:
+    """Lower bound on shortage caused by explicitly declared padding.
+
+    Known sides give a lower bound on consumption; unknown sides are not
+    asserted to be zero. These are geometry safeguards, not plot measurements.
+    """
+    padding = visual.get("padding")
+    if not isinstance(padding, Mapping) or _role(visual.get("type")) not in ("card", "chart", "table"):
+        return {}
+    result = {}
+    for axis, sides, minimum in (
+            ("width", ("left", "right"), MIN_VISUAL_WIDTH),
+            ("height", ("top", "bottom"), MIN_VISUAL_HEIGHT)):
+        known = [float(padding[side]) for side in sides
+                 if _finite(padding.get(side)) and padding[side] >= 0]
+        if known and sum(known) > 0:
+            result[axis] = max(0., minimum + sum(known) - float(rect[axis]))
+    return result
+
+
+def _inner_space_regressions(before_page: Mapping[str, Any], after_page: Mapping[str, Any],
+                             before: dict, after: dict) -> list[tuple[str, str]]:
+    old_visuals = {v["visual"]: v for v in before_page.get("visuals", []) if v["visual"] in before}
+    regressions = []
+    for visual in after_page.get("visuals", []):
+        vid = visual["visual"]
+        if vid not in old_visuals or vid not in after:
+            continue
+        old = _inner_deficits(old_visuals[vid], before[vid])
+        new = _inner_deficits(visual, after[vid])
+        for axis, deficit in new.items():
+            if deficit > old.get(axis, 0.) + _EPS:
+                regressions.append((vid, axis))
+    return regressions
+
+
 def _layout_improves(
     page: dict[str, Any],
     before_coords: dict[str, dict[str, float]],
@@ -231,6 +267,9 @@ def _layout_improves(
     """Compare per-finding identity, severity, and discrepancy magnitude (R07)."""
     if not _preserves_prominence(page, before_coords, trial_coords):
         return False, "repair would flatten existing data-visual prominence"
+    cramped = _inner_space_regressions(page, page, before_coords, trial_coords)
+    if cramped:
+        return False, "repair reduces known remaining inner content space below the minimum: " + str(cramped)
     before_map = _finding_map(_layout_findings(
         page, before_coords, policy=policy, source_sha256=source_sha256))
     after_map = _finding_map(_layout_findings(
@@ -495,7 +534,8 @@ def _optimize_tight_gutters(
                     continue
                 if not _invariants_hold(original, trial, width, height)[0]:
                     continue
-                if not _preserves_prominence(page, original, trial):
+                if (not _preserves_prominence(page, original, trial)
+                        or _inner_space_regressions(page, page, original, trial)):
                     continue
                 measured, indexed = measure(trial)
                 if not _compare_layout_maps(baseline_map, indexed, require_strict=True)[0]:
@@ -642,27 +682,38 @@ def solve_spacing_repairs(
             if len(peer_ids) < 2:
                 continue
             counts = Counter(round(float(updated[v][dim]), 2) for v in peer_ids)
-            target_val = counts.most_common(1)[0][0] if counts.most_common(1)[0][1] > 1 else min(counts)
-            trial = copy.deepcopy(updated)
-            touched: list[str] = []
-            for v in peer_ids:
-                if abs(float(trial[v][dim]) - target_val) > _EPS:
-                    trial[v][dim] = _as_type(original[v][dim], target_val)
-                    touched.append(v)
-            if not touched:
-                continue
-            ok, why = _invariants_hold(original, trial, float(pw), float(ph))
-            if ok:
-                ok, why = _layout_improves(
-                    page, updated, trial, policy=policy, source_sha256=source_sha256,
-                )
-            if ok:
-                updated = trial
-                for v in touched:
-                    reasons[(v, dim)] = f"align peer {dim} to {target_val}"
-                    _record_basis((v, dim), f)
+            modal = counts.most_common(1)[0][0] if counts.most_common(1)[0][1] > 1 else min(counts)
+            # Same native type peers: try growing the smaller container first.
+            # This keeps existing content space if the page has room. Do not
+            # make unlike visual types equally prominent by default.
+            kinds = {str(v.get("type")).casefold() for v in page["visuals"]
+                     if v["visual"] in peer_ids}
+            targets = list(dict.fromkeys([max(counts), modal])) if len(kinds) == 1 else [modal]
+            failures = []
+            for target_val in targets:
+                trial = copy.deepcopy(updated)
+                touched = []
+                for v in peer_ids:
+                    if abs(float(trial[v][dim]) - target_val) > _EPS:
+                        trial[v][dim] = _as_type(original[v][dim], target_val)
+                        touched.append(v)
+                if not touched:
+                    break
+                ok, why = _invariants_hold(original, trial, float(pw), float(ph))
+                if ok:
+                    ok, why = _layout_improves(
+                        page, updated, trial, policy=policy, source_sha256=source_sha256,
+                    )
+                if ok:
+                    updated = trial
+                    for v in touched:
+                        reasons[(v, dim)] = f"align peer {dim} to {target_val} (preserve content where feasible)"
+                        _record_basis((v, dim), f)
+                    break
+                failures.append(why)
             else:
-                held.append({"page": pid, "visuals": touched, "subtype": "peer_size_inconsistency", "reason": why})
+                held.append({"page": pid, "visuals": peer_ids, "subtype": "peer_size_inconsistency",
+                             "reason": "; ".join(str(reason) for reason in failures)})
 
         # 3. Horizontal AND vertical gutter inconsistency (F08).
         for f in page_findings:
@@ -1116,6 +1167,10 @@ def compare_candidate_layout(
                 for axis, minimum in (("width", MIN_VISUAL_WIDTH), ("height", MIN_VISUAL_HEIGHT)):
                     if rect[axis] < prev[axis] - _EPS and rect[axis] < minimum:
                         regressions.append({"page": pid, "visuals": [vid], "kind": "minimum_" + axis})
+            if not _preserves_prominence(a, old, new):
+                regressions.append({"page": pid, "kind": "data_visual_prominence"})
+            for vid, axis in _inner_space_regressions(a, b, old, new):
+                regressions.append({"page": pid, "visuals": [vid], "kind": "minimum_inner_" + axis})
             ids = sorted(new)
             changed = {vid for vid in ids if old[vid] != new[vid]}
             for vid in sorted(changed):

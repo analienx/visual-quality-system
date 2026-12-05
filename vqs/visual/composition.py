@@ -84,11 +84,44 @@ def _property_slot(owner: Any, group: str, name: str) -> Any:
     return props.get(name) if isinstance(props, dict) else None
 
 
+def _default_literal_slot(owner: Any, group: str, name: str) -> dict | None:
+    """Find a single unconditional property; never resolve selector precedence."""
+    entries = owner.get(group) if isinstance(owner, dict) else None
+    if (not isinstance(entries, list) or len(entries) != 1
+            or not isinstance(entries[0], dict) or set(entries[0]) != {"properties"}):
+        return None
+    props = entries[0]["properties"]
+    slot = props.get(name) if isinstance(props, dict) else None
+    if not isinstance(slot, dict) or set(slot) != {"expr"}:
+        return None
+    expr = slot["expr"]
+    if not isinstance(expr, dict) or set(expr) != {"Literal"}:
+        return None
+    literal = expr["Literal"]
+    if not isinstance(literal, dict) or set(literal) != {"Value"}:
+        return None
+    return slot
+
+
+def _default_numeric_property(owner: Any, group: str, name: str) -> float | None:
+    slot = _default_literal_slot(owner, group, name)
+    if slot is None:
+        return None
+    value = slot["expr"]["Literal"]["Value"]
+    if isinstance(value, str) and not _NUM_LITERAL_RE.fullmatch(value):
+        return None
+    measured = _num_literal(slot)
+    return measured if measured is not None and measured >= 0 else None
+
+
 def _extract_padding(vco: Any) -> dict[str, float | None]:
-    return {
-        side: _num_literal(_property_slot(vco, "padding", side))
-        for side in ("top", "right", "bottom", "left")
-    }
+    """Only unconditional, uniquely declared nonnegative numeric padding.
+
+    A scoped or conditional object may not apply to the observed state.
+    Quoted text is not a numeric literal. Unknown sides remain unknown.
+    """
+    return {side: _default_numeric_property(vco, "padding", side)
+            for side in ("top", "right", "bottom", "left")}
 
 
 def _extract_filter_years(filter_config: Any) -> list[str]:

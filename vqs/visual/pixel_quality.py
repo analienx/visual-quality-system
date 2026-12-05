@@ -29,6 +29,8 @@ from threading import Lock
 from typing import Any
 
 from ..evidence import _PNG_FILE_CAP, _decode_png, _unfilter_scanlines
+from .canvas import verify_canvas_scale
+from .composition import _extract_padding
 from .regions import RegionError, _region_pixels, verify_regions
 
 PIXEL_SCHEMA = "vqs.pixel-content-audit/1"
@@ -481,7 +483,10 @@ def inspect_pixels(
             if type(declared_padding.get(side)) in (int, float)
         }
         if deltas:
+            # This is foreground distance minus scaled declaration, not a
+            # measurement of the renderer's actual padding property.
             metric["declared_vs_rendered_padding_px"] = deltas
+            metric["declared_padding_px"] = {side: declared_padding[side] for side in deltas}
 
     findings: list[dict[str, Any]] = []
     if not reliable:
@@ -790,12 +795,14 @@ _measurement_cache: OrderedDict[tuple, dict[str, Any]] = OrderedDict()
 def _measure_verified_crop(frozen: bytes, *, crop_sha256: str,
                            relative: list[int], visual_type: str | None,
                            requirements: Mapping[str, float] | None,
-                           work: dict[str, int]) -> dict[str, Any]:
+                           work: dict[str, int],
+                           declared_padding: Mapping[str, float] | None = None) -> dict[str, Any]:
     # The caller has already checked the exact frozen bytes and verified the
     # source-bound crop. A full input key is required; same crop digest alone
     # is insufficient because target bounds and policy can differ.
     key = (inspect_pixels, crop_sha256, tuple(relative), visual_type,
-           json.dumps(dict(requirements or {}), sort_keys=True, allow_nan=False))
+           json.dumps(dict(requirements or {}), sort_keys=True, allow_nan=False),
+           json.dumps(dict(declared_padding or {}), sort_keys=True, allow_nan=False))
     with _measurement_lock:
         cached = _measurement_cache.get(key)
         if cached is not None:
@@ -810,7 +817,8 @@ def _measure_verified_crop(frozen: bytes, *, crop_sha256: str,
     pixels = _region_pixels(raw, width, channels, relative)
     finding = inspect_pixels(pixels, relative[2] - relative[0],
                              relative[3] - relative[1], channels,
-                             visual_type=visual_type, requirements=requirements)
+                             visual_type=visual_type, requirements=requirements,
+                             declared_padding=declared_padding)
     work["fresh_measurements"] += 1
     with _measurement_lock:
         _measurement_cache[key] = copy.deepcopy(finding)
@@ -844,6 +852,30 @@ def audit_regions(bundle_dir: str, regions_dir: str, *,
     available = {(v["page_id"], v["visual_id"]) for v in manifest["regions"]}
     if set(budgets) - available:
         raise RegionError("pixel policy selects visual absent from verified crops")
+    # The bundle contains verified geometry but its flattened property inventory
+    # cannot prove selector/default semantics. Read current source only when
+    # explicitly supplied, bound by both region verifications.
+    declared: dict[tuple[str, str], dict] = {}
+    if report is not None:
+        from ..pbir import source_digest
+
+        if source_digest(Path(report)) != authority["source_sha256"]:
+            raise RegionError("padding source drifted before measurement")
+        # Only read the visual documents selected by the verified region
+        # manifest, not the entire report (which may include large .pbi caches).
+        for item in manifest["regions"]:
+            key = (item["page_id"], item["visual_id"])
+            path = Path(report) / "definition/pages" / key[0] / "visuals" / key[1] / "visual.json"
+            if path.is_symlink() or not path.is_file():
+                raise RegionError("verified padding source visual unavailable")
+            doc = json.loads(path.read_text(encoding="utf-8-sig"))
+            visual = doc.get("visual") if isinstance(doc, dict) else None
+            if isinstance(visual, dict):
+                pad = _extract_padding(visual.get("visualContainerObjects"))
+                if any(value is not None for value in pad.values()):
+                    declared[key] = pad
+        if source_digest(Path(report)) != authority["source_sha256"]:
+            raise RegionError("padding source drifted during measurement")
     work = {"fresh_measurements": 0, "reused_measurements": 0}
     records = []
     for item in manifest["regions"]:
@@ -861,10 +893,19 @@ def audit_regions(bundle_dir: str, regions_dir: str, *,
         relative = [target[0] - context[0], target[1] - context[1],
                     target[2] - context[0], target[3] - context[1]]
         pixel_width, pixel_height = relative[2] - relative[0], relative[3] - relative[1]
+        padding = declared.get((page_id, visual_id))
+        scaled_padding = None
+        if padding:
+            sx, sy, _ = verify_canvas_scale(*item["source_canvas_pixels"], *item["canvas_pbir"])
+            scaled_padding = {
+                side: float(value) * float(sx if side in ("left", "right") else sy)
+                for side, value in padding.items() if value is not None
+            }
         finding = _measure_verified_crop(
             frozen, crop_sha256=item["crop_sha256"], relative=relative,
             visual_type=item.get("visual_type"),
-            requirements=budgets.get((page_id, visual_id)), work=work)
+            requirements=budgets.get((page_id, visual_id)), work=work,
+            declared_padding=scaled_padding)
         records.append({"page_id": page_id, "visual_id": visual_id,
                         "visual_type": item.get("visual_type"),
                         "crop_sha256": item["crop_sha256"],
