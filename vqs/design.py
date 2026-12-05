@@ -194,6 +194,10 @@ def compact_feedback(evidence, digest):
             "held": "Review held findings and missing evidence before changing the source.",
         }[repair["status"]],
     }
+    if plan["verification"].get("render_guided_trial_count") and repair["status"] in (
+            "proposed", "source_verified_candidate"):
+        summary["next"] = ("Bounded historical-pixel resize trial, not proven visual improvement. "
+                           + summary["next"])
     # Hard byte budget (including newline); do not silently omit decisions or
     # evidence status. Full details are still available from the same run.
     while len(_bytes(summary))+1 > BUDGET:
@@ -236,7 +240,7 @@ def _geometry_fallback(built, response):
     proof["after_layout_finding_count"] += sum(delta for page, delta in deltas.items()
                                                if page != refused)
     proof["no_edits_applied"] = False
-    proof["net_improvement_verified"] = True
+    proof["net_improvement_verified"] = bool(proof["net_improvement_verified"] or kept)
     proof["advisory_edit_count"] += len(kept)
     proof["affected_pages"] = sorted({op["selector"]["page"] for op in remaining})
     proof["rendered_verification_status"] = "pending_affected_page_recapture"
@@ -270,7 +274,13 @@ def probe(source, out, *, repair=False, backend="microsoft",
         raise ValueError("use a new private output directory outside source/model")
     out.mkdir()
     sha = source_digest(report)
-    built = build_design_plan(report)
+    rendered = None
+    if bundle_dir is not None:
+        # Only analyze the supplied evidence; no capture or provider call.
+        rendered = run_visual_qa(report, bundle_dir=bundle_dir, regions_dir=regions_dir)
+        if rendered["source_sha256"] != sha:
+            raise ValueError("rendered analysis is not bound to the current source")
+    built = build_design_plan(report, _rendered_qa=rendered)
     # No capture planning, pixel crops, or specialist routing for source-only
     # design. The compact path must not execute unrelated engines.
     audit = built["audit"]
@@ -281,13 +291,6 @@ def probe(source, out, *, repair=False, backend="microsoft",
                        ("pixel_quality", "intersection_audit", "page_composition_review")]}}
     premium = premium_audit(str(report), contract=intent_contract)
     premium_subject = "original"
-    rendered = None
-    if bundle_dir is not None:
-        # Only analyze the supplied evidence; no capture receipt, provider,
-        # Desktop launch, or native acceptance is synthesized.
-        rendered = run_visual_qa(report, bundle_dir=bundle_dir, regions_dir=regions_dir)
-        if rendered["source_sha256"] != sha:
-            raise ValueError("rendered analysis is not bound to the current source")
     if premium["source_sha256"] != sha:
         raise ValueError("report changed during story preflight")
     story = analyze(str(report), model, run_root=str(out/"runs"), run_id="story")
@@ -300,7 +303,8 @@ def probe(source, out, *, repair=False, backend="microsoft",
     if built["source_sha256"] != sha:
         raise ValueError("stale spacing plan")
     ops = built["plan"]["operations"]
-    status = ("proposed" if ops and built["verification"]["net_improvement_verified"]
+    status = ("proposed" if ops and (built["verification"]["net_improvement_verified"]
+                                     or built["verification"].get("render_guided_trial_count"))
               else "no_spacing_edit_needed" if built["verification"]["before_layout_finding_count"] == 0
                    and not built["held"] and audit["status"] != "unknown"
                    and all(p["status"] != "unknown" and not p.get("invalid_geometry_count")

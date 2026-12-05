@@ -1139,6 +1139,7 @@
         "tests/test_joint_peer_alignment.py",
         "tests/test_design_partial_padding.py",
         "tests/test_design_feedback.py",
+        "tests/test_render_guided_design.py",
         "vqs/cli.py",
         "vqs/mcp/schemas.py",
         "vqs/mcp/server.py",

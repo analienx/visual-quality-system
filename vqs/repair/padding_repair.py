@@ -13,12 +13,16 @@ from typing import Any
 from ..pbir import read_report_files, source_digest
 from ..visual.composition import composition_facts
 from ..visual.spacing_audit import _audit_composition, _load_tmdl_measure_formats
-from .recipes import PADDING_SIDES, RecipeError, bind_operation, padding_values
+from .recipes import PADDING_NATIVE_TYPES, PADDING_SIDES, RecipeError, bind_operation, padding_values
 from .spacing_repair import (
     _build_spacing_plan_from_audit,
     _compare_layout_maps,
     _finding_map,
+    _finite,
     _inner_space_regressions,
+    _invariants_hold,
+    _layout_findings,
+    _layout_improves,
     _rect,
 )
 
@@ -194,7 +198,151 @@ def _extend_plan(pages, documents, built, formats):
     return result
 
 
-def build_design_plan(report: str | Path) -> dict[str, Any]:
+def _extend_render_trials(pages, documents, built, rendered):
+    """Add bounded hypotheses, not claimed rendered or source improvements.
+
+    Consume only the in-process verified QA result. A historical edge-contact
+    signal may motivate a reversible experiment, not assert its cause.
+    Independent pages with existing source edits take priority.
+    """
+    if not isinstance(rendered, dict):
+        return built
+    pixel = rendered.get("pixel_audit")
+    coverage = rendered.get("coverage", {})
+    if (rendered.get("source_sha256") != built["source_sha256"]
+            or not isinstance(pixel, dict)
+            or pixel.get("source_sha256") != built["source_sha256"]
+            or not isinstance(rendered.get("intersection_audit"), dict)
+            or coverage.get("bundle_evidence_mode") != "historical_bundle_only"
+            or not {"pixel_quality", "intersection_audit"} <= set(coverage.get("executed_stages", []))):
+        return built
+    by_page = {p["page"]: p for p in pages}
+    busy = set(built["verification"]["affected_pages"])
+    additions = []
+    edits = []
+    trials = []
+    # Keep one small experiment per otherwise untouched page, at most eight
+    # per invocation. Both sides of an axis or multiple axes are ambiguous.
+    for region in pixel["regions"]:
+        if len(trials) >= 8:
+            break
+        if region.get("status") != "review_required":
+            continue
+        signals = {f.get("kind") for f in region.get("findings", [])}
+        if ("edge_clipping_review" not in signals
+                or signals & {"broken_or_placeholder_visual_review",
+                              "sparse_visual_needs_review", "table_scrollbar_detected_review"}):
+            continue
+        pid, vid = region["page_id"], region["visual_id"]
+        page = by_page.get(pid)
+        doc = documents.get((pid, vid))
+        sides = region.get("metrics", {}).get("edge_clipping_sides")
+        if (page is None or not isinstance(doc, dict)
+                or not isinstance(sides, list) or len(sides) != 1
+                or sides[0] not in PADDING_SIDES):
+            continue
+        kind = str(doc.get("visual", {}).get("visualType", "")).casefold()
+        if (kind not in PADDING_NATIVE_TYPES or kind == "slicer"
+                or kind != str(region.get("visual_type", "")).casefold()):
+            continue
+        if pid in busy:
+            continue
+        if (not all(_finite(page.get(d)) and page[d] > 0 for d in ("width", "height"))
+                or any(v.get("parent_group") or v.get("geometry_error") for v in page["visuals"])):
+            continue
+        # A visible intersection may be the source of the apparent clipped
+        # edge. Do not treat this as a container capacity problem.
+        if any(i.get("page_id") == pid and i.get("classification") == "rendered_occlusion_suspect"
+               and vid in (i.get("from_visual_id"), i.get("to_visual_id"))
+               for i in rendered["intersection_audit"].get("intersections", [])):
+            continue
+        coords = {v["visual"]: _rect(v.get("position")) for v in page["visuals"]}
+        if (vid not in coords or any(r is None for r in coords.values())
+                or len(coords) != len(page["visuals"]) or len(coords) > 64):
+            continue
+        side = sides[0]
+        axis, dim = ("x", "width") if side in ("left", "right") else ("y", "height")
+        old = coords[vid]
+        if old[dim] < 32:
+            continue
+        # A fixed PBIR step, not a purported measurement of clipped content.
+        # Try the larger bounded step first, then a smaller one if necessary.
+        for amount in (8, 4):
+            trial = copy.deepcopy(coords)
+            rect = trial[vid]
+            rect[dim] = old[dim] + amount
+            keys = [dim]
+            if side in ("left", "top"):
+                rect[axis] = old[axis] - amount
+                keys.insert(0, axis)
+            if not _invariants_hold(coords, trial, page["width"], page["height"])[0]:
+                continue
+            if not _layout_improves(page, coords, trial)[0]:
+                continue
+            # Keep source-improvement proof semantics exactly as before.
+            # This route is for source-neutral trials only.
+            if _finding_map(_layout_findings(page, coords)) != _finding_map(_layout_findings(page, trial)):
+                continue
+            rel = f"definition/pages/{pid}/visuals/{vid}/visual.json"
+            reason = f"Historical {side} edge-contact signal: bounded enlargement trial; render required"
+            pending = []
+            evolving = copy.deepcopy(doc)
+            try:
+                for key in keys:
+                    op = {"type": "chart.resize" if key == dim else "spacing.adjust",
+                          "selector": {"page": pid, "visual": vid},
+                          "path": ["position", key], "old": old[key], "value": rect[key],
+                          "writes": [rel], "basis": "advisory", "reason": reason}
+                    bind_operation(op, evolving, canvas=(page["width"], page["height"]))
+                    evolving["position"][key] = rect[key]
+                    pending.append(op)
+            except RecipeError:
+                continue
+            additions.extend(pending)
+            for op in pending:
+                edits.append({"op": op["type"], "page": pid, "visual": vid,
+                              "path": op["path"], "old": op["old"], "new": op["value"],
+                              "basis": "advisory", "reason": reason})
+            trials.append({"page": pid, "visual": vid, "side": side,
+                           "growth_pbir": amount, "crop_sha256": region["crop_sha256"],
+                           "bundle_sha256": pixel["bundle_sha256"],
+                           "status": "render_required"})
+            busy.add(pid)
+            break
+        else:
+            built["held"].append({"page": pid, "visual": vid, "subtype": "render_edge_contact",
+                                  "reason": "No bounded enlargement preserves whole-page source geometry"})
+    if not additions:
+        return built
+
+    def update(proof):
+        proof["no_edits_applied"] = False
+        proof["advisory_edit_count"] += len(additions)
+        proof["affected_pages"] = sorted(set(proof["affected_pages"]) | {t["page"] for t in trials})
+        proof["rendered_verification_status"] = "pending_affected_page_recapture"
+        proof["render_guided_trial_count"] = len(trials)
+
+    # Keep the existing fallback's geometry prefix and per-page padding proof
+    # intact. Trials never touch a page already modified by the source plan.
+    fallback = built.get("geometry_fallback")
+    ops = built["plan"]["operations"]
+    if fallback:
+        n, m = fallback["operation_count"], fallback["edit_count"]
+        ops[n:n] = additions
+        built["edits"][m:m] = edits
+        fallback["operation_count"] += len(additions)
+        fallback["edit_count"] += len(edits)
+        update(fallback["verification"])
+    else:
+        ops.extend(additions)
+        built["edits"].extend(edits)
+    built["plan"]["write_targets"] = sorted({w for op in ops for w in op["writes"]})
+    update(built["verification"])
+    built["render_guided_trials"] = trials
+    return built
+
+
+def build_design_plan(report: str | Path, *, _rendered_qa=None) -> dict[str, Any]:
     """Read one composition and propose a combined geometry/padding batch."""
     path = Path(report)
     sha = source_digest(path)
@@ -210,6 +358,7 @@ def build_design_plan(report: str | Path) -> dict[str, Any]:
     audit = _audit_composition(pages, sha, formats)
     built = _build_spacing_plan_from_audit(pages, audit)
     result = _extend_plan(pages, found["visuals"], built, formats)
+    result = _extend_render_trials(pages, found["visuals"], result, _rendered_qa)
     if source_digest(path) != sha:
         raise ValueError("report source changed during design planning")
     return result

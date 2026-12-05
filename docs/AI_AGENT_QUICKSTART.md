@@ -78,6 +78,17 @@ verified regions. A stale bundle is blocked. Baseline pixels are not
 candidate pixels: affected pages still need current rendering and
 review. No extra vision provider is required.
 
+When supplied historical pixels show a single supported edge-contact
+signal, the design route can also propose a bounded 4–8 PBIR-pixel
+enlargement trial on an otherwise untouched page. It preserves the
+opposite edge, refuses overlaps, source-layout regressions, unknown
+geometry and ambiguous sparse/error/occlusion signals, and retains the
+exact crop/bundle digests in local details. At most one trial per page
+and eight per invocation. This is a source-safe experiment, not evidence
+that the apparent clipping is fixed. The compact response explicitly
+requests candidate rendering; no additional capture is performed.
+
+
 Native padding repair uses exact declared default literals and a strict
 majority among comparable native peer containers. A complete local cohort
 takes precedence over template copies on other pages; matching template
