@@ -133,7 +133,11 @@ def test_f08_f09_vertical_gutter_repair_and_overlap_regression_veto():
     audit_b = audit_spacing(blocked_pages)
     edits_b, held_b = solve_spacing_repairs(blocked_pages, audit_b)
     assert any(h.get("visual") == "b" and "overlap" in (h.get("reason") or "") for h in held_b)
-    assert not any(e["visual"] == "b" and e["path"] == ["position", "x"] for e in edits_b)
+    # The original x=20 snap is still refused. The new optimizer may
+    # instead safely move b AWAY from the blocker and open a 6px gutter.
+    b_moves = [e for e in edits_b if e["visual"] == "b" and e["path"] == ["position", "x"]]
+    assert len(b_moves) == 1 and b_moves[0]["new"] == 30
+    assert b_moves[0]["basis"] == "advisory"
 
 
 def test_f01_coordinated_visual_qa_orchestrator_cli_and_mcp(tmp_path: Path, capsys):
