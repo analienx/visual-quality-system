@@ -759,7 +759,9 @@ def test_s02_self_declared_attestation_and_boolean_freshness_bypass_rejected(tmp
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("scenario", ["improvement", "regressive-plan", "reload-refused", "capture-refused"])
+@pytest.mark.parametrize("scenario", [
+    "improvement", "regressive-plan", "reload-refused", "capture-refused", "no-visible-effect",
+])
 def test_s03_positive_end_to_end_spacing_repair_loop_and_specialist_success(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scenario: str,
 ):
@@ -814,9 +816,15 @@ def test_s03_positive_end_to_end_spacing_repair_loop_and_specialist_success(
         capture_calls.append((name, rep))
         if scenario == "capture-refused" and name == "recapture":
             return record(_stage(name, "blocked", reason="synthetic capture refusal"))
-        _renders(Path(rep), Path(renders), calibrated_canvas=True)
+        # No-effect control: the capture service returned valid populated
+        # baseline pixels again despite the new candidate source identity.
+        no_effect = scenario == "no-visible-effect" and name == "recapture"
+        _renders(report if no_effect else Path(rep), Path(renders), calibrated_canvas=True)
         manifest_path = Path(renders) / "capture-manifest.json"
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if no_effect:
+            manifest["source_sha256"] = source_digest(Path(rep))
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
         return record(_stage(name, "pass", evidence={
             "renders": renders,
             "source_sha256": manifest["source_sha256"],
@@ -1000,6 +1008,18 @@ def test_s03_positive_end_to_end_spacing_repair_loop_and_specialist_success(
         assert env["summary"]["visual_acceptance"]["status"] == "blocked"
         assert env["summary"]["acceptance"] is False
         assert env["verdict"] == "blocked"
+        return
+    if scenario == "no-visible-effect":
+        stages = {s["stage"]: s for s in env["stages"]}
+        assert stages["repair"]["status"] == stages["verify"]["status"] == "pass"
+        assert stages["recapture"]["status"] == "pass"
+        assert stages["handoff"]["status"] == "blocked"
+        assert page_reviewer.calls == spec_provider.calls == 0
+        assert env["summary"]["visual_qa"]["runtime"]["subject"] == "candidate"
+        convergence = env["summary"]["visual_qa"]["runtime"]["render_progress"]
+        assert convergence["status"] == "no_visible_effect"
+        assert convergence["identical_pages"] == ["p1", "p2", "p3"]
+        assert env["summary"]["acceptance"] is False
         return
     assert env["summary"]["visual_qa"]["geometry_guard"]["status"] == "pass"
     assert env["summary"]["visual_qa"]["runtime"]["subject"] == "candidate"

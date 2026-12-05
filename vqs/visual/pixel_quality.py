@@ -18,12 +18,14 @@ an explicit source/bundle-bound design budget). Ambiguous signals emit
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import tempfile
-from collections import Counter
+from collections import Counter, OrderedDict
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from threading import Lock
 from typing import Any
 
 from ..evidence import _PNG_FILE_CAP, _decode_png, _unfilter_scanlines
@@ -777,23 +779,72 @@ def _policy(policy: Mapping[str, Any] | None, *, source: str, bundle: str
     return targets
 
 
+# Only pure measurement results, never source/bundle identities, screenshots,
+# model observations or acceptance receipts. Process-local bounded LRU: a
+# long-lived MCP host can reuse identical verified measurements across edits.
+_MAX_MEASUREMENT_CACHE = 128
+_measurement_lock = Lock()
+_measurement_cache: OrderedDict[tuple, dict[str, Any]] = OrderedDict()
+
+
+def _measure_verified_crop(frozen: bytes, *, crop_sha256: str,
+                           relative: list[int], visual_type: str | None,
+                           requirements: Mapping[str, float] | None,
+                           work: dict[str, int]) -> dict[str, Any]:
+    # The caller has already checked the exact frozen bytes and verified the
+    # source-bound crop. A full input key is required; same crop digest alone
+    # is insufficient because target bounds and policy can differ.
+    key = (inspect_pixels, crop_sha256, tuple(relative), visual_type,
+           json.dumps(dict(requirements or {}), sort_keys=True, allow_nan=False))
+    with _measurement_lock:
+        cached = _measurement_cache.get(key)
+        if cached is not None:
+            _measurement_cache.move_to_end(key)
+            work["reused_measurements"] += 1
+            return copy.deepcopy(cached)
+    with tempfile.TemporaryDirectory(prefix="vqs-pixel-frozen-") as scratch:
+        image = Path(scratch) / "verified.png"
+        image.write_bytes(frozen)
+        width, _height, channels, png = _decode_png(image)
+    raw = _unfilter_scanlines(width, channels, png)
+    pixels = _region_pixels(raw, width, channels, relative)
+    finding = inspect_pixels(pixels, relative[2] - relative[0],
+                             relative[3] - relative[1], channels,
+                             visual_type=visual_type, requirements=requirements)
+    work["fresh_measurements"] += 1
+    with _measurement_lock:
+        _measurement_cache[key] = copy.deepcopy(finding)
+        _measurement_cache.move_to_end(key)
+        while len(_measurement_cache) > _MAX_MEASUREMENT_CACHE:
+            _measurement_cache.popitem(last=False)
+    return finding
+
+
 def audit_regions(bundle_dir: str, regions_dir: str, *,
                   report: str | None = None,
-                  policy: Mapping[str, Any] | None = None) -> dict[str, Any]:
+                  policy: Mapping[str, Any] | None = None,
+                  _measurement_work: dict[str, int] | None = None) -> dict[str, Any]:
     """Reverify the real canvas/crops, then issue exact source-bound metrics.
 
     Results contain no image pixels. A clean metric report is NOT G2/G6 human
     acceptance; only a high-confidence defect or a declared budget can fail.
     """
-    authority = verify_regions(bundle_dir, regions_dir, report=report)
+    if _measurement_work is not None:
+        _measurement_work.clear()
+    verified_manifest: dict[str, bytes] = {}
+    authority = verify_regions(bundle_dir, regions_dir, report=report,
+                               _verified_manifest=verified_manifest)
     root = Path(regions_dir).resolve()
-    manifest_bytes = (root / "regions.json").read_bytes()
+    manifest_bytes = verified_manifest["bytes"]
+    if (root / "regions.json").read_bytes() != manifest_bytes:
+        raise RegionError("region manifest drifted during initial verification")
     manifest = json.loads(manifest_bytes.decode("utf-8"))
     budgets = _policy(policy, source=authority["source_sha256"],
                       bundle=authority["bundle_sha256"])
     available = {(v["page_id"], v["visual_id"]) for v in manifest["regions"]}
     if set(budgets) - available:
         raise RegionError("pixel policy selects visual absent from verified crops")
+    work = {"fresh_measurements": 0, "reused_measurements": 0}
     records = []
     for item in manifest["regions"]:
         page_id, visual_id = item["page_id"], item["visual_id"]
@@ -805,20 +856,15 @@ def audit_regions(bundle_dir: str, regions_dir: str, *,
         if (len(frozen) > _PNG_FILE_CAP
                 or hashlib.sha256(frozen).hexdigest() != item["crop_sha256"]):
             raise RegionError("region crop drifted before pixel measurement")
-        with tempfile.TemporaryDirectory(prefix="vqs-pixel-frozen-") as scratch:
-            image = Path(scratch) / "verified.png"
-            image.write_bytes(frozen)
-            width, _height, channels, png = _decode_png(image)
-        raw = _unfilter_scanlines(width, channels, png)
         target = item["target_bbox_px"]
         context = item["context_bbox_px"]
         relative = [target[0] - context[0], target[1] - context[1],
                     target[2] - context[0], target[3] - context[1]]
-        pixels = _region_pixels(raw, width, channels, relative)
         pixel_width, pixel_height = relative[2] - relative[0], relative[3] - relative[1]
-        finding = inspect_pixels(pixels, pixel_width, pixel_height, channels,
-                                 visual_type=item.get("visual_type"),
-                                 requirements=budgets.get((page_id, visual_id)))
+        finding = _measure_verified_crop(
+            frozen, crop_sha256=item["crop_sha256"], relative=relative,
+            visual_type=item.get("visual_type"),
+            requirements=budgets.get((page_id, visual_id)), work=work)
         records.append({"page_id": page_id, "visual_id": visual_id,
                         "visual_type": item.get("visual_type"),
                         "crop_sha256": item["crop_sha256"],
@@ -829,7 +875,13 @@ def audit_regions(bundle_dir: str, regions_dir: str, *,
     review = any(r["status"] == "review_required" for r in records)
     if (root / "regions.json").read_bytes() != manifest_bytes:
         raise RegionError("region manifest drifted during pixel audit")
-    verify_regions(bundle_dir, regions_dir, report=report)
+    final_authority = verify_regions(bundle_dir, regions_dir, report=report,
+                                     _verified_manifest=verified_manifest)
+    if (final_authority != authority or verified_manifest["bytes"] != manifest_bytes
+            or (root / "regions.json").read_bytes() != manifest_bytes):
+        raise RegionError("pixel audit evidence changed during final verification")
+    if _measurement_work is not None:
+        _measurement_work.update(work)
     return {
         "schema": PIXEL_SCHEMA, "source_sha256": authority["source_sha256"],
         "bundle_sha256": authority["bundle_sha256"],
