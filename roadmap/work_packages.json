@@ -1075,6 +1075,45 @@
       "verified_commit": null,
       "evidence_uri": null,
       "blocker": "Implemented candidate; formal progression requires independent verification of WP-64 and native acceptance. Cross-revision AI verdict reuse and multi-run convergence require separate reviewed evidence contracts."
+    },
+    {
+      "id": "WP-66",
+      "stage": "S12",
+      "title": "Padding-aware content-preserving repair and typography hierarchy",
+      "issue": 212,
+      "depends_on": [
+        "WP-65"
+      ],
+      "lane": "repair-engine",
+      "owned_paths": [
+        "vqs/visual/composition.py",
+        "vqs/visual/pixel_quality.py",
+        "vqs/visual/spacing_audit.py",
+        "vqs/repair/spacing_repair.py",
+        "vqs/premium.py",
+        "tests/test_wp66_padding_aware.py",
+        "vqs/coordinator.py",
+        "vqs/cli.py",
+        "tests/test_wp66_agent_workflow.py",
+        "tests/test_repair_agent_handoff_real_contoso.py",
+        "docs/AI_AGENT_QUICKSTART.md",
+        "docs/CLI.md"
+      ],
+      "state": "blocked",
+      "verification": "partial",
+      "required_gate": "G0-G4",
+      "evidence_required": [
+        "unconditional-padding-and-title-negative-controls",
+        "candidate-content-space-and-prominence-proof",
+        "scaled-padding-cache-invalidation",
+        "comparative-source-geometry-benchmark",
+        "independent-review",
+        "native-two-report-check"
+      ],
+      "pull_request": 213,
+      "verified_commit": null,
+      "evidence_uri": null,
+      "blocker": "Implemented candidate; formal progression requires independent verification of WP-65 and native acceptance. General container padding writes remain separately blocked on #206 interface review."
     }
   ],
   "first_ready_package": "WP-00",

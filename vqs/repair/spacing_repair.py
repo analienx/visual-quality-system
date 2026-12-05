@@ -219,6 +219,42 @@ def _finding_map(findings: list[dict[str, Any]]) -> dict[tuple[Any, ...], tuple[
     return indexed
 
 
+def _inner_deficits(visual: Mapping[str, Any], rect: Mapping[str, float]) -> dict[str, float]:
+    """Lower bound on shortage caused by explicitly declared padding.
+
+    Known sides give a lower bound on consumption; unknown sides are not
+    asserted to be zero. These are geometry safeguards, not plot measurements.
+    """
+    padding = visual.get("padding")
+    if not isinstance(padding, Mapping) or _role(visual.get("type")) not in ("card", "chart", "table", "slicer"):
+        return {}
+    result = {}
+    for axis, sides, minimum in (
+            ("width", ("left", "right"), MIN_VISUAL_WIDTH),
+            ("height", ("top", "bottom"), MIN_VISUAL_HEIGHT)):
+        known = [float(padding[side]) for side in sides
+                 if _finite(padding.get(side)) and padding[side] >= 0]
+        if known and sum(known) > 0:
+            result[axis] = max(0., minimum + sum(known) - float(rect[axis]))
+    return result
+
+
+def _inner_space_regressions(before_page: Mapping[str, Any], after_page: Mapping[str, Any],
+                             before: dict, after: dict) -> list[tuple[str, str]]:
+    old_visuals = {v["visual"]: v for v in before_page.get("visuals", []) if v["visual"] in before}
+    regressions = []
+    for visual in after_page.get("visuals", []):
+        vid = visual["visual"]
+        if vid not in old_visuals or vid not in after:
+            continue
+        old = _inner_deficits(old_visuals[vid], before[vid])
+        new = _inner_deficits(visual, after[vid])
+        for axis, deficit in new.items():
+            if deficit > old.get(axis, 0.) + _EPS:
+                regressions.append((vid, axis))
+    return regressions
+
+
 def _layout_improves(
     page: dict[str, Any],
     before_coords: dict[str, dict[str, float]],
@@ -231,6 +267,9 @@ def _layout_improves(
     """Compare per-finding identity, severity, and discrepancy magnitude (R07)."""
     if not _preserves_prominence(page, before_coords, trial_coords):
         return False, "repair would flatten existing data-visual prominence"
+    cramped = _inner_space_regressions(page, page, before_coords, trial_coords)
+    if cramped:
+        return False, "repair reduces known remaining inner content space below the minimum: " + str(cramped)
     before_map = _finding_map(_layout_findings(
         page, before_coords, policy=policy, source_sha256=source_sha256))
     after_map = _finding_map(_layout_findings(
@@ -475,7 +514,10 @@ def _optimize_tight_gutters(
 
     best = seed
     best_findings, best_map = measure(seed)
-    if not _compare_layout_maps(baseline_map, best_map)[0] or not _preserves_prominence(page, original, seed):
+    if (not _compare_layout_maps(baseline_map, best_map)[0]
+            or not _invariants_hold(original, seed, width, height)[0]
+            or not _preserves_prominence(page, original, seed)
+            or _inner_space_regressions(page, page, original, seed)):
         best, best_findings, best_map = original, baseline, baseline_map
     best_score = score(best, best_map)
     trials = 0
@@ -495,7 +537,8 @@ def _optimize_tight_gutters(
                     continue
                 if not _invariants_hold(original, trial, width, height)[0]:
                     continue
-                if not _preserves_prominence(page, original, trial):
+                if (not _preserves_prominence(page, original, trial)
+                        or _inner_space_regressions(page, page, original, trial)):
                     continue
                 measured, indexed = measure(trial)
                 if not _compare_layout_maps(baseline_map, indexed, require_strict=True)[0]:
@@ -546,6 +589,8 @@ def solve_spacing_repairs(
                          "reason": "automatic repair requires complete unique visual geometry"})
             continue
         updated = copy.deepcopy(original)
+        meta = {v["visual"]: v for v in page["visuals"]}
+        edge_holds: list[tuple[dict, str, str, str]] = []
         reasons: dict[tuple[str, str], str] = {}
         edit_basis: dict[tuple[str, str], str] = {}
 
@@ -580,6 +625,59 @@ def solve_spacing_repairs(
             anchor_px = meas.get("anchor_px")
             if vid not in updated or edge not in ("left", "top", "right", "bottom") or not _finite(anchor_px):
                 continue
+            # Earlier repairs can move the anchor. Never snap to stale
+            # coordinates from the initial audit or reintroduce a fixed drift.
+            anchor = meas.get("anchor_visual")
+            if anchor not in updated or anchor == vid:
+                continue
+            start_axis, dim = ("x", "width") if edge in ("left", "right") else ("y", "height")
+            trailing = edge in ("right", "bottom")
+            def edge_value(rect: Mapping[str, float], start: str = start_axis,
+                           size: str = dim, end: bool = trailing) -> float:
+                return float(rect[start]) + (float(rect[size]) if end else 0.)
+            anchor_px = edge_value(updated[anchor])
+            target_px = edge_value(updated[vid])
+            if abs(anchor_px - target_px) < _EPS:
+                continue
+            # For aligned same-type peers, prefer expanding the smaller
+            # trailing edge over shrinking the larger. No new query/format
+            # changes; the whole-page proof must still strictly improve.
+            if (trailing
+                    and abs(updated[anchor][start_axis] - updated[vid][start_axis]) < _EPS
+                    and str(meta[anchor].get("type")).casefold() == str(meta[vid].get("type")).casefold()
+                    and _role(meta[vid].get("type")) in ("card", "chart", "table")
+                    and meta[anchor].get("parent_group") == meta[vid].get("parent_group")):
+                # Grow the complete matching peer set, not just one pair.
+                # Otherwise growing one of three equal small peers would
+                # introduce a new edge finding and force an avoidable shrink.
+                low, high = sorted((anchor_px, target_px))
+                growth = copy.deepcopy(updated)
+                touched = []
+                orth = "y" if start_axis == "x" else "x"
+                orth_size = "height" if orth == "y" else "width"
+                for peer in sorted(updated):
+                    if (str(meta[peer].get("type")).casefold() != str(meta[vid].get("type")).casefold()
+                            or meta[peer].get("parent_group") != meta[vid].get("parent_group")
+                            or abs(updated[peer][start_axis] - updated[vid][start_axis]) >= _EPS
+                            or abs(edge_value(updated[peer]) - low) >= _EPS):
+                        continue
+                    if peer not in (vid, anchor) and any(
+                        updated[peer][orth] < updated[other][orth] + updated[other][orth_size]
+                        and updated[other][orth] < updated[peer][orth] + updated[peer][orth_size]
+                        for other in (vid, anchor)):
+                        continue
+                    growth[peer][dim] = _as_type(original[peer][dim], high - growth[peer][start_axis])
+                    touched.append(peer)
+                if (touched and _invariants_hold(original, growth, float(pw), float(ph))[0]
+                        and _layout_improves(page, updated, growth, policy=policy,
+                                             source_sha256=source_sha256, require_strict=True)[0]):
+                    updated = growth
+                    for peer in touched:
+                        reasons[(peer, dim)] = f"expand peer {edge} edge without shrinking content"
+                        # The policy may require alignment, but it does not
+                        # dictate this particular growth or choice of peers.
+                        edit_basis[(peer, dim)] = "advisory"
+                    continue
             trial = copy.deepcopy(updated)
             touched_axes: list[str] = []
             if edge == "left":
@@ -627,7 +725,9 @@ def solve_spacing_repairs(
                     reasons[(vid, ax)] = f"snap {edge} edge drift to {meas.get('anchor_visual')}"
                     _record_basis((vid, ax), f)
             else:
-                held.append({"page": pid, "visual": vid, "subtype": "edge_alignment_drift", "reason": why})
+                item = {"page": pid, "visual": vid, "subtype": "edge_alignment_drift", "reason": why}
+                held.append(item)
+                edge_holds.append((item, vid, anchor, edge))
 
         # 2. Peer size inconsistency (match modal/minimum safe height or width).
         for f in page_findings:
@@ -642,27 +742,38 @@ def solve_spacing_repairs(
             if len(peer_ids) < 2:
                 continue
             counts = Counter(round(float(updated[v][dim]), 2) for v in peer_ids)
-            target_val = counts.most_common(1)[0][0] if counts.most_common(1)[0][1] > 1 else min(counts)
-            trial = copy.deepcopy(updated)
-            touched: list[str] = []
-            for v in peer_ids:
-                if abs(float(trial[v][dim]) - target_val) > _EPS:
-                    trial[v][dim] = _as_type(original[v][dim], target_val)
-                    touched.append(v)
-            if not touched:
-                continue
-            ok, why = _invariants_hold(original, trial, float(pw), float(ph))
-            if ok:
-                ok, why = _layout_improves(
-                    page, updated, trial, policy=policy, source_sha256=source_sha256,
-                )
-            if ok:
-                updated = trial
-                for v in touched:
-                    reasons[(v, dim)] = f"align peer {dim} to {target_val}"
-                    _record_basis((v, dim), f)
+            modal = counts.most_common(1)[0][0] if counts.most_common(1)[0][1] > 1 else min(counts)
+            # Same native type peers: try growing the smaller container first.
+            # This keeps existing content space if the page has room. Do not
+            # make unlike visual types equally prominent by default.
+            kinds = {str(v.get("type")).casefold() for v in page["visuals"]
+                     if v["visual"] in peer_ids}
+            targets = list(dict.fromkeys([max(counts), modal])) if len(kinds) == 1 else [modal]
+            failures = []
+            for target_val in targets:
+                trial = copy.deepcopy(updated)
+                touched = []
+                for v in peer_ids:
+                    if abs(float(trial[v][dim]) - target_val) > _EPS:
+                        trial[v][dim] = _as_type(original[v][dim], target_val)
+                        touched.append(v)
+                if not touched:
+                    break
+                ok, why = _invariants_hold(original, trial, float(pw), float(ph))
+                if ok:
+                    ok, why = _layout_improves(
+                        page, updated, trial, policy=policy, source_sha256=source_sha256,
+                    )
+                if ok:
+                    updated = trial
+                    for v in touched:
+                        reasons[(v, dim)] = f"align peer {dim} to {target_val} (preserve content where feasible)"
+                        _record_basis((v, dim), f)
+                    break
+                failures.append(why)
             else:
-                held.append({"page": pid, "visuals": touched, "subtype": "peer_size_inconsistency", "reason": why})
+                held.append({"page": pid, "visuals": peer_ids, "subtype": "peer_size_inconsistency",
+                             "reason": "; ".join(str(reason) for reason in failures)})
 
         # 3. Horizontal AND vertical gutter inconsistency (F08).
         for f in page_findings:
@@ -775,6 +886,21 @@ def solve_spacing_repairs(
             if not improved:
                 held.append({"page": pid, "subtype": "page_net_improvement", "reason": why})
                 continue
+
+        # A later safe operation may have resolved a rejected edge snap.
+        # Remove only the exact resolved hold, only after final page proof,
+        # and only on ungrouped pages (group translation can still be pruned).
+        if edge_holds and not any(v.get("parent_group") for v in meta.values()):
+            resolved = set()
+            for item, vid, anchor, edge in edge_holds:
+                axis, dim = ("x", "width") if edge in ("left", "right") else ("y", "height")
+                a, b = updated[vid][axis], updated[anchor][axis]
+                if edge in ("right", "bottom"):
+                    a += updated[vid][dim]
+                    b += updated[anchor][dim]
+                if abs(a - b) < _EPS:
+                    resolved.add(id(item))
+            held[:] = [item for item in held if id(item) not in resolved]
 
         for (vid, axis), reason in sorted(reasons.items()):
             if original[vid][axis] == updated[vid][axis]:
@@ -1116,6 +1242,10 @@ def compare_candidate_layout(
                 for axis, minimum in (("width", MIN_VISUAL_WIDTH), ("height", MIN_VISUAL_HEIGHT)):
                     if rect[axis] < prev[axis] - _EPS and rect[axis] < minimum:
                         regressions.append({"page": pid, "visuals": [vid], "kind": "minimum_" + axis})
+            if not _preserves_prominence(a, old, new):
+                regressions.append({"page": pid, "kind": "data_visual_prominence"})
+            for vid, axis in _inner_space_regressions(a, b, old, new):
+                regressions.append({"page": pid, "visuals": [vid], "kind": "minimum_inner_" + axis})
             ids = sorted(new)
             changed = {vid for vid in ids if old[vid] != new[vid]}
             for vid in sorted(changed):

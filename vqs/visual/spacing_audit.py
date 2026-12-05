@@ -581,8 +581,14 @@ def _check_internal_padding(
     for role, entries in by_role.items():
         if len(entries) < 2:
             continue
-        distinct = {vals for _, vals in entries}
-        if len(distinct) > 1:
+        # Compare actual declarations on the SAME side only. A missing
+        # declaration is inherited/unknown, not a conflicting value.
+        differing_sides = []
+        for index, side in enumerate(("top", "right", "bottom", "left")):
+            known = {vals[index] for _, vals in entries if vals[index] is not None}
+            if len(known) > 1:
+                differing_sides.append(side)
+        if differing_sides:
             findings.append(_finding(
                 page_id=page_id,
                 visual_id=entries[0][0],
@@ -596,6 +602,7 @@ def _check_internal_padding(
                 detail=f"Peer {role} visuals declare inconsistent container padding values.",
                 measured={
                     "role": role,
+                    "differing_sides": differing_sides,
                     "declared_by_visual": {vid: list(vals) for vid, vals in entries},
                 },
                 remediation_hint=f"Normalize visualContainerObjects.padding across peer {role} visuals.",

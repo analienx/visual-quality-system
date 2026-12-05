@@ -827,9 +827,73 @@ def _run(args) -> int:
     from .compact_result import summarize_verified
 
     compact = args.command == "fix" or getattr(args, "summary", False)
+    from .run_store import _has_link
+    from .source_paths import resolve_project_input
 
-    def emit(envelope: dict) -> int:
-        return _verdict_exit(summarize_verified(envelope, args.run_root) if compact else envelope)
+    report_path = str(args.report) if args.report is not None else None
+    model_path = str(args.model) if args.model is not None else None
+    resolution_error = None
+    if report_path is not None and Path(report_path).exists():
+        try:
+            report_path, model_path = resolve_project_input(report_path, model_path)
+        except ValueError as exc:
+            resolution_error = str(exc)
+
+    def checked_output() -> Path:
+        output = args.report_out.absolute()
+        if not output.parent.is_dir():
+            raise ValueError("report output parent must be an existing directory")
+        if output.exists() or any(_has_link(path) for path in (output, *output.parents)):
+            raise ValueError("report output must be a new file without links")
+        protected = [Path(value).resolve() for value in (
+            report_path, model_path, args.candidate_root, args.renders_dir)
+            if value is not None]
+        if model_path is not None and Path(model_path).name == "definition":
+            protected.append(Path(model_path).resolve().parent)
+        if report_path is not None and Path(report_path).is_dir():
+            from .pbir import _resolve_model_dir
+            referenced, _, _ = _resolve_model_dir(Path(report_path).resolve())
+            if referenced is not None:
+                protected.append(referenced.resolve())
+        if resolution_error is not None and args.report is not None:
+            raw = Path(args.report).resolve()
+            protected.append(raw if raw.is_dir() else raw.parent)
+        if any(output.resolve().is_relative_to(path) for path in protected):
+            raise ValueError("report output must be outside report/model and candidate sources")
+        root = Path(args.run_root).resolve()
+        relative = output.resolve()
+        if relative.is_relative_to(root):
+            parts = relative.relative_to(root).parts
+            if len(parts) > 1 and (parts[0] == args.run_id
+                                   or (root / parts[0] / "manifest.json").exists()):
+                raise ValueError("report output must be outside sealed and current runs")
+        return output
+
+    def emit(envelope: dict, *, export: bool = True) -> int:
+        export_failed = False
+        if export and args.report_out is not None:
+            try:
+                with checked_output().open("x", encoding="utf-8") as handle:
+                    handle.write(json.dumps(envelope, indent=2, ensure_ascii=False,
+                                            default=str) + "\n")
+            except (OSError, ValueError, RuntimeError):
+                # Preserve the actual result/ref even if private export fails.
+                # Never replace a completed run with an invented preflight.
+                import sys
+                print("VQS: private report export failed; use the existing result reference.", file=sys.stderr)
+                export_failed = True
+        code = _verdict_exit(summarize_verified(envelope, args.run_root) if compact else envelope)
+        return 2 if export_failed else code
+
+    if args.report_out is not None:
+        try:
+            checked_output()
+        except (OSError, ValueError, RuntimeError) as exc:
+            import sys
+            print(f"VQS: {exc}", file=sys.stderr)
+            return emit(blocked_envelope("vqs.run", [str(exc)]), export=False)
+    if resolution_error is not None:
+        return emit(blocked_envelope("vqs.run", [resolution_error]))
 
     config, issues = _tool_config(args.config)
     if issues:
@@ -851,15 +915,6 @@ def _run(args) -> int:
         except (OSError, ValueError) as exc:
             return emit(blocked_envelope(
                 "vqs.run", [f"unreadable decision answers: {exc}"]))
-    from .source_paths import resolve_project_input
-
-    report_path = str(args.report) if args.report is not None else None
-    model_path = str(args.model) if args.model is not None else None
-    if report_path is not None and Path(report_path).exists():
-        try:
-            report_path, model_path = resolve_project_input(report_path, model_path)
-        except ValueError as exc:
-            return emit(blocked_envelope("vqs.run", [str(exc)]))
     envelope = run_workflow(
         report_dir=report_path,
         model_dir=model_path,
@@ -876,14 +931,6 @@ def _run(args) -> int:
         live_answers=args.live_answers, reviewer=args.reviewer,
         specialist_provider=getattr(args, "specialist_provider", None),
         decisions=decisions)
-    if args.report_out is not None:
-        try:
-            args.report_out.write_text(
-                json.dumps(envelope, indent=2, ensure_ascii=False,
-                           default=str) + chr(10), encoding="utf-8")
-        except OSError as exc:
-            return emit(blocked_envelope(
-                "vqs.run", [f"{type(exc).__name__}: {exc}"]))
     return emit(envelope)
 
 

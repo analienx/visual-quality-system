@@ -14,9 +14,10 @@ from pathlib import Path
 from statistics import median
 from typing import Any
 
-from .pbir import report_context
+from .pbir import report_context, source_digest
 from .series_readability import categorical_series_findings, distance
 from .triage import _report_input
+from .visual.composition import _title_typography
 
 SCHEMA = "vqs.premium-design/1"
 EXCEPTIONS = frozenset({"spacing.peer_gutters", "typography.explicit_title_scale",
@@ -24,7 +25,6 @@ EXCEPTIONS = frozenset({"spacing.peer_gutters", "typography.explicit_title_scale
 CARD_TYPES = frozenset({"card", "cardvisual", "kpi", "multirowcard", "newcard"})
 NONDATA_TYPES = frozenset({"slicer", "textbox", "shape", "basicshape",
                            "line", "image", "button", "actionbutton"})
-TITLE_SIZE = re.compile(r"^(\\d+(?:\\.\\d+)?)D?$")
 
 
 def contract_template(context: Mapping[str, Any]) -> dict[str, Any]:
@@ -105,15 +105,20 @@ def _area_covered(rects: list[tuple[float, float, float, float]]) -> float:
     return covered
 
 
-def _explicit_title_size(v: Mapping[str, Any]) -> float | None:
-    for prop in v.get("configured_container_properties", []):
-        if (prop.get("path") ==
-                "visual.visualContainerObjects.title[0].properties.fontSize.expr.Literal.Value"):
-            text = str(prop.get("value", ""))
-            matched = TITLE_SIZE.fullmatch(text)
-            return float(matched.group(1)) if matched else None
-    return None
-
+def _explicit_title_size(report: Path, page_id: str, visual_id: str) -> float | None:
+    path = report / "definition/pages" / page_id / "visuals" / visual_id / "visual.json"
+    try:
+        root = report.resolve()
+        expected = root / path.relative_to(report)
+        if (path.is_symlink() or not path.is_file()
+                or expected.resolve() != expected or not expected.resolve().is_relative_to(root)):
+            return None
+        doc = json.loads(expected.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError, RuntimeError):
+        return None
+    visual = doc.get("visual") if isinstance(doc, dict) else None
+    vco = visual.get("visualContainerObjects") if isinstance(visual, dict) else None
+    return _title_typography(vco)[2]
 
 
 def _assigned_categorical_colors(
@@ -470,9 +475,9 @@ def audit(source: str, *, contract: Mapping[str, Any] | None = None) -> dict[str
             groups_by_kind: dict[str, list[tuple[str, float]]] = {}
             for v, _box in visible:
                 kind = v["visual_type"].casefold()
-                if kind in NONDATA_TYPES:
+                if kind in NONDATA_TYPES or v["visual_id"] == policy["focal_visual_id"]:
                     continue
-                size = _explicit_title_size(v)
+                size = _explicit_title_size(Path(report), pid, v["visual_id"])
                 if size is not None:
                     groups_by_kind.setdefault(kind, []).append((v["visual_id"], size))
             for kind, sizes in groups_by_kind.items():
@@ -509,6 +514,8 @@ def audit(source: str, *, contract: Mapping[str, Any] | None = None) -> dict[str
     findings.extend(_static_color_risks(Path(report), visible_context))
     findings.sort(key=lambda f: ({"high": 0, "medium": 1, "low": 2}[f["importance"]],
                                  f["page_id"], f["rule"], f["visual_ids"]))
+    if source_digest(Path(report)) != context["source_sha256"]:
+        raise ValueError("premium preflight source changed during audit")
     return {"schema": "vqs.premium-preflight/1", "source_sha256": context["source_sha256"],
             "report_dir": report, "status": "findings" if findings else "advisory",
             "pages": metrics, "findings": findings,
