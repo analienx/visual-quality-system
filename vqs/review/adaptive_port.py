@@ -21,6 +21,35 @@ from .port import ReviewError, review_bundle
 from .specialists import specialist_by_code, specialist_for_type
 
 
+def _validated_delivery(task: SpecialistTask, delivered: Any) -> tuple[dict, dict]:
+    if not isinstance(delivered, dict) or set(delivered) != {"answer", "receipt"}:
+        raise ReviewError("specialist provider omitted answer or runtime receipt")
+    answer = validate_answer(task, delivered["answer"])
+    receipt = delivered["receipt"]
+    if (not isinstance(receipt, dict)
+            or receipt.get("task_id") != task.task_id
+            or receipt.get("model_provenance") != "provider_runtime_event"
+            or receipt.get("effort") != "high"
+            or not isinstance(receipt.get("actual_model"), str)
+            or not receipt["actual_model"].strip()):
+        raise ReviewError("specialist actual model/effort identity not attested")
+    return answer, receipt
+
+
+def _cacheable_answer(answer: dict) -> bool:
+    # A transient or incomplete response must remain eligible for a real
+    # retry on the next invocation. Never perpetuate a provider refusal.
+    return all(item["verdict"] != "blocked" for item in answer.values())
+
+
+def _valid_cached_delivery(task: SpecialistTask, payload: dict) -> bool:
+    try:
+        answer, _ = _validated_delivery(task, payload)
+    except ReviewError:
+        return False
+    return _cacheable_answer(answer)
+
+
 class AdaptiveVisualReviewPort:
     reviewer_id = "vqs-independent-muse-specialists-p2"
 
@@ -44,8 +73,11 @@ class AdaptiveVisualReviewPort:
         self.cache = cache
         self.page_sweep_covered = bool(page_sweep_covered)
         self.last_specialist_evidence: dict[str, Any] | None = None
+        self.last_review_work: dict[str, int] = {}
 
     def review(self, bundle_dir: str) -> dict[str, Any]:
+        self.last_specialist_evidence = None
+        self.last_review_work = {}
         try:
             authority = verify_bundle(bundle_dir)
             proof = verify_regions(bundle_dir, str(self.regions_dir))
@@ -86,12 +118,26 @@ class AdaptiveVisualReviewPort:
                     raise ReviewError("requested specialist target absent or unsupported")
         if not tasks:
             raise ReviewError("region sidecar has no eligible card or matrix review")
+        # Preserve first occurrence / routing priority. Exact repeated task
+        # identities represent one obligation, not multiple observations.
+        unique: dict[str, tuple[SpecialistTask, dict]] = {}
+        for task, region in tasks:
+            unique.setdefault(task.task_id, (task, region))
+        duplicates_removed = len(tasks) - len(unique)
+        tasks = list(unique.values())
         # Preserve source order, not model-generated ranking or arbitrary filesystem order.
         original_root = Path(bundle_dir).resolve()
         region_root = self.regions_dir.resolve()
         observations: list[dict[str, Any]] = []
         evidence: list[dict[str, Any]] = []
-        for task, region in tasks[:self.max_tasks]:
+        provider_attempts = 0
+        accepted_cache_hits = 0
+        cache_write_failures = 0
+        cache_writable = True
+        skipped_tasks: list[SpecialistTask] = []
+        # The budget limits actual provider attempts, not already-proven
+        # observations. Still inspect later exact cache hits after exhaustion.
+        for task, region in tasks:
             image = original_root / authority["review_images"][task.page_id]["image"]
             crop = region_root / region["crop_image"]
             if (image.is_symlink() or crop.is_symlink()
@@ -121,10 +167,17 @@ class AdaptiveVisualReviewPort:
                     model_id=requested_model.strip(),
                     effort="high",
                 )
-                cached_hit = self.cache.get(lookup_key, expected_model=requested_model.strip())
+                cached_hit = self.cache.get(
+                    lookup_key, expected_model=requested_model.strip(),
+                    accept_payload=lambda payload, task=task: _valid_cached_delivery(task, payload))
             if cached_hit is not None:
                 delivered = cached_hit["payload"]
+                accepted_cache_hits += 1
             else:
+                if provider_attempts >= self.max_tasks:
+                    skipped_tasks.append(task)
+                    continue
+                provider_attempts += 1
                 try:
                     delivered = self.provider.review_task(task, image, crop)
                 except ReviewError as exc:
@@ -143,19 +196,10 @@ class AdaptiveVisualReviewPort:
                         "crop_sha256": task.crop_image_sha256,
                     })
                     continue
-            if not isinstance(delivered, dict) or set(delivered) != {"answer", "receipt"}:
-                raise ReviewError("specialist provider omitted answer or runtime receipt")
-            answer = validate_answer(task, delivered["answer"])
-            receipt = delivered["receipt"]
-            if (not isinstance(receipt, dict)
-                    or (cached_hit is None and receipt.get("task_id") != task.task_id)
-                    or receipt.get("model_provenance") != "provider_runtime_event"
-                    or receipt.get("effort") != "high"
-                    or not isinstance(receipt.get("actual_model"), str)
-                    or not receipt["actual_model"].strip()):
-                raise ReviewError("specialist actual model/effort identity not attested")
+            answer, receipt = _validated_delivery(task, delivered)
             actual_model = receipt["actual_model"].strip()
-            if cached_hit is None and self.cache is not None:
+            if (cached_hit is None and self.cache is not None and cache_writable
+                    and _cacheable_answer(answer)):
                 # Always key stored cache entries by the ACTUAL attested model,
                 # never by a different requested model when the provider fell back.
                 actual_key = review_cache_key(
@@ -171,7 +215,13 @@ class AdaptiveVisualReviewPort:
                     model_id=actual_model,
                     effort="high",
                 )
-                self.cache.put(actual_key, {"answer": delivered["answer"], "receipt": receipt})
+                try:
+                    self.cache.put(actual_key, {"answer": delivered["answer"], "receipt": receipt})
+                except (OSError, ValueError, TypeError):
+                    # A cache is an optimization, not the authoritative
+                    # evidence store. Keep the just-validated live answer.
+                    cache_write_failures += 1
+                    cache_writable = False
             evidence_entry = {
                 "task_id": task.task_id, "page_id": task.page_id,
                 "visual_id": task.visual_id, "source_sha256": task.source_sha256,
@@ -223,7 +273,7 @@ class AdaptiveVisualReviewPort:
                         "prompt_version": task.prompt_version,
                     },
                 })
-        for task, _ in tasks[self.max_tasks:]:
+        for task in skipped_tasks:
             observations.append({
                 "page_id": task.page_id,
                 "check": f"specialist.{task.specialist}.{task.visual_id}.coverage",
@@ -242,7 +292,7 @@ class AdaptiveVisualReviewPort:
                 1 for x in evidence
                 if x["page_id"] == page and x.get("status") == "blocked_provider"
             )
-            page_skipped = sum(1 for task, _ in tasks[self.max_tasks:] if task.page_id == page)
+            page_skipped = sum(1 for task in skipped_tasks if task.page_id == page)
             if self.page_sweep_covered:
                 page_ok = (page_blocked == 0 and page_skipped == 0 and page_executed == page_requested)
                 observations.append({
@@ -278,8 +328,15 @@ class AdaptiveVisualReviewPort:
             "executed_tasks": len(evidence),
             "completed_tasks": len(evidence) - blocked_count,
             "blocked_tasks": blocked_count,
-            "skipped_by_budget": max(0, len(tasks) - self.max_tasks),
+            "skipped_by_budget": len(skipped_tasks),
             "reviews": evidence,
+        }
+        self.last_review_work = {
+            "provider_attempts": provider_attempts,
+            "accepted_cache_hits": accepted_cache_hits,
+            "duplicate_routes_removed": duplicates_removed,
+            "budget_skips": len(skipped_tasks),
+            "cache_write_failures": cache_write_failures,
         }
         return {"observations": observations}
 
