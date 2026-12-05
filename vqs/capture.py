@@ -1013,6 +1013,14 @@ def _validated_readiness(
                 "Readiness evidence incomplete: required table(s) not probed: "
                 + ", ".join(unprobed))
     coverage = value.get("coverage")
+    if coverage is not None and coverage not in ("required_tables", "full_model"):
+        raise OSError("Readiness evidence incomplete or invalid: coverage")
+    auxiliary = value.get("auxiliary_empty_tables")
+    if auxiliary is not None and (
+            not isinstance(auxiliary, list)
+            or any(not isinstance(t, str) or not t.strip() for t in auxiliary)
+            or len({t.strip().casefold() for t in auxiliary}) != len(auxiliary)):
+        raise OSError("Readiness evidence incomplete or invalid: auxiliary_empty_tables")
     declared_count = value.get("declared_table_count")
     check_full = (
         (require_full_model and enforce_full_model)
@@ -1036,10 +1044,34 @@ def _validated_readiness(
         "query_hash": digest, "scope_echo": scope_copy,
         "rowcount": counts[0], "data_rows": counts[1],
     }
+    counts_by_table = value.get("table_counts")
+    if counts_by_table is not None:
+        if (not isinstance(counts_by_table, dict)
+                or any(not isinstance(key, str) or not key.strip()
+                       or (count is not None and (type(count) is not int or count < 0))
+                       for key, count in counts_by_table.items())
+                or len({key.strip().casefold() for key in counts_by_table}) != len(counts_by_table)):
+            raise OSError("Readiness evidence incomplete or invalid: malformed table_counts")
+        folded_counts = {key.strip().casefold(): count for key, count in counts_by_table.items()}
+        if probed_folded is not None and set(folded_counts) != probed_folded:
+            raise OSError("Readiness evidence incomplete or invalid: table_counts/probed_tables disagree")
+        if folded_counts.get(table.strip().casefold()) != counts[1]:
+            raise OSError("Readiness evidence incomplete or invalid: table_counts disagree with primary probe")
+        if auxiliary is not None:
+            auxiliary_ids = {t.strip().casefold() for t in auxiliary}
+            if auxiliary_ids != {key for key, count in folded_counts.items() if not count}:
+                raise OSError("Readiness evidence incomplete or invalid: table_counts disagree with auxiliary tables")
+        elif any(not count for count in folded_counts.values()):
+            raise OSError("Readiness evidence incomplete or invalid: empty table_counts without auxiliary evidence")
     for opt_key in ("table_counts", "probed_tables", "auxiliary_empty_tables",
                     "required_tables", "coverage", "declared_table_count"):
         if opt_key in value and value[opt_key] is not None:
-            out[opt_key] = value[opt_key]
+            try:
+                # The adapter may return the same mutable object on both
+                # probes. Freeze all optional evidence before rendering.
+                out[opt_key] = json.loads(json.dumps(value[opt_key], allow_nan=False))
+            except (TypeError, ValueError) as exc:
+                raise OSError(f"Readiness evidence incomplete or invalid: {opt_key}") from exc
     raw_attest = value.get("data_snapshot_attestation")
     if raw_attest is not None:
         from .capture_plan import validate_snapshot_attestation
@@ -1327,7 +1359,8 @@ def capture(report: str, renders: str, pid: int | None = None,
             if any(readiness_after.get(key) != readiness_before.get(key) for key in (
                     "rowcount", "data_rows", "query_hash", "probe_table",
                     "scope_echo", "method", "probed_tables",
-                    "coverage", "declared_table_count")):
+                    "coverage", "declared_table_count", "table_counts",
+                    "auxiliary_empty_tables", "required_tables")):
                 raise OSError("Data changed during capture; no manifest written")
             attested_after = readiness_after.get("data_snapshot_attestation")
             if (attested_before is None) != (attested_after is None):

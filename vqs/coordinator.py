@@ -703,8 +703,13 @@ def _geometry_page(op: object) -> str | None:
 
 def _same_geometry(a: dict, b: dict) -> bool:
     # Metadata fields such as reason/basis are not the mutation itself.
-    return all(a.get(key) == b.get(key)
-               for key in ("selector", "path", "old", "value", "type", "writes"))
+    # Compare JSON mutation identities without Python's bool == int coercion.
+    def identity(op: dict) -> str:
+        fields = {key: op.get(key)
+                  for key in ("selector", "path", "old", "value", "type", "writes")}
+        fields["target"] = op.get("target", "visual")
+        return json.dumps(fields, sort_keys=True, allow_nan=False)
+    return identity(a) == identity(b)
 
 
 def _held_geometry(op: dict, reason: str) -> dict:
@@ -735,9 +740,16 @@ def _merge_spacing_batch(base: dict | None, spacing: dict) -> tuple[dict | None,
     for page in pages:
         batch = [op for op in proposed if _geometry_page(op) == page]
         competing = [op for op in existing if _geometry_page(op) == page]
-        if any(not any(_same_geometry(op, proof) for proof in batch) for op in competing):
+        if (any(not any(_same_geometry(op, proof) for proof in batch) for op in competing)
+                or any(sum(_same_geometry(op, proof) for op in competing) > 1 for proof in batch)):
+            # Keeping the existing fragment (even an identical member) would
+            # violate the batch proof. Hold ALL geometry on this page.
+            existing = [op for op in existing if _geometry_page(op) != page]
+            held_ops = list(batch)
+            held_ops.extend(op for op in competing
+                            if not any(_same_geometry(op, proof) for proof in batch))
             held.extend(_held_geometry(op, "verified page batch conflicts with existing geometry")
-                        for op in batch)
+                        for op in held_ops)
             continue
         for op in batch:
             if not any(_same_geometry(op, old) for old in existing):
@@ -756,10 +768,11 @@ def _preserve_spacing_batches(plan: dict | None, spacing_ops: list[dict]) -> tup
     pages = sorted({page for op in spacing_ops if (page := _geometry_page(op)) is not None})
     for page in pages:
         batch = [op for op in spacing_ops if _geometry_page(op) == page]
-        if all(any(_same_geometry(proof, op) for op in ops) for proof in batch):
+        removed = [op for op in ops if _geometry_page(op) == page]
+        if (len(removed) == len(batch)
+                and all(sum(_same_geometry(proof, op) for op in removed) == 1 for proof in batch)):
             retained.extend(batch)
             continue
-        removed = [op for op in ops if _geometry_page(op) == page]
         ops = [op for op in ops if _geometry_page(op) != page]
         held.extend(_held_geometry(op, "metadata partition broke verified page batch")
                     for op in removed)
@@ -904,6 +917,9 @@ def _runtime_sequence(run_dir: Any, rid: str, stages: list,
                     }])
                     # No executable plan means no permission to run the original.
                     merged_plan = None
+        guarded_spacing_pages = {_geometry_page(op) for op in spacing_ops}
+        guarded_spacing_pages.update(_geometry_page(op) for op in held_operations)
+        guarded_spacing_pages.discard(None)
         if spacing_ops:
             merged_plan, spacing_ops, held = _preserve_spacing_batches(merged_plan, spacing_ops)
             held_operations.extend(held)
@@ -913,7 +929,7 @@ def _runtime_sequence(run_dir: Any, rid: str, stages: list,
                 for op in spacing_ops
             ]
             merged_candidates.extend(spacing_candidates)
-        state["verified_spacing_ops"] = spacing_ops
+        state["guarded_spacing_pages"] = guarded_spacing_pages
         state["plan"] = merged_plan
         state["held_repair_operations"] = held_operations
         propose_ev: dict[str, Any] = {
@@ -1166,8 +1182,7 @@ def _owner_decisions(state: dict, record: Any, params: dict) -> bool:
                         "an answered option conflicts with an automatic "
                         f"candidate at {op['writes'][0]} {list(op['path'])}")
                 continue
-            if _geometry_page(op) in {
-                    _geometry_page(proof) for proof in state.get("verified_spacing_ops", [])}:
+            if _geometry_page(op) in state.get("guarded_spacing_pages", set()):
                 issues.append("an answered geometry option changes a verified spacing batch; "
                               "re-evaluate the combined page before applying")
                 continue
@@ -1274,6 +1289,19 @@ def _verify_sequence(run_dir: Any, rid: str, stages: list,
                           run_id=checked.get("run_id"),
                           run_dir=checked.get("run_dir")))
     state["verified"] = verified
+    geometry_guard = None
+    if mode == "repair" and runtime and verified:
+        geometry_pages = {page for op in (state.get("plan") or {}).get("operations", [])
+                          if (page := _geometry_page(op)) is not None}
+        if geometry_pages:
+            from vqs.repair.spacing_repair import compare_candidate_layout
+
+            geometry_guard = compare_candidate_layout(
+                params["report_dir"], state["candidate"],
+                baseline_sha256=state.get("source_sha256"),
+                candidate_sha256=_candidate_source_sha256(state),
+                touched_pages=geometry_pages)
+            state["geometry_guard"] = geometry_guard
     # -- candidate reload (runtime only, needs a verified candidate) ----
     if mode != "repair":
         record(_stage("candidate_reload", "not_run",
@@ -1284,6 +1312,10 @@ def _verify_sequence(run_dir: Any, rid: str, stages: list,
     elif not verified:
         record(_stage("candidate_reload", "not_run",
                       reason="candidate did not verify"))
+    elif geometry_guard is not None and geometry_guard["status"] != "pass":
+        record(_stage("candidate_reload", geometry_guard["status"],
+                      reason="source geometry regression guard refused candidate before reload",
+                      evidence={"geometry_guard": geometry_guard}))
     elif not state.get("ready"):
         record(_stage("candidate_reload", "blocked",
                       reason="Desktop readiness or permission did not pass"))
@@ -1335,7 +1367,8 @@ def _verify_sequence(run_dir: Any, rid: str, stages: list,
                 state["candidate_owned"] = owned
                 record(_stage("candidate_reload", "pass", evidence={
                     "pid": instance.get("pid"),
-                    "owned_by_run": owned}))
+                    "owned_by_run": owned,
+                    **({"geometry_guard": geometry_guard} if geometry_guard is not None else {})}))
     # -- answer regression (repair mode, needs a baseline) --------------
     if mode != "repair":
         record(_stage("answer_regression", "not_run",
@@ -1373,7 +1406,6 @@ def _verify_sequence(run_dir: Any, rid: str, stages: list,
                       reason="candidate reload did not pass; cannot recapture"))
     else:
         renders = str(run_dir / "renders-candidate")
-        state["candidate_renders"] = renders
         repair_stage = next(
             (e for e in stages if isinstance(e, dict) and e.get("stage") == "repair"),
             {},
@@ -1394,9 +1426,11 @@ def _verify_sequence(run_dir: Any, rid: str, stages: list,
             recap_kwargs["affected_pages"] = affected_pages
         if params.get("modeling") is not None:
             recap_kwargs["modeling"] = params["modeling"]
-        _capture_stage("recapture", state["candidate"], renders,
-                       _candidate_reload_pid(stages), record, adopted, ctx,
-                       **recap_kwargs)
+        recap_entry = _capture_stage("recapture", state["candidate"], renders,
+                                     _candidate_reload_pid(stages), record, adopted, ctx,
+                                     **recap_kwargs)
+        if recap_entry.get("status") == "pass":
+            state["candidate_renders"] = renders
     # -- visual review handoff -------------------------------------------
     if not runtime:
         record(_stage("handoff", "not_run",
@@ -1414,7 +1448,12 @@ def _verify_sequence(run_dir: Any, rid: str, stages: list,
         else:
             state["_run_id"] = rid
             state["_stages"] = stages
-            record(_handoff_stage(params, state, renders, run_dir,
+            handoff_params = params
+            if mode == "repair" and state.get("candidate") and not state.get("candidate_renders"):
+                # The only available image is the original. Preserve local
+                # QA, never spend reviewer calls on it as candidate evidence.
+                handoff_params = {**params, "reviewer": None, "specialist_provider": None}
+            record(_handoff_stage(handoff_params, state, renders, run_dir,
                                  str(run_dir / "handoff-bundle")))
     # -- remeasure (repair mode, static re-review of the candidate) -----
     if mode != "repair":
@@ -1710,6 +1749,7 @@ def _handoff_stage(params: dict, state: dict, renders: str,
         "blocked_stages": cov.get("blocked_stages", []),
         "mandatory_missing": cov.get("mandatory_missing", []),
         "bundle_evidence_mode": cov.get("bundle_evidence_mode"),
+        "subject": "candidate" if cap_stage_name == "recapture" else "baseline",
         "visual_acceptance": qa_visual,
         "review_cache_stats": qa_result.get("review_cache_stats"),
     }
@@ -2209,7 +2249,8 @@ def _finish(run_dir: Any, rid: str, stages: list, state: dict,
         runtime=scope in RUNTIME_SCOPES, scope=scope,
         authority=str(reviewer_authority.get("status")))
     acceptance = (acceptance and not evidence_blockers and not deferred_ids
-                  and not state.get("held_repair_operations"))
+                  and not state.get("held_repair_operations")
+                  and not any(entry["status"] in ("fail", "blocked") for entry in stages))
     summary = {
         "mode": mode, "scope": scope,
         "review_verdict": state.get("review_verdict"),
@@ -2255,6 +2296,7 @@ def _finish(run_dir: Any, rid: str, stages: list, state: dict,
             "static": state.get("visual_qa_static"),
             "runtime": state.get("visual_qa_runtime"),
             "after_repair": state.get("visual_qa_after"),
+            "geometry_guard": state.get("geometry_guard"),
         },
         "reviewer_authority": reviewer_authority,
         "blocked_stages": [entry["stage"] for entry in stages
