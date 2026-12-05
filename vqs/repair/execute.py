@@ -28,7 +28,7 @@ from .allowlist import (
     validate_plan,
     within_root,
 )
-from .recipes import RecipeError, affected_pages, bind_operation
+from .recipes import FORMAT_OPS, GEOMETRY_OPS, LEAF_OPS, RecipeError, affected_pages, bind_operation
 from .templates import TemplateError, get_template, verify_bindings
 
 
@@ -892,6 +892,20 @@ def apply_plan(plan: dict, original: str, candidate_root: str,
             candidate,
             allow_unresolved_model=allow_missing_relocated_model)
         all_pages = [page["id"] for page in info["pages"]]
+        # Bound local recipes cannot alter page membership, query, visual
+        # identity or group links. Only batch those on ordinary ungrouped
+        # visuals; replacement, sort, groups and future recipe types keep
+        # the historical per-operation full inventory check.
+        local_visuals = {(p["id"], v["visual_id"])
+                         for p in info["pages"] for v in p["visuals"]
+                         if v.get("container_kind") != "visualGroup" and not v.get("parent_group")}
+        batch = (len(operations) > 1 and all(
+            isinstance(op, dict)
+            and op.get("type") in (LEAF_OPS | FORMAT_OPS | GEOMETRY_OPS)
+            and isinstance(op.get("selector"), dict)
+            and (op["selector"].get("page"), op["selector"].get("visual")) in local_visuals
+            for op in operations))
+        expected_tree: dict[str, bytes] | None = dict(pinned) if batch else None
     except Exception as exc:  # noqa: BLE001 - any unreadable shape blocks
         _drop_candidate()
         return {"verdict": "blocked", "stage": "materialize",
@@ -907,7 +921,8 @@ def apply_plan(plan: dict, original: str, candidate_root: str,
                                    approved_semantic_change, snapshot,
                                    covered,
                                    allow_unresolved_model=(
-                                       allow_missing_relocated_model)))
+                                       allow_missing_relocated_model),
+                                   expected_tree=expected_tree))
         except (RecipeError, TemplateError, RepairError) as exc:
             _drop_candidate()
             return {"verdict": "blocked", "stage": "apply", "index": index,
@@ -916,6 +931,18 @@ def apply_plan(plan: dict, original: str, candidate_root: str,
             _drop_candidate()
             return {"verdict": "blocked", "stage": "apply", "index": index,
                     "reason": f"operation crashed: {type(exc).__name__}: {exc}"}
+    if expected_tree is not None:
+        try:
+            # One full validation of actual post-batch bytes. Compare the
+            # complete tree with the pre-copy pin + intended serialized
+            # writes below, so even valid unplanned edits cannot slip in.
+            final_info = report_context(candidate, allow_unresolved_model=allow_missing_relocated_model)
+            if [page["id"] for page in final_info["pages"]] != all_pages:
+                raise RepairError("page inventory changed during local repair batch")
+        except Exception as exc:  # noqa: BLE001 - malformed final inventory blocks
+            _drop_candidate()
+            return {"verdict": "blocked", "stage": "apply",
+                    "reason": f"local repair batch inventory invalid: {exc}"}
     for edit in edits:
         for page in edit["affected"]["pages"]:
             if page not in pages:
@@ -932,6 +959,8 @@ def apply_plan(plan: dict, original: str, candidate_root: str,
                 "reason": str(exc)}
     try:
         after_digest = tree_digest(candidate)
+        if expected_tree is not None and after_digest != _digest_map(list(expected_tree.items())):
+            raise RepairError("candidate differs from exact authorized batch writes")
         source_sha = source_digest(candidate)
         if before_digest == after_digest:
             raise RepairError("candidate digest unchanged; no edit landed")
@@ -976,8 +1005,9 @@ def apply_plan(plan: dict, original: str, candidate_root: str,
 def _apply_op(op: dict, candidate: Path, all_pages: list[str],
               approved: str | None, snapshot: dict[str, bytes],
               covered: set[str],
-              allow_unresolved_model: bool = False) -> dict:
-    from vqs.pbir import report_context
+              allow_unresolved_model: bool = False,
+              expected_tree: dict[str, bytes] | None = None) -> dict:
+    from vqs.pbir import _visual_shape_problems, report_context
 
     selector = op.get("selector", {})
     if not isinstance(selector, dict):
@@ -1003,9 +1033,18 @@ def _apply_op(op: dict, candidate: Path, all_pages: list[str],
                           f"{rel}")
     if not target_file.is_file():
         raise RepairError(f"bound visual file missing: {rel}")
-    if rel not in snapshot:
-        snapshot[rel] = target_file.read_bytes()
-    visual_doc = _read_json(target_file)
+    if expected_tree is not None:
+        # Never absorb an outside edit into a later authorized edit to the
+        # same file. Bind from the exact pinned/currently expected bytes.
+        live = target_file.read_bytes()
+        if live != expected_tree.get(rel):
+            raise RepairError("local batch target changed outside authorized writes")
+        snapshot.setdefault(rel, live)
+        visual_doc = json.loads(live.decode("utf-8-sig"))
+    else:
+        if rel not in snapshot:
+            snapshot[rel] = target_file.read_bytes()
+        visual_doc = _read_json(target_file)
     canvas = _canvas_of(candidate, page)
     if op.get("type") == "chart.replace":
         return _apply_replace(op, visual_doc, target_file, rel, candidate,
@@ -1016,14 +1055,29 @@ def _apply_op(op: dict, candidate: Path, all_pages: list[str],
         _del_path(visual_doc, binding["path"])
     else:
         _set_path(visual_doc, binding["path"], binding["new"])
+    if expected_tree is not None:
+        if ("visualGroup" in visual_doc or "parentGroupName" in visual_doc
+                or not isinstance(visual_doc.get("visual"), dict)):
+            raise RepairError("local batch target is no longer an ordinary visual")
+        fatal, incomplete = _visual_shape_problems(visual_doc)
+        if fatal or incomplete:
+            raise RepairError(f"local batch visual invalid: {fatal or incomplete}")
+        # Match the existing text writer's platform newline behavior.
+        intended = (json.dumps(visual_doc, indent=2, ensure_ascii=False) + "\n").replace(
+            "\n", os.linesep).encode("utf-8")
     _write_json(target_file, visual_doc)
     binding["file"] = rel
     binding["affected"] = affected_pages(op, all_pages)
-    info = report_context(
-        candidate, allow_unresolved_model=allow_unresolved_model)
-    info_pages = {page["id"] for page in info["pages"]}
-    if page not in info_pages:
-        raise RepairError(f"bound page {page} left the page order")
+    if expected_tree is not None:
+        if target_file.read_bytes() != intended:
+            raise RepairError("local batch write readback differs from intended bytes")
+        expected_tree[rel] = intended
+    else:
+        info = report_context(
+            candidate, allow_unresolved_model=allow_unresolved_model)
+        info_pages = {page["id"] for page in info["pages"]}
+        if page not in info_pages:
+            raise RepairError(f"bound page {page} left the page order")
     return binding
 
 

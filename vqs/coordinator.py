@@ -493,7 +493,6 @@ def _static_visual_qa(report_dir: str, *, baseline_bundle: str | None = None) ->
     try:
         spacing = audit_report_spacing(report_dir)
         out["spacing_status"] = spacing["status"]
-        out["spacing_source_sha256"] = spacing["source_sha256"]
         out["spacing_finding_count"] = spacing["finding_count"]
         out["fidelity_coverage"] = spacing.get("fidelity_coverage")
     except (OSError, ValueError, TypeError) as exc:
@@ -878,30 +877,11 @@ def _runtime_sequence(run_dir: Any, rid: str, stages: list,
         held_operations: list[dict[str, Any]] = []
         # Geometry proof is about a complete page batch, not independent
         # operations. Never splice in a partial batch on a conflicting page.
-        # The default static fix/propose path must use the same proven
-        # source-only spacing solver. It needs no Desktop or vision provider.
-        # Do not silently replace the established automatic geometry plan
-        # in static mode. Its overlap/bounds fixes have their own proof
-        # contract; a separate spacing batch must be remeasured on the
-        # resulting candidate, not spliced into the same source revision.
-        existing_geometry = any(_geometry_page(op) is not None
-                                for op in (merged_plan or {}).get("operations", []))
-        if not runtime and existing_geometry:
-            state.setdefault("visual_qa_static", {})["spacing_repair"] = {
-                "status": "deferred_existing_geometry",
-                "reason": "apply and verify the existing geometry plan first; remeasure its candidate",
-            }
-        if (report_dir is not None and params.get("plan_path") is None
-                and (runtime or not existing_geometry)):
+        if runtime and report_dir is not None and params.get("plan_path") is None:
             try:
                 from vqs.repair.spacing_repair import build_spacing_plan
 
                 sp_built = build_spacing_plan(report_dir)
-                if sp_built.get("source_sha256") == state.get("source_sha256"):
-                    state.setdefault("visual_qa_static", {})["spacing_repair"] = {
-                        "verification": sp_built.get("verification"),
-                        "held": sp_built.get("held", []),
-                    }
                 if (sp_built.get("edits")
                         and (sp_built.get("verification") or {}).get("net_improvement_verified") is True):
                     if sp_built.get("source_sha256") != state.get("source_sha256"):
@@ -913,12 +893,8 @@ def _runtime_sequence(run_dir: Any, rid: str, stages: list,
                         merged_plan, spacing_ops, held = _merge_spacing_batch(
                             merged_plan, sp_built["plan"])
                         held_operations.extend(held)
-            except (OSError, ValueError, TypeError, KeyError) as exc:
+            except (OSError, ValueError, TypeError):
                 spacing_ops = []
-                held_operations.append({
-                    "decision": "held_unsupported_operation",
-                    "reason": f"spacing planning unavailable: {exc}",
-                })
         if (isinstance(merged_plan, dict)
                 and report_dir is not None
                 and params.get("plan_path") is None):
@@ -954,7 +930,6 @@ def _runtime_sequence(run_dir: Any, rid: str, stages: list,
             ]
             merged_candidates.extend(spacing_candidates)
         state["guarded_spacing_pages"] = guarded_spacing_pages
-        state["spacing_solver_used"] = bool(spacing_ops)
         state["plan"] = merged_plan
         state["held_repair_operations"] = held_operations
         propose_ev: dict[str, Any] = {
@@ -1038,27 +1013,6 @@ def _runtime_sequence(run_dir: Any, rid: str, stages: list,
                                   "is waived by a recorded owner decision")))
             return finish_early()
         if not isinstance(plan, dict):
-            # A genuinely clean static report is an idempotent no-op, not a
-            # failed repair. Do not equate missing/advisory evidence with
-            # cleanliness, or extend this result to a native visual verdict.
-            static = state.get("visual_qa_static") or {}
-            story = static.get("story") or {}
-            spacing_proof = static.get("spacing_repair") or {}
-            if (not runtime and report_dir is not None
-                    and state.get("review_verdict") == "pass"
-                    and state.get("start", {}).get("status") == "verified"
-                    and not state.get("triage", {}).get("decisions")
-                    and not state.get("held_repair_operations")
-                    and static.get("spacing_status") == "clean"
-                    and static.get("spacing_source_sha256") == state.get("source_sha256")
-                    and story.get("source_sha256") == state.get("source_sha256")
-                    and story.get("finding_count") == 0
-                    and not spacing_proof.get("held")
-                    and isinstance(spacing_proof.get("verification"), dict)):
-                state["quality_after"] = "pass"
-                record(_stage("repair", "not_run",
-                              reason="no edit needed: requested static checks are clean"))
-                return finish_early()
             # Propose ALREADY ran during repair mode. Never tell an AI
             # consumer to re-run it, nor claim an automatic fix occurred.
             # Each decision has an exact check/reason, and the remaining
@@ -1336,12 +1290,7 @@ def _verify_sequence(run_dir: Any, rid: str, stages: list,
                           run_dir=checked.get("run_dir")))
     state["verified"] = verified
     geometry_guard = None
-    if (mode == "repair" and verified
-            and (runtime or state.get("spacing_solver_used") or state.get("owner_plan_supplied"))):
-        # The new static spacing path has the same strict geometry proof as
-        # Desktop. Explicit owner plans cannot bypass it. The historical
-        # automatic/decision-only static path keeps its existing contract;
-        # it still requires native acceptance for a visual quality claim.
+    if mode == "repair" and runtime and verified:
         geometry_pages = {page for op in (state.get("plan") or {}).get("operations", [])
                           if (page := _geometry_page(op)) is not None}
         if geometry_pages:
@@ -1513,12 +1462,6 @@ def _verify_sequence(run_dir: Any, rid: str, stages: list,
     elif not state.get("candidate"):
         record(_stage("remeasure", "not_run",
                       reason="no candidate to remeasure"))
-    elif not runtime and geometry_guard is not None and geometry_guard["status"] != "pass":
-        # Structural write confinement is not a layout verdict. Keep the
-        # actual guard evidence and prohibit static acceptance/adoption too.
-        record(_stage("remeasure", geometry_guard["status"],
-                      reason="source geometry regression guard refused static candidate",
-                      evidence={"geometry_guard": geometry_guard}))
     else:
         from vqs.pipeline import review_report
 
@@ -2232,7 +2175,8 @@ def _decide_outcome(*, mode: str, execution: str, acceptance: bool,
     if execution == "fail":
         return "failed"
     if acceptance:
-        if mode == "propose" and candidates > 0:
+        if (mode == "propose" and candidates > 0
+                and review_verdict != "pass"):
             return "proposal_ready"
         return "accepted"
     if new:
@@ -2249,8 +2193,6 @@ def _next_actions(verdict: str, rid: str, scope: str,
     """Operator guidance for the coordinator outcome (P0-U5)."""
     outcome = summary.get("outcome", "")
     if verdict == "pass":
-        if outcome == "proposal_ready":
-            return ["source-bound candidate plan ready; no edits or native acceptance"]
         actions = [("acceptance scope passed; sealed evidence supports the "
                     "verdict")]
         if scope in RUNTIME_SCOPES:
@@ -2282,17 +2224,8 @@ def _next_actions(verdict: str, rid: str, scope: str,
         return [("no finding admits a source-provable safe fix; owner "
                  "decision required")]
     if outcome == "not_accepted":
-        qa = summary.get("visual_qa") or {}
-        before = qa.get("static") or {}
-        after = qa.get("after_repair") or {}
-        guard = qa.get("geometry_guard") or {}
-        if (guard.get("status") == "pass"
-                and isinstance(before.get("spacing_finding_count"), int)
-                and isinstance(after.get("spacing_finding_count"), int)
-                and after["spacing_finding_count"] < before["spacing_finding_count"]):
-            return ["source spacing findings decreased; candidate is not accepted",
-                    "resolve remaining owner decisions or evidence blockers before promotion"]
-        return ["quality findings remain; inspect repair_triage and measured evidence"]
+        return [("quality findings remain and nothing improved; owner "
+                 "decision required")]
     return [(f"address failed stage(s): "
               f"{', '.join(summary['failed_stages'])}")]
 

@@ -33,34 +33,6 @@ candidate for theme application. Promotion requires separate authorization.
 
 <a id="1-install-the-local-vqs-engine-once"></a>
 
-### Default workflow improvements (unreleased candidate)
-
-The development candidate adds source-proven spacing repairs to ordinary static
-`fix` / `vqs_run`, including verified disposable candidates and a successful
-no-op when the requested static checks are clean. The published v0.4.1 wheel
-does not yet include these changes. Existing automatic overlap/bounds repairs
-take priority in static mode; independent spacing edits are remeasured on the
-resulting candidate instead of mixing plans.
-
-For a first run on the candidate, create a private directory outside the
-report/model and run:
-
-```bash
-vqs fix "C:/Reports/Sales.pbip" --run-root "C:/private/vqs-runs" --run-id sales-1 --report-out "C:/private/sales-1.json"
-```
-
-Read the compact result first. `status: verified` verifies the receipt, not
-report acceptance. Use the private full JSON for candidate paths, stage details,
-story and geometry evidence; do not rerun just to obtain them. For a sealed run,
-`vqs evidence-report --run-root "C:/private/vqs-runs" --run-id sales-1` retrieves
-human-readable evidence. For owner choices, use `vqs decisions template` with
-that same run root and ID. Preflight refusals have no sealed run: inspect the
-private JSON instead. The development candidate refuses existing output files,
-links, missing output directories and exports into source/candidate trees.
-
-No separate AI provider or screenshot is required for these static repairs.
-Static success does not prove rendered quality or authorize promotion.
-
 ## 1. Check prerequisites and results
 
 Requirements: Python 3.11+ and authorized local access to your PBIP/PBIR project.

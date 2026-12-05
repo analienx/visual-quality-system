@@ -21,7 +21,9 @@
 | WP-62 | [#205](https://github.com/analienx/visual-quality-system/issues/205) | WP-61 | [Draft PR #207](https://github.com/analienx/visual-quality-system/pull/207), bounded page optimizer and synthetic comparisons passed; prerequisite verification pending |
 | WP-64 | [#208](https://github.com/analienx/visual-quality-system/issues/208) | WP-62 | [Draft PR #209](https://github.com/analienx/visual-quality-system/pull/209), exact-task review scheduling and paired call counts; prerequisite verification pending |
 | WP-65 | [#210](https://github.com/analienx/visual-quality-system/issues/210) | WP-64 | [Draft PR #211](https://github.com/analienx/visual-quality-system/pull/211), exact measurement reuse and no-visible-effect guard tested; prerequisite verification pending |
-| WP-66 | [#212](https://github.com/analienx/visual-quality-system/issues/212) | WP-65 | [Draft PR #213](https://github.com/analienx/visual-quality-system/pull/213), padding-aware source proof, content-preserving peer sizing, default static workflow integration and private export hardening; prerequisite verification pending |
+| WP-66 | [#212](https://github.com/analienx/visual-quality-system/issues/212) | WP-65 | [Draft PR #213](https://github.com/analienx/visual-quality-system/pull/213), padding-aware source proof, content-preserving peer sizing, private export hardening; ca3d9dd default static integration failed hosted compatibility and is reverted on WP-67 |
+
+| WP-67 | [#214](https://github.com/analienx/visual-quality-system/issues/214) | WP-66 | Consolidated lean candidate: legacy compatibility restored in code; measured batched execution and two-report source spacing pilot; native/interface review pending |
 
 All require independent review. No new release, native acceptance, or measured token/capture savings are claimed.
 

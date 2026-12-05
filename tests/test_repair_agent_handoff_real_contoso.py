@@ -10,27 +10,20 @@ REPORT = (Path(__file__).resolve().parents[1] / "examples" /
           "contoso-retail" / "Contoso Retail.Report")
 
 
-def test_real_contoso_repairs_spacing_without_waiving_owner_story_decision(tmp_path: Path) -> None:
-    from vqs.visual.spacing_audit import audit_report_spacing
-
+def test_real_contoso_only_owner_dependent_fixes_remain(tmp_path: Path) -> None:
     before = source_digest(REPORT)
-    baseline = audit_report_spacing(REPORT)
     result = run_workflow(
         report_dir=str(REPORT), mode="repair", scope="static",
         run_root=str(tmp_path), run_id="agent-no-safe-candidate")
+    assert result["verdict"] == "blocked"
     summary = result["summary"]
-    # New deterministic spacing repairs are useful even when an unrelated
-    # story choice remains. Never waive that choice or accept the report.
-    assert result["verdict"] in ("fail", "blocked")
-    assert summary["acceptance"] is False
-    assert "insight.no_cross_page_duplicate_grain" in summary["remaining_findings"]
-    assert summary["candidates_proposed"] > 0
-    candidate = summary["candidate"]
-    assert candidate is not None
-    assert summary["candidate_status"]["status"] == "verified"
-    assert summary["visual_qa"]["geometry_guard"]["status"] == "pass"
-    assert audit_report_spacing(candidate)["finding_count"] < baseline["finding_count"]
-    assert summary["visual_acceptance"]["status"] == "not_run"
+    assert summary["remaining_findings"] == [
+        "insight.no_cross_page_duplicate_grain",
+    ]
+    assert summary["candidates_proposed"] == 0
+    assert summary["candidate"] is None
+    assert summary["repair_triage"]["status"] == "no_safe_candidate"
+    assert summary["repair_triage"]["requires_proven_fix_or_owner_plan"] is True
     assert summary["repair_triage"]["promotion_performed"] is False
     decisions = summary["repair_triage"]["decisions"]
     (decision,) = decisions
@@ -41,6 +34,8 @@ def test_real_contoso_repairs_spacing_without_waiving_owner_story_decision(tmp_p
     assert {item["check"] for item in blockers} == {
         "insight.no_duplicate_grain", "insight.no_cross_page_duplicate_grain"}
     assert all("options" not in item for item in blockers)
+    assert all("run propose mode" not in s for s in result["blocked_reasons"])
+    assert any("evidence_blockers" in action for action in result["next_actions"])
     assert source_digest(REPORT) == before
     assert result["stages"][-1]["stage"] == "summary"
 

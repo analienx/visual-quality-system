@@ -65,19 +65,12 @@ run root and `run_id` to retrieve choices privately. Use
 `--report-out <file>` to save the complete private envelope for local auditing.
 [Receipt contract](RFC_149_RUN_RESULTS.md)
 
-**Unreleased development candidate:** static `fix` uses verified spacing
-plans when no existing automatic geometry plan takes precedence. Clean static
-checks can finish without a candidate. The same source geometry regression
-guard used for Desktop applies to new spacing candidates and explicit geometry
-plans. Existing automatic/decision-only static repairs retain their previous
-verification contract. No static result substitutes for native acceptance.
-
-In this candidate, `--report-out` also captures preflight refusals. Use a new
-file in an existing private directory, outside source/candidate trees and
-sealed runs. Export failure after a completed run returns exit 2, reports the
-export problem on stderr, and preserves the actual compact result reference
-rather than inventing a failed run. Inspect the existing receipt instead of
-repeating the repair. These improvements are not in the published v0.4.1 wheel.
+**Unreleased development candidate:** `--report-out` captures preflight
+refusals as well as completed runs. Choose a new file in an existing private
+directory, outside report/model and candidate trees and sealed runs. Late
+export failure returns exit 2 with the actual run's receipt still available.
+The legacy `fix`/owner-decision behavior is unchanged; the proposed lean
+design profile requires separate interface review before activation.
 
 
 The clean wheel embeds the previously approved, SHA-attested Microsoft authoring
