@@ -1145,7 +1145,7 @@
         "native-two-report-check",
         "design-interface-review"
       ],
-      "pull_request": null,
+      "pull_request": 215,
       "verified_commit": null,
       "evidence_uri": null,
       "blocker": "Source-only measured executor improvement and targeted spacing pilot. Independent review, explicit design interface approval, native two-report benchmark and host-agent token telemetry remain outstanding."
