@@ -1091,7 +1091,13 @@
         "vqs/visual/spacing_audit.py",
         "vqs/repair/spacing_repair.py",
         "vqs/premium.py",
-        "tests/test_wp66_padding_aware.py"
+        "tests/test_wp66_padding_aware.py",
+        "vqs/coordinator.py",
+        "vqs/cli.py",
+        "tests/test_wp66_agent_workflow.py",
+        "tests/test_repair_agent_handoff_real_contoso.py",
+        "docs/AI_AGENT_QUICKSTART.md",
+        "docs/CLI.md"
       ],
       "state": "blocked",
       "verification": "partial",
