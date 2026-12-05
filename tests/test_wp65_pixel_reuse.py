@@ -149,14 +149,10 @@ def test_measurement_cache_is_bounded_and_reports_actual_work(tmp_path, monkeypa
 def test_changed_target_offset_or_pixel_content_cannot_share_measurement(monkeypatch):
     # Unit boundary: the caller's frozen PNG is already verified. Changing
     # either offset or content with the same dimensions must miss the cache.
-    import io
-
-    from PIL import Image
+    from vqs.visual.regions import _encode_crop
 
     def png(color):
-        data = io.BytesIO()
-        Image.new("RGB", (40, 40), color).save(data, format="PNG")
-        return data.getvalue()
+        return _encode_crop(bytes(color) * (40 * 40), 40, 40, 3)
 
     calls = _track(monkeypatch)
     work = {"fresh_measurements": 0, "reused_measurements": 0}
@@ -165,7 +161,7 @@ def test_changed_target_offset_or_pixel_content_cannot_share_measurement(monkeyp
         return pixel._measure_verified_crop(
             frozen, crop_sha256=hashlib.sha256(frozen).hexdigest(),
             relative=relative, visual_type=kind, requirements=None, work=work)
-    a, b = png("white"), png("navy")
+    a, b = png((255, 255, 255)), png((0, 0, 128))
     measure(a, [0,0,30,30])
     measure(a, [0,0,30,30])
     measure(a, [1,0,31,30])
