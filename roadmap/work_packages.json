@@ -910,6 +910,42 @@
       "pull_request": 200,
       "verified_commit": null,
       "evidence_uri": null
+    },
+    {
+      "id": "WP-60",
+      "stage": "S12",
+      "title": "Preserve coordinated repair proofs and avoid wasted capture work",
+      "issue": 201,
+      "depends_on": [
+        "WP-56",
+        "WP-58",
+        "WP-59"
+      ],
+      "lane": "coordinator-capture",
+      "owned_paths": [
+        "vqs/coordinator.py",
+        "vqs/capture.py",
+        "vqs/powerbi/modeling.py",
+        "tests/test_wp60_coordinator.py",
+        "tests/test_wp60_capture_work.py",
+        "tests/test_model_warmup.py",
+        "tests/test_capture_retry.py"
+      ],
+      "state": "blocked",
+      "verification": "partial",
+      "required_gate": "G0-G4",
+      "evidence_required": [
+        "source-bound-atomic-plan-negative-controls",
+        "blocked-repair-baseline-qa",
+        "exact-capture-request-accounting",
+        "cold-model-negative-controls",
+        "independent-review",
+        "native-two-report-check"
+      ],
+      "pull_request": 202,
+      "verified_commit": null,
+      "evidence_uri": null,
+      "blocker": "Implemented candidate; formal progression requires independent verification of WP-56, WP-58 and WP-59."
     }
   ],
   "first_ready_package": "WP-00",
