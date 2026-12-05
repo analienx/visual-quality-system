@@ -450,9 +450,12 @@ def build_regions(bundle_dir: str, dest_dir: str, *,
 
 
 def verify_regions(bundle_dir: str, regions_dir: str, *,
-                   report: str | None = None) -> dict[str, Any]:
+                   report: str | None = None,
+                   _verified_manifest: dict[str, bytes] | None = None) -> dict[str, Any]:
     """Independently reproduce PBIR rectangles and verify every region pixel."""
     from ..review.bundle import verify as verify_bundle
+    if _verified_manifest is not None:
+        _verified_manifest.clear()
     bundle = Path(bundle_dir).resolve()
     requested = Path(regions_dir)
     if requested.is_symlink() or requested.parent.is_symlink():
@@ -460,7 +463,11 @@ def verify_regions(bundle_dir: str, regions_dir: str, *,
     region_root = requested.resolve()
     authority = verify_bundle(str(bundle), report)
     inventory = _inventory(bundle)
-    manifest = json.loads((region_root / "regions.json").read_text(encoding="utf-8"))
+    manifest_path = region_root / "regions.json"
+    if manifest_path.is_symlink() or not manifest_path.is_file():
+        raise RegionError("region manifest is missing or symlinked")
+    manifest_bytes = manifest_path.read_bytes()
+    manifest = json.loads(manifest_bytes.decode("utf-8"))
     if (not isinstance(manifest, dict)
             or set(manifest) != {
                 "schema", "source_sha256", "bundle_sha256",
@@ -560,6 +567,11 @@ def verify_regions(bundle_dir: str, regions_dir: str, *,
     if members != allowed or any(p.is_symlink() or not p.is_file()
                                  for p in region_root.iterdir()):
         raise RegionError("derived region sidecar contains unexpected members")
+    if manifest_path.is_symlink() or manifest_path.read_bytes() != manifest_bytes:
+        raise RegionError("region manifest changed during verification")
+    if _verified_manifest is not None:
+        # Private in-process snapshot of the exact bytes just validated.
+        _verified_manifest["bytes"] = manifest_bytes
     return {
         "status": "verified", "regions": len(recs),
         "source_sha256": authority["source_sha256"],

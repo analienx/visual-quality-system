@@ -301,6 +301,7 @@ def run_visual_qa(
     allow_unresolved_model: bool = False,
     _capture_binding: Mapping[str, Any] | None = None,
     _require_page_sweep_for_specialists: bool = False,
+    _measurement_work: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     """Execute the coordinated intelligent Visual QA funnel in one call."""
     report_path = Path(report)
@@ -380,6 +381,7 @@ def run_visual_qa(
                     str(effective_regions_dir),
                     report=str(report_path),
                     policy=pixel_policy,
+                    _measurement_work=_measurement_work,
                 )
                 executed_stages.append("pixel_quality")
                 intersection_audit = _run_bundle_intersection_audit(

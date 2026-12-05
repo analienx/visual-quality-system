@@ -1501,6 +1501,82 @@ def _verify_sequence(run_dir: Any, rid: str, stages: list,
                    run_root)
 
 
+def _geometry_render_progress(params: dict, state: dict, authority: dict,
+                              stages: list, run_dir: Path) -> dict[str, Any]:
+    """Advisory proof of exact canvas identity, never an improvement verdict.
+
+    Restrict the no-effect stop to a fully verified, geometry-only candidate
+    and complete comparable canvas evidence from this run. Any uncertainty
+    means the ordinary review path remains necessary.
+    """
+    from vqs.evidence import digest as file_digest
+    from vqs.review.bundle import verify as verify_bundle
+
+    result: dict[str, Any] = {
+        "status": "not_applicable",
+        "authority": "exact canvas identity only; no data or visual acceptance",
+    }
+    plan = state.get("plan") or {}
+    operations = plan.get("operations") or []
+    if (not operations or (state.get("geometry_guard") or {}).get("status") != "pass"
+            or any(not isinstance(op, dict)
+                   or op.get("type") not in ("spacing.adjust", "chart.resize")
+                   or _geometry_page(op) is None
+                   or op.get("path") not in (
+                       ["position", "x"], ["position", "y"],
+                       ["position", "width"], ["position", "height"])
+                   or op.get("old") == op.get("value")
+                   for op in operations)):
+        return result
+    touched = sorted({_geometry_page(op) for op in operations})
+    result["status"] = "unavailable"
+    result["affected_pages"] = touched
+    try:
+        # Only the baseline sealed during this run is eligible. A user-supplied
+        # historical bundle cannot substitute for a passed baseline capture.
+        baseline_path = Path(state["run_baseline_bundle"])
+        if not baseline_path.samefile(Path(run_dir) / "baseline-bundle"):
+            raise ValueError("baseline bundle is not this run's baseline")
+        capture = next(entry for entry in reversed(stages)
+                       if entry.get("stage") == "baseline_capture"
+                       and entry.get("status") == "pass")
+        ev = capture["evidence"]
+        baseline = verify_bundle(str(baseline_path), report=params["report_dir"])
+        if (ev["source_sha256"] != baseline["source_sha256"]
+                or baseline["source_sha256"] != state.get("source_sha256")
+                or authority["source_sha256"] == baseline["source_sha256"]
+                or file_digest(baseline_path / "capture-manifest.json") != ev["capture_manifest_sha256"]
+                or file_digest(Path(ev["renders"]) / "capture-manifest.json") != ev["capture_manifest_sha256"]):
+            raise ValueError("baseline source or capture-stage binding differs")
+        if (baseline["review_image_basis"] != "verified_canvas"
+                or authority["review_image_basis"] != "verified_canvas"
+                or baseline["lineage_status"] != "all_fresh"
+                or authority["lineage_status"] != "all_fresh"):
+            raise ValueError("exact current fresh canvas evidence unavailable")
+        before, after = baseline["review_images"], authority["review_images"]
+        if (not before or set(before) != set(after)
+                or not set(touched) <= set(before)
+                or any(before[page]["pixels"] != after[page]["pixels"] for page in before)):
+            raise ValueError("canvas inventories or dimensions differ")
+        identical = sorted(page for page in before
+                           if before[page]["sha256"] == after[page]["sha256"])
+        changed = sorted(set(before) - set(identical))
+        result.update({
+            "status": "canvas_bytes_changed" if changed else "no_visible_effect",
+            "baseline_source_sha256": baseline["source_sha256"],
+            "candidate_source_sha256": authority["source_sha256"],
+            "baseline_bundle_sha256": baseline["bundle_sha256"],
+            "candidate_bundle_sha256": authority["bundle_sha256"],
+            "identical_pages": identical, "changed_pages": changed,
+            "reason": ("different canvas bytes; actual improvement requires review"
+                       if changed else
+                       "all verified report canvases are byte-identical; geometry repair has no demonstrated visible effect"),
+        })
+    except (OSError, ValueError, TypeError, KeyError, StopIteration, AttributeError) as exc:
+        result["reason"] = str(exc) or "missing current baseline capture evidence"
+    return result
+
+
 def _handoff_stage(params: dict, state: dict, renders: str,
                    run_dir: Any, out: str, *,
                    run_id: str = "coordinator",
@@ -1595,6 +1671,16 @@ def _handoff_stage(params: dict, state: dict, renders: str,
                       evidence={"bundle": out, "manifest": bundle,
                                 "visual_acceptance": "blocked"})
 
+    render_progress = (
+        _geometry_render_progress(params, state, authority, effective_stages, Path(run_dir))
+        if cap_stage_name == "recapture" else {"status": "not_applicable"}
+    )
+    no_visible_effect = render_progress["status"] == "no_visible_effect"
+    # This is a conservative stop, not acceptance. Preserve candidate local
+    # QA and the capture receipt; do not pay for a review of unchanged pixels.
+    if no_visible_effect:
+        params = {**params, "reviewer": None, "specialist_provider": None}
+
     # Optional review must not prevent deterministic measurement. Resolve only
     # explicitly configured ports, after capture authority is established.
     record_doc: dict[str, Any] | None = None
@@ -1618,6 +1704,9 @@ def _handoff_stage(params: dict, state: dict, renders: str,
     else:
         if reviewer is None:
             review_error = (
+                "geometry candidate has no demonstrated visible effect; "
+                "inspect the candidate reload/capture or choose a different repair"
+                if no_visible_effect else
                 "no reviewer capability: visual acceptance blocked; "
                 "pass an explicit reviewer provider (--reviewer) or "
                 "use vqs request-review as a debugging escape hatch"
@@ -1687,6 +1776,7 @@ def _handoff_stage(params: dict, state: dict, renders: str,
     try:
         from vqs.visual.qa_orchestrator import run_visual_qa
 
+        measurement_work: dict[str, int] = {}
         qa_result = run_visual_qa(
             source,
             bundle_dir=out,
@@ -1695,6 +1785,7 @@ def _handoff_stage(params: dict, state: dict, renders: str,
             provider=specialist_provider,
             page_reviewer=page_port,
             _require_page_sweep_for_specialists=True,
+            _measurement_work=measurement_work,
             cache_path=str(Path(run_dir) / "review-cache.json"),
             allow_unresolved_model=True,
             _capture_binding={
@@ -1752,6 +1843,8 @@ def _handoff_stage(params: dict, state: dict, renders: str,
         "subject": "candidate" if cap_stage_name == "recapture" else "baseline",
         "visual_acceptance": qa_visual,
         "review_cache_stats": qa_result.get("review_cache_stats"),
+        "pixel_measurement_work": measurement_work,
+        "render_progress": render_progress,
     }
     state["visual_qa_runtime"] = visual_qa_summary
 
