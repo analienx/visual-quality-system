@@ -8,6 +8,7 @@ with the next caller-supplied variant — never by inventing edits.
 """
 from __future__ import annotations
 
+import copy
 import shutil
 from collections.abc import Callable
 
@@ -83,3 +84,40 @@ def run_rounds(plan_variants: list[dict], original: str,
         shutil.rmtree(candidate, ignore_errors=True)
     return {"verdict": "stopped", "reason": "rounds exhausted",
             "records": records}
+
+
+def compose_scalar_plans(first: dict, extension: dict) -> dict:
+    """Compose two ordered source-repair plans into one original-bound plan.
+
+    The second plan was measured on the first candidate. Only exact scalar
+    replacements are composable; do not infer missing old values or reorder
+    dependent operations. Coalesce successive writes to the same property
+    while retaining its original precondition. A type conflict fails closed.
+    The normal binder/executor and actual-candidate checks still govern replay.
+    """
+    allowed = {"spacing.adjust", "chart.resize", "container.padding.set", "typography.size"}
+    combined: dict[tuple, dict] = {}
+    for plan in (first, extension):
+        for op in plan["operations"]:
+            if (op["type"] not in allowed or "old" not in op or "value" not in op
+                    or type(op["old"]) not in (int,float,str)
+                    or type(op["value"]) is not type(op["old"])):
+                raise ValueError("non-composable repair operation")
+            key = (op["selector"]["page"], op["selector"]["visual"], tuple(op["path"]))
+            if key not in combined:
+                combined[key] = copy.deepcopy(op)
+                continue
+            prior = combined[key]
+            if (prior["type"] != op["type"] or prior["writes"] != op["writes"]
+                    or type(prior["value"]) is not type(op["old"])
+                    or prior["value"] != op["old"]):
+                raise ValueError("repair chain has conflicting preconditions")
+            prior["value"] = op["value"]
+            prior["reason"] = op["reason"]
+            if op.get("basis") == "policy_mandated":
+                prior["basis"] = "policy_mandated"
+    ops = [op for op in combined.values() if op["old"] != op["value"]]
+    result = copy.deepcopy(first)
+    result["operations"] = ops
+    result["write_targets"] = sorted({w for op in ops for w in op["writes"]})
+    return result

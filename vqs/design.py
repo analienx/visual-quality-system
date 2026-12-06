@@ -13,6 +13,7 @@ from vqs.pbir import source_digest
 from vqs.pipeline import repair_candidate, verify_candidate
 from vqs.premium import audit as premium_audit
 from vqs.repair.padding_repair import _title_findings, build_design_plan
+from vqs.repair.rounds import MAX_ROUNDS, compose_scalar_plans
 from vqs.repair.spacing_repair import (
     _compare_layout_maps,
     _finding_magnitude,
@@ -210,6 +211,10 @@ def compact_feedback(evidence, digest):
             "proposed", "source_verified_candidate"):
         summary["next"] = ("Bounded historical-pixel resize trial, not proven visual improvement. "
                            + summary["next"])
+    convergence = repair.get("convergence")
+    if convergence and repair["status"]=="source_verified_candidate":
+        summary["next"] = (f"Source repair passes: {convergence['accepted_rounds']}; "
+                           f"stop: {convergence['stop_reason']}. " + summary["next"])
     # Hard byte budget (including newline); do not silently omit decisions or
     # evidence status. Full details are still available from the same run.
     while len(_bytes(summary))+1 > BUDGET:
@@ -275,6 +280,244 @@ def _geometry_fallback(built, response):
     return reduced
 
 
+def _materialize_round(report, sha, built, audit, out, backend, number=1):
+    """Replay a cumulative plan from the immutable original; never promote."""
+    ops = built["plan"]["operations"]
+    run_id = "spacing" if number == 1 else f"spacing-{number}"
+    plan_path = out/("spacing-plan.json" if number == 1 else f"spacing-plan-round{number}.json")
+    with plan_path.open("xb") as f:
+        f.write(_bytes(built["plan"]))
+    candidate = out/("candidate" if number == 1 else f"candidate-round{number}")/report.name
+    candidate.parent.mkdir()
+    if source_digest(report) != sha:
+        raise ValueError("source changed before candidate repair")
+    response = repair_candidate(str(plan_path), str(report), str(candidate),
+                                run_root=str(out/"runs"), run_id=run_id,
+                                authoring_backend=backend)
+    refused_formatting = None
+    refused_op_type = None
+    if (number == 1 and response.get("verdict") == "blocked" and not candidate.exists()
+            and source_digest(report) == sha):
+        reduced = _geometry_fallback(built, response)
+        if reduced is not None:
+            refused_formatting = response
+            refused_op_type = ops[response["metadata_gate"]["operation_index"]]["type"]
+            built = reduced
+            ops = built["plan"]["operations"]
+            plan_path = out/("partial-formatting-plan.json" if any(op["type"]=="typography.size" for op in ops)
+                             else "partial-padding-plan.json" if any(op["type"]=="container.padding.set" for op in ops)
+                             else "geometry-plan.json")
+            with plan_path.open("xb") as f:
+                f.write(_bytes(built["plan"]))
+            response = repair_candidate(str(plan_path), str(report), str(candidate),
+                                        run_root=str(out/"runs"), run_id=run_id,
+                                        authoring_backend=backend)
+    applied = {"status": "repair_blocked", "repair_result": response,
+               "plan_file": plan_path.name}
+    if refused_formatting is not None:
+        applied["refused_formatting"] = refused_formatting
+        # Preserve the old field only for an actual padding refusal.
+        if refused_op_type == "container.padding.set":
+            applied["refused_padding"] = refused_formatting
+        applied["original_proposal_file"] = "spacing-plan.json"
+    if response["verdict"] == "pass":
+        verified = verify_candidate(run_root=str(out/"runs"),run_id=run_id)
+        applied["verification"] = verified
+        if verified["verdict"] == "pass":
+            candidate_sha = source_digest(candidate)
+            guard = compare_candidate_layout(report, candidate, baseline_sha256=sha,
+                candidate_sha256=candidate_sha,
+                touched_pages={op["selector"]["page"] for op in ops})
+            after = audit_report_spacing(candidate)
+            actual_layout = sum(f["category"] in ("outer_layout", "internal_padding")
+                                for f in after["findings"])
+            applied.update(geometry_guard=guard["status"], guard=guard, after=after,
+                           actual_layout_after=actual_layout,
+                           actual_total_spacing_after=after["finding_count"])
+            title_ok = True
+            if built["verification"].get("title_improvement_verified"):
+                old_titles = _title_findings(audit["findings"])
+                new_titles = _title_findings(after["findings"])
+                title_ok = (len(new_titles)==built["verification"]["title_finding_after"]
+                            and _compare_layout_maps(_finding_map(old_titles), _finding_map(new_titles),
+                                                     require_strict=True)[0])
+                applied.update(actual_title_after=len(new_titles),title_guard="pass" if title_ok else "fail")
+            # Actual source improvement must survive replay, including
+            # magnitude, not just the predicted count. A source-neutral
+            # historical-pixel trial is explicitly allowed to await render.
+            proof = built["verification"]
+            trial_only = (proof.get("render_guided_trial_count")
+                          and not proof["net_improvement_verified"]
+                          and not proof.get("title_improvement_verified"))
+            progress, reason = _source_progress(audit, after, require_complete=False,
+                                                require_strict=not trial_only)
+            applied["source_progress_guard"] = {"status":"pass" if progress else "fail",
+                                                "reason":reason}
+            if (progress and title_ok and guard["status"] == "pass" and after["source_sha256"] == candidate_sha
+                    and source_digest(candidate) == candidate_sha
+                    and actual_layout == built["verification"]["after_layout_finding_count"]):
+                applied.update(status="source_verified_candidate",
+                               candidate=candidate.relative_to(out).as_posix(),
+                               candidate_sha256=candidate_sha)
+    return built, applied
+
+
+def _repair_finding_map(audit):
+    return _finding_map([f for f in audit["findings"]
+                         if f["category"] in ("outer_layout", "internal_padding")
+                         or f.get("subtype") == "inconsistent_title_font_size"])
+
+
+def _source_progress(before, after, *, require_complete=True, require_strict=True):
+    """Pareto comparison; no trade of new regressions for a lower count."""
+    def unknown(audit):
+        return {p["page_id"]:p.get("invalid_geometry_count",0)
+                for p in audit["pages"]
+                if p["status"]=="unknown" or p.get("invalid_geometry_count")}
+    old_unknown, new_unknown = unknown(before), unknown(after)
+    if (before["fidelity_coverage"] != after["fidelity_coverage"]
+            or old_unknown != new_unknown
+            or (require_complete and (old_unknown or before["status"]=="unknown"
+                                      or after["status"]=="unknown"))):
+        return False, "incomplete_or_changed_source_coverage"
+    if not _compare_layout_maps(_finding_map(before["findings"]),
+                                _finding_map(after["findings"]))[0]:
+        return False, "source_regression"
+    if not _compare_layout_maps(_repair_finding_map(before),
+                                _repair_finding_map(after), require_strict=require_strict)[0]:
+        return False, "no_measured_progress"
+    return True, None
+
+
+def _plan_key(plan):
+    return hashlib.sha256(_bytes(sorted(
+        [(op["selector"]["page"], op["selector"]["visual"], op["path"], op["old"], op["value"])
+         for op in plan["operations"]], key=lambda x: (x[0],x[1],str(x[2]))))).hexdigest()
+
+
+def _cumulative_plan(best, extension):
+    result = copy.deepcopy(best)
+    plan = compose_scalar_plans(best["plan"], extension["plan"])
+    result["plan"] = plan
+    result["held"] = extension["held"]
+    result.pop("geometry_fallback", None)
+    ops = plan["operations"]
+    proof = result["verification"]
+    next_proof = extension["verification"]
+    proof.update(after_layout_finding_count=next_proof["after_layout_finding_count"],
+                 net_improvement_verified=bool(proof["net_improvement_verified"]
+                                              or next_proof["net_improvement_verified"]),
+                 affected_pages=sorted({op["selector"]["page"] for op in ops}),
+                 advisory_edit_count=sum(op.get("basis")!="policy_mandated" for op in ops),
+                 policy_mandated_edit_count=sum(op.get("basis")=="policy_mandated" for op in ops),
+                 no_edits_applied=not ops)
+    if any(op["type"]=="typography.size" for op in ops):
+        initial_titles = len(_title_findings(result["audit"]["findings"]))
+        final_titles = next_proof.get("title_finding_after",len(_title_findings(extension["audit"]["findings"])))
+        proof.update(title_finding_before=initial_titles,title_finding_after=final_titles,
+                     title_improvement_verified=final_titles<initial_titles)
+    result["edits"] = [{"op":op["type"],"page":op["selector"]["page"],
+                        "visual":op["selector"]["visual"],"path":op["path"],
+                        "old":op["old"],"new":op["value"],"basis":op.get("basis","advisory"),
+                        "reason":op["reason"]} for op in ops]
+    return result
+
+
+def _converge(report, sha, audit, best, applied, out, backend, *, intent_contract):
+    """Bounded monotonic repair search, retaining the last proven candidate.
+
+    Replan only against a verified candidate. Each replay must pass the
+    original-bound pipeline AND improve upon the last accepted state.
+    No screenshots, provider calls, semantic changes or owner rebindings.
+    """
+    records = [{"round":1,"status":applied["status"],"plan":applied.get("plan_file"),
+                "candidate_sha256":applied.get("candidate_sha256")}]
+    accepted = int(applied["status"] == "source_verified_candidate")
+    reason = "initial_repair_blocked"
+    seen_plans = {_plan_key(best["plan"])}
+    seen_sources = {sha, applied.get("candidate_sha256")}
+    if accepted:
+        if best["verification"].get("render_guided_trial_count"):
+            reason = "render_required"
+        elif intent_contract is not None:
+            reason = "owner_intent_bound"
+        elif applied.get("refused_formatting"):
+            reason = "metadata_refusal"
+        else:
+            for number in range(2, MAX_ROUNDS+1):
+                previous = out/applied["candidate"]
+                previous_sha = applied["candidate_sha256"]
+                previous_audit = applied["after"]
+                if source_digest(report)!=sha or source_digest(previous)!=previous_sha:
+                    raise ValueError("accepted source changed during convergence")
+                if not _repair_finding_map(previous_audit):
+                    reason = "no_supported_findings"
+                    break
+                try:
+                    extension = build_design_plan(previous)
+                    if extension["source_sha256"] != previous_sha:
+                        raise ValueError("stale continuation plan")
+                    if not extension["plan"]["operations"]:
+                        # Held findings now describe the selected candidate,
+                        # rather than defects superseded by earlier rounds.
+                        best["held"] = extension["held"]
+                        reason = "no_supported_repairs"
+                        break
+                    if not (extension["verification"]["net_improvement_verified"]
+                            or extension["verification"].get("title_improvement_verified")):
+                        reason = "no_predicted_progress"
+                        break
+                    proposal = _cumulative_plan(best,extension)
+                    key = _plan_key(proposal["plan"])
+                    if not proposal["plan"]["operations"] or key in seen_plans:
+                        reason = "repeated_plan"
+                        break
+                    seen_plans.add(key)
+                    candidate_plan, attempt = _materialize_round(
+                        report,sha,proposal,audit,out,backend,number)
+                except (OSError,ValueError,TypeError,KeyError,RuntimeError) as exc:
+                    records.append({"round":number,"status":"blocked","reason":type(exc).__name__})
+                    reason = "continuation_blocked"
+                    break
+                record = {"round":number,"status":attempt["status"],
+                          "plan":attempt.get("plan_file"),
+                          "candidate_sha256":attempt.get("candidate_sha256")}
+                records.append(record)
+                if attempt["status"]!="source_verified_candidate":
+                    record["evidence"] = attempt
+                    reason = "continuation_blocked"
+                    break
+                if attempt["candidate_sha256"] in seen_sources:
+                    reason = "repeated_source"
+                    record["status"] = "rejected"
+                    break
+                improved, why = _source_progress(previous_audit,attempt["after"])
+                if improved:
+                    # Cumulative safeguards prevent slow erosion of original
+                    # hierarchy and verify the actual transition, not just totals.
+                    transition = compare_candidate_layout(
+                        previous,out/attempt["candidate"],baseline_sha256=previous_sha,
+                        candidate_sha256=attempt["candidate_sha256"],
+                        touched_pages=set(extension["verification"]["affected_pages"]))
+                    improved = transition["status"]=="pass"
+                    why = None if improved else "transition_geometry_regression"
+                    record["transition_guard"] = transition
+                if not improved:
+                    reason = why
+                    record.update(status="rejected",reason=why,evidence=attempt)
+                    break
+                seen_sources.add(attempt["candidate_sha256"])
+                best,applied = candidate_plan,attempt
+                accepted += 1
+                reason = "round_limit"
+    if accepted and (source_digest(report)!=sha
+                     or source_digest(out/applied["candidate"])!=applied["candidate_sha256"]):
+        raise ValueError("accepted source changed during convergence")
+    applied["convergence"] = {"accepted_rounds":accepted,"stop_reason":reason,
+                              "attempts":records,"max_rounds":MAX_ROUNDS}
+    return best,applied
+
+
 def probe(source, out, *, repair=False, backend="microsoft",
           bundle_dir=None, regions_dir=None, intent_contract=None):
     if not isinstance(repair, bool):
@@ -335,83 +578,25 @@ def probe(source, out, *, repair=False, backend="microsoft",
     if ops:
         if status != "proposed":
             raise ValueError("unverified spacing proposal")
-        plan_path = out/"spacing-plan.json"
-        with plan_path.open("xb") as f:
-            f.write(_bytes(built["plan"]))
         if repair:
-            candidate = out/"candidate"/report.name
-            candidate.parent.mkdir()
-            if source_digest(report) != sha:
-                raise ValueError("source changed before candidate repair")
-            response = repair_candidate(str(plan_path), str(report), str(candidate),
-                                        run_root=str(out/"runs"), run_id="spacing",
-                                        authoring_backend=backend)
-            refused_formatting = None
-            refused_op_type = None
-            if (response.get("verdict") == "blocked" and not candidate.exists()
-                    and source_digest(report) == sha):
-                reduced = _geometry_fallback(built, response)
-                if reduced is not None:
-                    refused_formatting = response
-                    refused_op_type = ops[response["metadata_gate"]["operation_index"]]["type"]
-                    built = reduced
-                    ops = built["plan"]["operations"]
-                    qa["spacing_repair_plan"] = built
-                    plan_path = out/("partial-formatting-plan.json" if any(op["type"]=="typography.size" for op in ops)
-                                     else "partial-padding-plan.json" if any(op["type"]=="container.padding.set" for op in ops)
-                                     else "geometry-plan.json")
-                    with plan_path.open("xb") as f:
-                        f.write(_bytes(built["plan"]))
-                    response = repair_candidate(str(plan_path), str(report), str(candidate),
-                                                run_root=str(out/"runs"), run_id="spacing",
-                                                authoring_backend=backend)
-            applied = {"status": "repair_blocked", "repair_result": response,
-                       "plan_file": plan_path.name}
-            if refused_formatting is not None:
-                applied["refused_formatting"] = refused_formatting
-                # Preserve the old field only for an actual padding refusal.
-                if refused_op_type == "container.padding.set":
-                    applied["refused_padding"] = refused_formatting
-                applied["original_proposal_file"] = "spacing-plan.json"
-            if response["verdict"] == "pass":
-                verified = verify_candidate(run_root=str(out/"runs"),run_id="spacing")
-                applied["verification"] = verified
-                if verified["verdict"] == "pass":
-                    candidate_sha = source_digest(candidate)
-                    guard = compare_candidate_layout(report, candidate, baseline_sha256=sha,
-                        candidate_sha256=candidate_sha,
-                        touched_pages={op["selector"]["page"] for op in ops})
-                    after = audit_report_spacing(candidate)
-                    actual_layout = sum(f["category"] in ("outer_layout", "internal_padding")
-                                        for f in after["findings"])
-                    applied.update(geometry_guard=guard["status"], guard=guard, after=after,
-                                   actual_layout_after=actual_layout,
-                                   actual_total_spacing_after=after["finding_count"])
-                    title_ok = True
-                    if built["verification"].get("title_improvement_verified"):
-                        old_titles = _title_findings(audit["findings"])
-                        new_titles = _title_findings(after["findings"])
-                        title_ok = (len(new_titles)==built["verification"]["title_finding_after"]
-                                    and _compare_layout_maps(_finding_map(old_titles), _finding_map(new_titles),
-                                                             require_strict=True)[0])
-                        applied.update(actual_title_after=len(new_titles),title_guard="pass" if title_ok else "fail")
-                    if (title_ok and guard["status"] == "pass" and after["source_sha256"] == candidate_sha
-                            and source_digest(candidate) == candidate_sha
-                            and actual_layout == built["verification"]["after_layout_finding_count"]):
-                        applied.update(status="source_verified_candidate",
-                                       candidate=candidate.relative_to(out).as_posix(),
-                                       candidate_sha256=candidate_sha)
-                        # Story decisions remain pinned to the original; refresh
-                        # only the cheap source design preflight on the candidate.
-                        if intent_contract is None:
-                            premium = premium_audit(str(candidate))
-                            premium_subject = "candidate"
-                            if premium["source_sha256"] != candidate_sha:
-                                raise ValueError("candidate changed during design preflight")
-                        # Never rebind an owner-supplied source contract to a
-                        # different candidate implicitly.
+            built, applied = _materialize_round(report,sha,built,audit,out,backend)
+            built, applied = _converge(report,sha,audit,built,applied,out,backend,
+                                       intent_contract=intent_contract)
+            qa["spacing_repair_plan"] = built
+            if applied["status"]=="source_verified_candidate" and intent_contract is None:
+                candidate = out/applied["candidate"]
+                premium = premium_audit(str(candidate))
+                premium_subject = "candidate"
+                if premium["source_sha256"] != applied["candidate_sha256"]:
+                    raise ValueError("candidate changed during design preflight")
+        else:
+            with (out/"spacing-plan.json").open("xb") as f:
+                f.write(_bytes(built["plan"]))
     if source_digest(report) != sha:
         raise ValueError("original changed during design probe")
+    if (applied["status"]=="source_verified_candidate"
+            and source_digest(out/applied["candidate"])!=applied["candidate_sha256"]):
+        raise ValueError("selected candidate changed before final evidence")
     evidence = {"visual_qa": qa, "story_triage": story, "premium": premium,
                 "premium_subject": premium_subject, "rendered_qa": rendered, "spacing_repair": applied}
     # The full source audit is shared with the plan. Serialize it once.
