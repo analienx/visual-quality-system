@@ -419,7 +419,7 @@ def _compare_page(page: str, base: tuple, cand: tuple,
     return result
 
 
-def _pixel_signal_vector(result: dict[str, Any]) -> dict[tuple[str, str], float] | None:
+def _pixel_signal_vector(result: dict[str, Any], visual_type: str | None = None) -> dict[tuple[str, str], float] | None:
     """Compare like-for-like measured signals, never substitute a beauty score."""
     if result["status"] in ("unknown", "not_applicable"):
         return None
@@ -435,33 +435,53 @@ def _pixel_signal_vector(result: dict[str, Any]) -> dict[tuple[str, str], float]
                 if f.get(axis):
                     signals[kind, axis] = 1.0
         elif kind == "unbalanced_visual_padding_review":
-            skew = [abs(metrics["left_margin_fraction"]-metrics["right_margin_fraction"]),
-                    abs(metrics["top_margin_fraction"]-metrics["bottom_margin_fraction"])]
+            skew = {"horizontal":abs(metrics["left_margin_fraction"]-metrics["right_margin_fraction"]),
+                    "vertical":abs(metrics["top_margin_fraction"]-metrics["bottom_margin_fraction"])}
             left,right = metrics.get("body_left_margin_fraction"),metrics.get("body_right_margin_fraction")
             if left is not None and right is not None:
-                skew.append(abs(left-right))
+                skew["body_horizontal"] = abs(left-right)
             if metrics.get("title_to_body_gap_fraction") is not None:
-                skew.append(metrics["title_to_body_gap_fraction"])
-            signals[kind, ""] = max(skew)
+                skew["title_body_gap"] = metrics["title_to_body_gap_fraction"]
+            # Keep material components under the detector's own native
+            # visual-type threshold, not an arbitrary global maximum.
+            from .pixel_quality import _is_cartesian_or_table
+            limit = .22 if visual_type and _is_cartesian_or_table(visual_type.casefold()) else .40
+            for axis, value in skew.items():
+                if axis in ("body_horizontal", "title_body_gap") and limit != .22:
+                    continue
+                if value>limit:
+                    signals[kind,axis] = value
         elif kind == "low_rendered_contrast_review":
             signals[kind, ""] = float(metrics["low_contrast_fraction"])
         elif kind == "table_trailing_dead_space_review":
             signals[kind, ""] = float(metrics["right_margin_fraction"])
+        elif kind == "content_budget_violation":
+            signals[kind,str(f["budget"])] = abs(float(f["measured"])-float(f["limit"]))
         else:
             signals[kind, ""] = 1.0
     return signals
 
 
-def _signal_delta(before: dict, after: dict) -> dict[str, int] | None:
-    a,b = _pixel_signal_vector(before),_pixel_signal_vector(after)
+def _signal_changes(before: dict, after: dict, visual_type: str | None = None) -> list[dict] | None:
+    a,b = _pixel_signal_vector(before,visual_type),_pixel_signal_vector(after,visual_type)
     if a is None or b is None:
         return None
-    common = a.keys() & b.keys()
-    # Ignore tiny metric jitter. Side/axis identity changes are not a
-    # reduction just because the aggregate count stayed the same.
-    return {"new":len(b.keys()-a.keys()), "cleared":len(a.keys()-b.keys()),
-            "worsened":sum(b[k]>a[k]+.02 for k in common),
-            "reduced":sum(a[k]>b[k]+.02 for k in common)}
+    changes = []
+    for key in sorted(a.keys() | b.keys()):
+        old,new = a.get(key),b.get(key)
+        direction = ("new" if old is None else "cleared" if new is None else
+                     "worsened" if new>old+.02 else "reduced" if old>new+.02 else None)
+        if direction:
+            changes.append({"kind":key[0],"scope":key[1],"before":old,"after":new,"change":direction})
+    return changes
+
+
+def _signal_delta(before: dict, after: dict) -> dict[str, int] | None:
+    changes = _signal_changes(before,after)
+    if changes is None:
+        return None
+    return {k:sum(c["change"]==k for c in changes)
+            for k in ("new","cleared","worsened","reduced")}
 
 
 def _crop_from_canvas(frame: tuple, rect: tuple[int,int,int,int]) -> bytes:
@@ -473,7 +493,7 @@ def _crop_from_canvas(frame: tuple, rect: tuple[int,int,int,int]) -> bytes:
 
 
 def _observed_quality_delta(page, base, cand, entry, base_rects, cand_rects,
-                            base_report, cand_report, sx, sy, budget):
+                            base_report, cand_report, sx, sy, budget, observations=None):
     """Reuse decoded captures. Compare changed native crops within a hard budget.
 
     This is diagnostic only: row-count equality is not answer/interaction
@@ -485,6 +505,10 @@ def _observed_quality_delta(page, base, cand, entry, base_rects, cand_rects,
 
     if not entry["pixels_changed"] or entry["pixels_unexplained"]:
         return None
+    observations = [] if observations is None else observations
+
+    def record(vid, status, delta=None):
+        observations.append({"page":page,"visual":vid,"status":status,**(delta or {})})
     limit = tuple(entry["canvas_pixels"])
     x0,y0,x1,y1 = entry["changed_box"]
     edited = set(entry["edited_visuals"])
@@ -496,48 +520,64 @@ def _observed_quality_delta(page, base, cand, entry, base_rects, cand_rects,
         if old is None or new is None:
             if vid in edited:
                 skipped += 1
+                record(vid, "unmeasured")
             continue
         boxes = [_scaled_box(box,sx,0,limit,scale_y=sy) for box in (old,new)]
-        if not any(a<=x1 and b<=y1 and c>x0 and d>y0 for a,b,c,d in boxes):
+        if vid not in edited and not any(a<=x1 and b<=y1 and c>x0 and d>y0 for a,b,c,d in boxes):
             continue
         # Clamped/partially off-canvas targets are not comparable crops.
         if any(box["x"]<0 or box["y"]<0 or (box["x"]+box["width"])*sx>limit[0]
                or (box["y"]+box["height"])*sy>limit[1] for box in (old,new)):
             skipped += 1
+            record(vid, "unmeasured")
             continue
         dims = [(c-a,d-b) for a,b,c,d in boxes]
         if any(min(w,h)<24 for w,h in dims):
             skipped += 1
+            record(vid, "unmeasured")
             continue
         cost = sum(w*h for w,h in dims)
-        if budget["pairs"]<=0 or cost>budget["pixels"]:
+        if cost>1_500_000 or ("scan_pixels" in budget and cost>budget["scan_pixels"]):
             skipped += 1
+            record(vid, "unmeasured")
             continue
         try:
+            if "scan_pixels" in budget:
+                budget["scan_pixels"] -= cost
+            one,two = [_crop_from_canvas(frame,box) for frame,box in zip((base,cand),boxes,strict=True)]
+            if dims[0]==dims[1] and base[3]==cand[3] and one==two:
+                unchanged += 1
+                record(vid,"unchanged")
+                continue
             docs = [_read_padding_source(report,page,vid) for report in (base_report,cand_report)]
             kinds = [doc.get("visual",{}).get("visualType") for doc in docs]
             if (not isinstance(kinds[0],str) or kinds[0]!=kinds[1]
                     or kinds[0].casefold() not in PADDING_NATIVE_TYPES
                     or any(doc.get("parentGroupName") or doc.get("isHidden") for doc in docs)):
                 skipped += 1
+                record(vid, "unmeasured")
                 continue
-            one,two = [_crop_from_canvas(frame,box) for frame,box in zip((base,cand),boxes,strict=True)]
-            if dims[0]==dims[1] and base[3]==cand[3] and one==two:
-                unchanged += 1
+            if budget["pairs"]<=0 or cost>budget["pixels"]:
+                skipped += 1
+                record(vid,"unmeasured")
                 continue
             budget["pairs"] -= 1
             budget["pixels"] -= cost
             results = [inspect_pixels(raw,w,h,frame[3],visual_type=kinds[0])
                        for raw,(w,h),frame in zip((one,two),dims,(base,cand),strict=True)]
-            delta = _signal_delta(*results)
-            if delta is None:
+            changes = _signal_changes(*results,visual_type=kinds[0])
+            if changes is None:
                 skipped += 1
+                record(vid, "unmeasured")
                 continue
             measured += 1
+            delta = {k:sum(c["change"]==k for c in changes) for k in counts}
+            record(vid,"measured",{**delta,"signals":changes})
             for key,val in delta.items():
                 counts[key] += val
         except (OSError,ValueError,TypeError,KeyError,RuntimeError,ArithmeticError):
             skipped += 1
+            record(vid,"unmeasured")
     if not (measured or skipped or unchanged):
         return None
     return (f"observed native-crop signals (state parity unproven): {measured} measured, "
@@ -597,20 +637,31 @@ def compare_renders(baseline_renders: str | Path, candidate_renders: str | Path,
         raise ComparisonBlocked(f"capture scale differs ({base_scale} vs {cand_scale})")
     if baseline_inventory != candidate_inventory:
         raise ComparisonBlocked("PBIR canvas differs between source page inventories")
+    from .candidate import controlled_context, select_candidate, source_scope
+
+    scope = source_scope(baseline_report, candidate_report,
+                         base_manifest["source_sha256"],cand_manifest["source_sha256"])
+    controlled = (scope["status"]=="presentation_only"
+                  and controlled_context(base_manifest,cand_manifest,pages,set(scope["pages"]),
+                                         reports=(baseline_report,candidate_report)))
     changed_visuals = _changed_visuals(baseline_report, candidate_report, pages)
     base_rects = _rects(baseline_report)
     cand_rects = _rects(candidate_report)
 
     page_results = []
+    observations = []
     # The diagnostic comparison never requires additional captures or crops
     # on disk. Limit analysis to changed regions, globally across the report.
-    quality_budget = {"pairs":8, "pixels":1_500_000}
+    quality_budget = {"pairs":8, "pixels":1_500_000, "scan_pixels":4_000_000}
     for page in pages:
         base_image, base_hash = base_files[page]
         cand_image, cand_hash = cand_files[page]
         page_canvas = baseline_inventory[page]
         base = _canvas_window(base_image, page_canvas, f"baseline/{page}", base_hash)
-        cand = _canvas_window(cand_image, page_canvas, f"candidate/{page}", cand_hash)
+        # Both raw files were independently hash-verified above. Identical
+        # bytes at identical source canvas size require only one decode.
+        cand = base if cand_hash == base_hash else _canvas_window(
+            cand_image, page_canvas, f"candidate/{page}", cand_hash)
         b_cw, b_ch = base[0]["crop"][2], base[0]["crop"][3]
         c_cw, c_ch = cand[0]["crop"][2], cand[0]["crop"][3]
         try:
@@ -651,7 +702,8 @@ def compare_renders(baseline_renders: str | Path, candidate_renders: str | Path,
                 f"{entry['pixels_changed']} pixel(s) changed although no "
                 "visual on this page was edited")
         signal_note = _observed_quality_delta(page,base,cand,entry,base_rects,cand_rects,
-                                               baseline_report,candidate_report,b_sx,b_sy,quality_budget)
+                                               baseline_report,candidate_report,b_sx,b_sy,quality_budget,
+                                               observations)
         if signal_note:
             entry["reason"] += "; " + signal_note
         page_results.append(entry)
@@ -667,6 +719,7 @@ def compare_renders(baseline_renders: str | Path, candidate_renders: str | Path,
     # result pointing at stale evidence. Recheck the complete inventories.
     _capture_files(baseline_renders, base_manifest, set(baseline_inventory), "baseline")
     _capture_files(candidate_renders, cand_manifest, set(candidate_inventory), "candidate")
+    decision = select_candidate(scope,page_results,observations,controlled)
     verdict = "blocked"
     return {
         "schema": SCHEMA,
@@ -682,7 +735,9 @@ def compare_renders(baseline_renders: str | Path, candidate_renders: str | Path,
         "note": ("Data parity and interaction scope are unproven: matching "
                  "row-count probes do not prove equal report answers. Page "
                  "results describe pixel differences only, not data-bound "
-                 "regression or independent G2/G4 review or owner G6."),
+                 "regression or independent G2/G4 review or owner G6. "
+                 f"Design next action: {decision['action']}; {decision['reason']}. "
+                 "This is candidate-review guidance, not acceptance."),
     }
 
 
