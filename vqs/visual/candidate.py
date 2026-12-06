@@ -296,6 +296,18 @@ def select_candidate(scope: dict, pages: list[dict], observations: list[dict], c
         return action("hold_candidate", scope["reason"])
     if not controlled:
         return action("hold_candidate", "data/default-state comparison receipts incomplete or inconsistent")
+    return select_observed_candidate(scope, pages, observations, source_improved=source_improved)
+
+
+def select_observed_candidate(scope: dict, pages: list[dict], observations: list[dict],
+                              *, source_improved=False) -> dict:
+    """Rank observed pixels only; caller separately establishes authority."""
+    def action(name, reason):
+        return {"action":name,"reason":reason}
+    if scope["status"] in ("protected_change", "regression"):
+        return action("retain_baseline", scope["reason"])
+    if scope["status"]!="presentation_only" or not pages:
+        return action("hold_candidate", "presentation scope or page evidence incomplete")
     if any(p["pixels_unexplained"] for p in pages):
         return action("retain_baseline", "unexplained rendered differences; inspect before retrying")
     if not any(p["pixels_changed"] for p in pages):

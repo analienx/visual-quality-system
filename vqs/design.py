@@ -225,6 +225,11 @@ def compact_feedback(evidence, digest):
         summary["coverage"]["native_render"] = (
             "compared" if runtime.get("attempts") and any(a.get("comparison") for a in runtime["attempts"])
             else "baseline_only" if runtime.get("baseline_ready") else "blocked")
+        scoped = runtime.get("scoped_review", {})
+        recommendation = scoped.get("pixel_recommendation")
+        if recommendation:
+            # Compact machine-readable guidance; never a release verdict.
+            summary["rendered"]["scoped_recommendation"] = recommendation["action"]
         if selected:
             summary["next"] = ("Render comparison prefers the selected candidate for review; "
                                f"{runtime['stop_reason']}. Inspect local comparison evidence and owner options. "
@@ -241,10 +246,20 @@ def compact_feedback(evidence, digest):
                              f"{obs['unexplained_pages']} unexplained page(s), {obs['unmeasured_visuals']} unmeasured visual(s). "
                              f"{obs['observed_pages']} page(s) compared; {obs['unobserved_pages']} not compared. "
                              "Inspect local candidate comparison; visual-state parity unproven. No automatic retry or promotion.")
+            if obs.get("pixel_recommendation"):
+                summary["next"] = ("Observed-pixel recommendation: "
+                                   + obs["pixel_recommendation"]["reason"] + ". "
+                                   + summary["next"])
         elif runtime.get("status") == "blocked" or runtime.get("attempts"):
             summary["verdict"] = "blocked"
             summary["next"] = (f"Rendered loop stopped: {runtime['stop_reason']}. "
                                "No rendered winner established; inspect local evidence. Original preserved.")
+            if runtime.get("scoped_review"):
+                obs=runtime["scoped_review"]
+                summary["coverage"]["native_render"]="compared_review_only"
+                summary["next"] += (" Observed-pixel recommendation: "
+                                    + obs["pixel_recommendation"]["reason"]
+                                    + ". Visual-state parity unproven; rejected candidate remains private.")
             if repair["status"]=="source_verified_candidate":
                 summary["next"] += " Source-verified candidate retained; native comparison not established."
             if runtime["stop_reason"] in ("snapshot_budget_exceeded","snapshot_storage_mode_unsupported"):
@@ -589,6 +604,8 @@ def _render_converge(report, sha, audit, built, applied, out, backend, session, 
         # Retain the source candidate and sealed plan only as private
         # attempt evidence; do not return it as the rendered winner.
         runtime.update(stop_reason=action,source_candidate=applied)
+        if first.get("scoped_review"):
+            runtime["scoped_review"]=first["scoped_review"]
         return built,{"status":"repair_blocked","plan_file":applied["plan_file"],
                       "render_loop":runtime},None
     runtime.update(status="review_preferred",selected_subject="candidate",stop_reason="render_budget")

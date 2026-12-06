@@ -136,7 +136,7 @@ def test_native_mode_requires_explicit_repair(tmp_path):
     assert not (tmp_path/"private").exists()
 
 
-@pytest.mark.parametrize("scenario",["row_snapshot","multi_generation","nine_visuals","literal_page","scoped_large","scoped_pair","scoped_mismatch"])
+@pytest.mark.parametrize("scenario",["row_snapshot","multi_generation","nine_visuals","literal_page","scoped_large","scoped_pair","scoped_mismatch","scoped_same","scoped_outside"])
 def test_render_session_real_capture_planner_and_calibrated_comparison(tmp_path,monkeypatch,scenario):
     """Actual capture, bundle, region and comparison code; synthetic runtime ports.
 
@@ -217,13 +217,16 @@ def test_render_session_real_capture_planner_and_calibrated_comparison(tmp_path,
     def png(page):
         samples=bytearray(b"\xff"*(640*480*3))
         # Two content bands within the visual. Candidate moves one edge inwards.
-        right=195 if ((active["report"]==candidate and page in edited)
+        right=195 if ((active["report"]==candidate and page in edited and scenario!="scoped_same")
                       or (active["report"]==second and page in ("p1","p2"))) else 215
         for y in range(35,110):
             for x in range(35,right):
                 if y<55 or y>=75:
                     index=(y*640+x)*3
                     samples[index:index+3]=b"\x20\x50\x90"
+        if scenario=="scoped_outside" and active["report"]==candidate and page in edited:
+            index=(300*640+300)*3
+            samples[index:index+3]=b"\x00\x00\x00"
         return _encode_crop(bytes(samples),640,480,3)
 
     def bridge(args,timeout):
@@ -294,12 +297,17 @@ def test_render_session_real_capture_planner_and_calibrated_comparison(tmp_path,
     assert requests==fresh
     assert result["comparison"]["verdict"]=="blocked"
     if scenario.startswith("scoped_"):
-        assert result["decision"]["action"]=="review_scoped_candidate",result
+        expected_action={"scoped_same":"stop_no_visible_effect",
+                         "scoped_outside":"retain_baseline"}.get(scenario,"review_scoped_candidate")
+        assert result["decision"]["action"]==expected_action,result
+        expected_pixel={"scoped_same":"stop_no_visible_effect",
+                        "scoped_outside":"retain_baseline"}.get(scenario,"prefer_candidate_for_review")
+        assert result["scoped_review"]["pixel_recommendation"]["action"]==expected_pixel,result
         assert session.report==original
         assert result["scoped_review"]["observed_questions"]==1
         assert not result["comparison_details"]["controlled_context"]
         assert result["capture"]["carried_pages"]==0
-        assert "review_scoped_candidate" in result["comparison"]["note"]
+        assert expected_action in result["comparison"]["note"]
         assert result["scoped_review"]["observed_pages"]==1
         assert result["scoped_review"]["unobserved_pages"]==2
         observation=out/result["observation"]
@@ -394,7 +402,13 @@ def test_budget_block_retains_source_candidate_without_render_retry(tmp_path,mon
     assert source_digest(report)==sha
 
 
-def test_scoped_review_returns_candidate_without_second_attempt(tmp_path,monkeypatch):
+@pytest.mark.parametrize("recommendation,action",[
+    ("prefer_candidate_for_review","review_scoped_candidate"),
+    ("hold_candidate","review_scoped_candidate"),
+    ("retain_baseline","retain_baseline"),
+    ("stop_no_visible_effect","stop_no_visible_effect"),
+])
+def test_scoped_review_returns_candidate_without_second_attempt(tmp_path,monkeypatch,recommendation,action):
     report=_fixture(tmp_path)
     sha=source_digest(report)
     class Session:
@@ -403,20 +417,32 @@ def test_scoped_review_returns_candidate_without_second_attempt(tmp_path,monkeyp
         def prepare(self,**kwargs):
             return None
         def compare(self,*args,**kwargs):
-            result={"decision":{"action":"review_scoped_candidate"},
+            result={"decision":{"action":action},
                     "comparison":{"verdict":"blocked"},
                     "scoped_review":{"observed_questions":1,"unique_questions":2,
                                      "unsupported_visuals":3,"cleared":1,"reduced":0,
                                      "new":0,"worsened":0,"unexplained_pages":0,"unmeasured_visuals":0,
-                                     "observed_pages":1,"unobserved_pages":0}}
+                                     "observed_pages":1,"unobserved_pages":0,
+                                     "pixel_recommendation":{"action":recommendation,
+                                                             "reason":"observed pixels only"}}}
             self.attempts.append(result)
             assert len(self.attempts)==1
             return result
     monkeypatch.setattr(design_runtime,"RenderSession",Session)
     result=design.probe(report,tmp_path/"private",repair=True,backend="direct",desktop=True)
-    assert result["outcome"]=="source_verified_candidate" and result["verdict"]=="blocked"
+    assert result["verdict"]=="blocked"
     assert result["coverage"]["native_render"]=="compared_review_only"
-    assert result["rendered"]["current_candidate_rendered"]
-    assert result["details"]["candidate"] is not None
-    assert "1/2 independent answers" in result["next"]
+    assert result["coverage"]["acceptance"]=="not_established"
+    assert result["rendered"]["scoped_recommendation"]==recommendation
+    assert "observed pixels only" in result["next"]
+    if action=="review_scoped_candidate":
+        assert result["outcome"]=="source_verified_candidate"
+        assert result["rendered"]["current_candidate_rendered"]
+        assert result["details"]["candidate"] is not None
+        assert "1/2 independent answers" in result["next"]
+    else:
+        assert result["outcome"]=="repair_blocked"
+        assert not result["rendered"]["current_candidate_rendered"]
+        assert result["details"]["candidate"] is None
+        assert action in result["next"]
     assert source_digest(report)==sha

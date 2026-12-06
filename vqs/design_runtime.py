@@ -13,7 +13,7 @@ from .evidence import digest
 from .pbir import source_digest
 from .repair.runtime import LocalBridgePort, open_candidate_instance, reload_instance
 from .review.bundle import pack, verify
-from .visual.candidate import controlled_context, source_scope
+from .visual.candidate import controlled_context, select_observed_candidate, source_scope
 from .visual.compare import _compare_renders
 
 MAX_RENDER_CANDIDATES = 2
@@ -296,14 +296,24 @@ class RenderSession:
                     **signals,
                     "authority":"independent unfiltered answers and observed pixels only",
                 }
-                # No automatic winner, even on favorable measured deltas.
-                details["decision"]={"action":"review_scoped_candidate",
-                                     "reason":"bounded independent answers match; visual query and interaction parity unproven"}
+                # Scoped pixel guidance does not establish analytical parity.
+                observed = select_observed_candidate(
+                    details["scope"], result["pages"], observations,
+                    source_improved=source_improved)
+                attempt["scoped_review"]["pixel_recommendation"] = observed
+                action = {
+                    "retain_baseline": "retain_baseline",
+                    "stop_no_visible_effect": "stop_no_visible_effect",
+                    "hold_candidate": "review_scoped_candidate",
+                    "prefer_candidate_for_review": "review_scoped_candidate",
+                }[observed["action"]]
+                details["decision"]={"action":action,
+                                     "reason":observed["reason"] + "; visual query and interaction parity unproven"}
                 result["note"]=(
                     "Independent unfiltered answer probes match within observed scope. "
                     "Actual visual queries, live model equivalence and interaction parity remain unproven. "
                     "Page results describe observed pixel differences, not data-bound regression. "
-                    "Design next action: review_scoped_candidate. No acceptance or promotion.")
+                    f"Design next action: {action}; {observed['reason']}. No acceptance or promotion.")
             if partial:
                 attempt.update(observation=bundle.relative_to(self.out).as_posix(),
                                observation_sha256=info["observation_sha256"])
