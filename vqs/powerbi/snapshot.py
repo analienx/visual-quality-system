@@ -1,0 +1,208 @@
+"""Bounded local data-content evidence for opt-in design comparison.
+
+No data leaves the local modeling port; retain only checksums, never row
+payloads. Import-only, default scope, complete table/column coverage or
+refuse. This proves observed table contents, NOT rendered query answers,
+live DAX metadata equivalence, or interaction state.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+from datetime import UTC, datetime
+from pathlib import Path
+
+from ..capture_plan import SNAPSHOT_ATTESTATION_SCHEMA, is_link_or_junction
+from ..pbir import source_inventory
+from .modeling import ModelingError, ModelingScope, StdioModelingClient
+from .processes import desktop_owner_pid
+
+MAX_TABLES = 32
+MAX_ROWS = 20_000
+MAX_COLUMNS = 256
+MAX_CELLS = 200_000
+MAX_BYTES = 8 * 1024 * 1024
+METHOD = "dax-model-table-checksums-v1"
+
+
+def _canonical(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True,
+                      separators=(",", ":"), allow_nan=False).encode("utf-8")
+
+
+def _records(payload, names, limit):
+    """Reject truncated, missing, duplicate/ambiguous or non-scalar cells."""
+    if not isinstance(payload, dict) or any(payload.get(k) for k in (
+            "truncated", "isTruncated", "hasMoreRows", "error", "errors")):
+        raise ModelingError("snapshot query returned incomplete evidence")
+    rows = payload.get("rows", payload.get("data"))
+    if not isinstance(rows, list) or len(rows) > limit:
+        raise ModelingError("snapshot query exceeded its row bound")
+    expected = set(names)
+    result = []
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ModelingError("snapshot row lacks named columns")
+        normalized = {}
+        for key, value in row.items():
+            name = key[1:-1] if isinstance(key, str) and key.startswith("[") and key.endswith("]") else key
+            if (name not in expected or name in normalized
+                    or type(value) not in (str,int,float,bool,type(None))
+                    or (type(value) is float and not math.isfinite(value))):
+                raise ModelingError("snapshot row has unsupported column or value")
+            normalized[name] = value
+        if set(normalized) != expected:
+            raise ModelingError("snapshot row omitted a column")
+        result.append([normalized[k] for k in names])
+    return result
+
+
+def _identifier(name):
+    if (not isinstance(name,str) or not name.strip() or len(name)>256
+            or any(ord(c)<32 for c in name) or "]" in name):
+        raise ModelingError("unsupported snapshot identifier")
+    return name
+
+
+def _table(name):
+    return "'" + _identifier(name).replace("'", "''") + "'"
+
+
+def _source_model(report):
+    info=source_inventory(report)
+    if info["issues"] or not info["model_dir"] or not info["model_files"]:
+        raise ModelingError("snapshot needs complete referenced local model source")
+    root=Path(info["model_dir"])
+    if any(is_link_or_junction(p) for p in (root,*root.parents)):
+        raise ModelingError("snapshot model path is linked")
+    hasher=hashlib.sha256()
+    for rel in sorted(info["model_files"]):
+        path=root/rel
+        if (any(is_link_or_junction(p) for p in (path,*path.parents))
+                or not path.resolve().is_relative_to(root.resolve())):
+            raise ModelingError("snapshot model file is linked")
+        hasher.update(_canonical([rel,hashlib.sha256(path.read_bytes()).hexdigest()]))
+    return info["digest"],hasher.hexdigest()
+
+
+class SnapshotModelingClient(StdioModelingClient):
+    """Design-only port. Retain the OS-bound live endpoint internally.
+
+    The readiness/attestation model label names the referenced source-model
+    content identity, not the ephemeral localhost port/database name. Each
+    observation is independently bound to its live PID and report revision.
+    That stable logical identity permits existing capture fingerprints to
+    match across isolated copies without relaxing their integrity checks.
+    """
+    def __init__(self, report, *, target_pid, **kwargs):
+        super().__init__(target_pid=target_pid,**kwargs)
+        self._report=Path(report)
+        self._engine_pid=None
+        self._connection_process=None
+
+    def connect(self):
+        proof=super().connect()
+        self._engine_pid=proof["enginePid"]
+        self._connection_process=self._process
+        return proof
+
+    def _require_owner(self):
+        if (self._engine_pid is None or self._target_pid is None
+                or self._process is None or self._process is not self._connection_process
+                or self._process.poll() is not None
+                or desktop_owner_pid(self._engine_pid)!=self._target_pid):
+            raise ModelingError("snapshot lost its live Desktop model binding")
+
+    def readiness(self, scope: ModelingScope, *, required_tables=None, require_full_model=False):
+        if scope.roles or scope.filters not in (None,{}) or scope.period is not None or scope.model is not None:
+            raise ModelingError("snapshot supports only default unfiltered modeling scope")
+        if self._model is None:
+            self.connect()
+        self._require_owner()
+        source,model=_source_model(self._report)
+        if source!=scope.source_sha256:
+            raise ModelingError("snapshot source revision changed")
+        # Inspect mode before issuing data queries; never drive a DirectQuery
+        # or Direct Lake model through this local bounded import-only path.
+        inventory=_records(self._execute(
+            'EVALUATE ROW("n", COALESCE(COUNTROWS(INFO.VIEW.TABLES()), 0), '
+            '"c", COALESCE(COUNTROWS(INFO.VIEW.COLUMNS()), 0))',
+            scope,2),("n","c"),1)
+        if (len(inventory)!=1 or any(type(v) is not int for v in inventory[0])
+                or not 1<=inventory[0][0]<=MAX_TABLES or not 0<=inventory[0][1]<=MAX_COLUMNS):
+            raise ModelingError("snapshot metadata inventory exceeds bounds or is incomplete")
+        table_count,column_count=inventory[0]
+        tables=_records(self._execute(
+            'EVALUATE SELECTCOLUMNS(INFO.VIEW.TABLES(), "n", [Name], "m", [StorageMode])',
+            scope,MAX_TABLES+1),("n","m"),MAX_TABLES)
+        if len(tables)!=table_count or any(not isinstance(mode,str) or mode.casefold()!="import" for _,mode in tables):
+            raise ModelingError("snapshot only supports fully imported local models")
+        names=[_identifier(name) for name,_ in tables]
+        if len({n.casefold() for n in names})!=len(names):
+            raise ModelingError("snapshot table inventory is ambiguous")
+        columns=_records(self._execute(
+            'EVALUATE SELECTCOLUMNS(INFO.VIEW.COLUMNS(), "t", [Table], "n", [Name], "d", [DataType])',
+            scope,MAX_COLUMNS+1),("t","n","d"),MAX_COLUMNS)
+        if len(columns)!=column_count:
+            raise ModelingError("snapshot column inventory is incomplete")
+        by_table={name:{} for name in names}
+        for table,name,kind in columns:
+            if (table not in by_table or not isinstance(kind,str) or not kind
+                    or _identifier(name).casefold() in {c.casefold() for c in by_table[table]}):
+                raise ModelingError("snapshot column inventory is ambiguous")
+            by_table[table][name]=kind
+        # Existing complete readiness reconciles GetStats/List, required
+        # report tables and repeatable counts. Reuse it, not another gate.
+        ready=super().readiness(scope,required_tables=required_tables,require_full_model=True)
+        if ready.get("populated") is not True:
+            return ready
+        counts=ready.get("table_counts")
+        if (not isinstance(counts,dict) or set(counts)!=set(names)
+                or any(n is not None and (type(n) is not int or n<0) for n in counts.values())):
+            raise ModelingError("snapshot table inventory differs from full readiness")
+        total_rows=sum(n or 0 for n in counts.values())
+        total_cells=sum((counts[t] or 0)*len(by_table[t]) for t in names)
+        if total_rows>MAX_ROWS or total_cells>MAX_CELLS:
+            raise ModelingError("snapshot exceeds local row/cell budget")
+        hashes=[]
+        used=0
+        for table in sorted(names):
+            cols=sorted(by_table[table])
+            count=counts[table] or 0
+            if not cols:
+                if count:
+                    raise ModelingError("snapshot table has no discoverable columns")
+                hashes.append([table,[],0,None])
+                continue
+            aliases=[f"v{i}" for i in range(len(cols))]
+            projection=", ".join(f'"{alias}", {_table(table)}[{name}]'
+                                 for alias,name in zip(aliases,cols,strict=True))
+            rows=_records(self._execute(f"EVALUATE SELECTCOLUMNS({_table(table)}, {projection})",
+                                        scope,max(1,count+1)),aliases,count)
+            if len(rows)!=count:
+                raise ModelingError("snapshot table count differs from returned rows")
+            # Multiset hash is independent of query ordering and retains
+            # duplicates, nulls and scalar types. Bound actual serialized bytes.
+            row_hashes=[]
+            for row in rows:
+                raw=_canonical(row)
+                used+=len(raw)
+                if used>MAX_BYTES:
+                    raise ModelingError("snapshot exceeds local byte budget")
+                row_hashes.append(hashlib.sha256(raw).hexdigest())
+            hashes.append([table,[(name,by_table[table][name]) for name in cols],count,
+                           hashlib.sha256(_canonical(sorted(row_hashes))).hexdigest()])
+        self._require_owner()
+        if _source_model(self._report)!=(source,model):
+            raise ModelingError("snapshot source/model changed during read")
+        logical_model="source-model:"+model
+        ready["scope_echo"]={**ready["scope_echo"],"model":logical_model}
+        ready["data_snapshot_attestation"]={
+            "schema":SNAPSHOT_ATTESTATION_SCHEMA,
+            "snapshot_sha256":hashlib.sha256(_canonical([METHOD,model,hashes])).hexdigest(),
+            "method":METHOD,"model":logical_model,"desktop_pid":self._target_pid,
+            "source_sha256":source,"observed_utc":datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "attested_by":"modeling_port",
+        }
+        return ready

@@ -372,6 +372,18 @@ def verify(
                              f"for page {page_id!r}")
         renders[page_id] = {"image": name, "sha256": files[name],
                             "pixels": render_pixels[page_id]}
+    if not clean_renders and calibration.get("method") == "bridge-viewport-measured":
+        from ..visual.canvas import verify_direct_canvas
+
+        canvas = (calibration["canvas_width"], calibration["canvas_height"])
+        # All dimensions and source bindings have already been checked above.
+        # A calibrated full-page image is itself the verified review canvas.
+        clean_renders = {
+            page: {**record, "method": "bridge-viewport-measured",
+                   "effective_scale": verify_direct_canvas(
+                       calibration, canvas, tuple(record["pixels"]))}
+            for page, record in renders.items()
+        }
     identity = canonical_json_sha256({
         "header": {key: header.get(key) for key in
                    ("schema", "kind", "fixer_id", "source_sha256",

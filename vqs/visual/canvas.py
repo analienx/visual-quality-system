@@ -79,6 +79,29 @@ def verify_canvas_scale(
         f"cannot uniformly map to {pbir_w}x{pbir_h}")
 
 
+def verify_direct_canvas(calibration: object, canvas: tuple[int, int],
+                         pixels: tuple[int, int]) -> str | None:
+    """Recognize the Bridge's measured full-page PNG, not a guessed crop."""
+    if not isinstance(calibration, dict) or calibration.get("method") != "bridge-viewport-measured":
+        return None
+    from ..capture import _parse_viewport
+    from ..evidence import check_calibration
+
+    viewport = _parse_viewport(calibration.get("viewport"))
+    if (calibration.get("geometry_calibration") != "proven"
+            or (calibration.get("canvas_width"), calibration.get("canvas_height")) != canvas
+            or calibration.get("viewport_device_pixels") != list(pixels)
+            or viewport is None or viewport[:2] != pixels
+            or check_calibration(calibration, pixels)):
+        raise CanvasUnproven("inconsistent Bridge full-canvas calibration")
+    sx, sy, _ = verify_canvas_scale(*pixels, *canvas)
+    if (sx != sy or sx != viewport[2]
+            or calibration.get("viewport_dpr") != str(sx)
+            or calibration.get("effective_scale") != str(sx)):
+        raise CanvasUnproven("Bridge canvas DPR does not match decoded pixels")
+    return str(sx)
+
+
 def _pixel(raw: bytes, offset: int, channels: int) -> tuple[int, int, int]:
     if channels == 1:
         return (raw[offset],) * 3

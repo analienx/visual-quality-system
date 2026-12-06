@@ -295,7 +295,7 @@ def _page_evidence(authority: dict, page: dict, bundle: Path
             width, height, pbw, pbh)
     except CanvasUnproven as exc:
         raise RegionError("canvas-to-PBIR scale is not uniform") from exc
-    if binding.get("method") != "lossless-verified-crop":
+    if binding.get("method") not in {"lossless-verified-crop", "bridge-viewport-measured"}:
         raise RegionError("canvas-to-PBIR scale lacks verified provenance")
     return image, scale_x, scale_y, samples, width, height, channels
 

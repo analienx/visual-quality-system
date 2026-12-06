@@ -188,15 +188,19 @@ def source_scope(base: Path, candidate: Path, base_sha: str, cand_sha: str) -> d
 
 
 def controlled_context(base: dict, candidate: dict, pages: list[str], touched: set[str],
-                       *, reports: tuple[Path, Path]) -> bool:
+                       *, reports: tuple[Path, Path],
+                       allow_fresh_measured_canvas=False, owned_candidate=False, owned_baseline=False) -> bool:
     """Consistent existing snapshot/default-state receipts, NOT answer parity."""
     contexts = []
     try:
-        for manifest, report in zip((base, candidate), reports, strict=True):
+        for i, (manifest, report) in enumerate(zip((base, candidate), reports, strict=True)):
             fp = manifest["page_fingerprints"]
             problems, _, snapshot, attested, viewport = _validate_fingerprint_chain(
                 fp, expected_pages=pages, manifest_source_sha256=manifest["source_sha256"])
-            if problems or not attested or not snapshot or not viewport:
+            if problems or not attested or not snapshot:
+                return False
+            if not viewport and (not allow_fresh_measured_canvas or not all(
+                    manifest["page_provenance"][p]["origin"]=="fresh_capture" for p in pages)):
                 return False
             if validate_page_provenance(manifest["page_provenance"], expected_pages=pages,
                                         page_images=manifest["page_images"], files=manifest["files"],
@@ -226,9 +230,15 @@ def controlled_context(base: dict, candidate: dict, pages: list[str], touched: s
             att = fp["data_snapshot_attestation"]
             if (ctx["state"]!="default" or ctx["interactions"]!=[]
                     or manifest["state"]!="default" or manifest["interactions_applied"]!=[]
-                    or desktop["save_state"]["reported_unsaved"] is not False
+                    or (desktop["save_state"]["reported_unsaved"] is not False
+                        and not ((owned_candidate if i==1 else owned_baseline)
+                                 and desktop["save_state"].get("policy")=="run-owned-candidate"
+                                 and desktop["save_state"]["reported_unsaved"] is True))
                     or desktop["pid"]!=att["desktop_pid"]
                     or ctx["data_snapshot_method"]!=att["method"] or ctx["data_snapshot_model"]!=att["model"]
+                    or (ctx["readiness"].get("scope_echo") or {}).get("model")!=att["model"]
+                    or not isinstance(ctx["desktop_version"],str) or not ctx["desktop_version"]
+                    or not isinstance(ctx["bridge_version"],list) or not ctx["bridge_version"]
                     or ctx["scale"]!=desktop["scale"]
                     or ctx["desktop_version"]!=desktop["desktop_version"]
                     or ctx["bridge_version"]!=desktop["bridge_version"]
@@ -250,7 +260,8 @@ def controlled_context(base: dict, candidate: dict, pages: list[str], touched: s
         return False
 
 
-def select_candidate(scope: dict, pages: list[dict], observations: list[dict], controlled: bool) -> dict:
+def select_candidate(scope: dict, pages: list[dict], observations: list[dict], controlled: bool,
+                     *, source_improved=False) -> dict:
     """Choose the next review action; never grant acceptance or promotion."""
     def action(name, reason):
         return {"action":name,"reason":reason}
@@ -286,4 +297,6 @@ def select_candidate(scope: dict, pages: list[dict], observations: list[dict], c
         return action("hold_candidate", "affected visual coverage incomplete")
     if any(o.get("cleared",0) or o.get("reduced",0) for o in observations):
         return action("prefer_candidate_for_review", "measured defects reduced without observed regression")
+    if source_improved:
+        return action("prefer_candidate_for_review", "source design defects reduced without observed rendered regression")
     return action("hold_candidate", "pixels changed but measured quality benefit is unproven")

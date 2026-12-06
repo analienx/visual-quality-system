@@ -1104,7 +1104,8 @@ def capture(report: str, renders: str, pid: int | None = None,
             baseline_bundle: str | None = None,
             parent_bundle_dirs: list[str] | tuple[str, ...] | None = None,
             data_snapshot_sha256: str | None = None,
-            viewport: str | None = None) -> dict:
+            viewport: str | None = None,
+            _snapshot_model: bool = False) -> dict:
     """Capture every page and write the manifest; raise on any gap.
 
     New gates (all default-safe for existing callers): proven Bridge
@@ -1120,6 +1121,8 @@ def capture(report: str, renders: str, pid: int | None = None,
     from .pbir import report_context, source_digest
     from .powerbi.modeling import ModelBindingUnavailable, ModelingScope, compare_scope
 
+    if _snapshot_model and (not live_data or modeling is not None):
+        raise OSError("Design snapshot requires the local owned modeling port")
     if state != "default":
         raise OSError(f"Saved-state {state!r} verification is unsupported; "
                       "capture the default state")
@@ -1178,8 +1181,14 @@ def capture(report: str, renders: str, pid: int | None = None,
     try:
         # Resolve the port inside the try: a launcher/scope failure here
         # must still release the exclusive Desktop PID lease below.
-        port, owned = _resolve_modeling(
-            modeling, target_pid=int(instance["pid"]), live_data=live_data)
+        if _snapshot_model:
+            from .powerbi.snapshot import SnapshotModelingClient
+
+            port, owned = SnapshotModelingClient(
+                report_path,target_pid=int(instance["pid"])), True
+        else:
+            port, owned = _resolve_modeling(
+                modeling, target_pid=int(instance["pid"]), live_data=live_data)
         scope = ModelingScope(source_sha256=source_before)
         bound_tables, needs_full_model = _bound_report_scope(info, report_path)
         supports_required, supports_full = (

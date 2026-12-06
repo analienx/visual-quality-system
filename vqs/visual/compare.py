@@ -38,6 +38,7 @@ from .canvas import (
     format_effective_scale,
     locate_desktop_canvas,
     verify_canvas_scale,
+    verify_direct_canvas,
 )
 
 SCHEMA = "vqs.render-comparison/1"
@@ -248,17 +249,23 @@ def _capture_files(renders: Path, manifest: dict[str, Any], pages: set[str],
     return out
 
 
-def _canvas_window(image: Path, canvas: tuple[int, int], label: str, expected: str
+def _canvas_window(image: Path, canvas: tuple[int, int], label: str, expected: str,
+                   calibration: object = None
                    ) -> tuple[dict[str, Any], int, int, int, bytes]:
-    """Located canvas plus the decoded raw scanlines of its capture."""
+    """Located canvas plus decoded scanlines; no crop for calibrated full pages."""
     try:
-        located = locate_desktop_canvas(image, canvas)
+        width, height, channels, png = _decode_png(image)
+        scale = verify_direct_canvas(calibration, canvas, (width, height))
+        if scale is not None:
+            located = {"crop": [0, 0, width, height], "effective_scale": scale,
+                       "source_sha256": expected}
+        else:
+            located = locate_desktop_canvas(image, canvas)
+        raw = _unfilter_scanlines(width, channels, png)
     except (CanvasUnproven, OSError, ValueError) as exc:
         raise ComparisonBlocked(
             f"{label}: report canvas not measurable in {image.name}: {exc}; "
             "a changed page is blocked, never passed") from exc
-    width, height, channels, png = _decode_png(image)
-    raw = _unfilter_scanlines(width, channels, png)
     if located.get("source_sha256") != expected or digest(image) != expected:
         raise ComparisonBlocked(f"{label}: capture hash changed during comparison")
     return located, width, height, channels, raw
@@ -586,10 +593,11 @@ def _observed_quality_delta(page, base, cand, entry, base_rects, cand_rects,
             f"{counts['cleared']} cleared, {counts['reduced']} reduced")
 
 
-def compare_renders(baseline_renders: str | Path, candidate_renders: str | Path,
+def _compare_renders(baseline_renders: str | Path, candidate_renders: str | Path,
                     *, baseline_report: str | Path,
                     candidate_report: str | Path,
-                    margin: int = 0) -> dict[str, Any]:
+                    margin: int = 0, owned_candidate=False, owned_baseline=False,
+                    source_improved=False) -> tuple[dict,dict]:
     """Locate pixel differences in two source-bound captures.
 
     ``margin`` dilates each edited visual's rectangle by that many canvas
@@ -643,7 +651,9 @@ def compare_renders(baseline_renders: str | Path, candidate_renders: str | Path,
                          base_manifest["source_sha256"],cand_manifest["source_sha256"])
     controlled = (scope["status"]=="presentation_only"
                   and controlled_context(base_manifest,cand_manifest,pages,set(scope["pages"]),
-                                         reports=(baseline_report,candidate_report)))
+                                         reports=(baseline_report,candidate_report),
+                                         allow_fresh_measured_canvas=True,
+                                         owned_candidate=owned_candidate, owned_baseline=owned_baseline))
     changed_visuals = _changed_visuals(baseline_report, candidate_report, pages)
     base_rects = _rects(baseline_report)
     cand_rects = _rects(candidate_report)
@@ -657,11 +667,13 @@ def compare_renders(baseline_renders: str | Path, candidate_renders: str | Path,
         base_image, base_hash = base_files[page]
         cand_image, cand_hash = cand_files[page]
         page_canvas = baseline_inventory[page]
-        base = _canvas_window(base_image, page_canvas, f"baseline/{page}", base_hash)
+        base_cal = base_manifest.get("calibration")
+        cand_cal = cand_manifest.get("calibration")
+        base = _canvas_window(base_image, page_canvas, f"baseline/{page}", base_hash, base_cal)
         # Both raw files were independently hash-verified above. Identical
         # bytes at identical source canvas size require only one decode.
-        cand = base if cand_hash == base_hash else _canvas_window(
-            cand_image, page_canvas, f"candidate/{page}", cand_hash)
+        cand = (base if cand_hash == base_hash and base_cal == cand_cal else _canvas_window(
+            cand_image, page_canvas, f"candidate/{page}", cand_hash, cand_cal))
         b_cw, b_ch = base[0]["crop"][2], base[0]["crop"][3]
         c_cw, c_ch = cand[0]["crop"][2], cand[0]["crop"][3]
         try:
@@ -719,9 +731,10 @@ def compare_renders(baseline_renders: str | Path, candidate_renders: str | Path,
     # result pointing at stale evidence. Recheck the complete inventories.
     _capture_files(baseline_renders, base_manifest, set(baseline_inventory), "baseline")
     _capture_files(candidate_renders, cand_manifest, set(candidate_inventory), "candidate")
-    decision = select_candidate(scope,page_results,observations,controlled)
+    decision = select_candidate(scope,page_results,observations,controlled,
+                                source_improved=source_improved)
     verdict = "blocked"
-    return {
+    result = {
         "schema": SCHEMA,
         "verdict": verdict,
         "baseline_source_sha256": base_manifest["source_sha256"],
@@ -739,6 +752,20 @@ def compare_renders(baseline_renders: str | Path, candidate_renders: str | Path,
                  f"Design next action: {decision['action']}; {decision['reason']}. "
                  "This is candidate-review guidance, not acceptance."),
     }
+
+
+    return result, {"decision": decision, "scope": scope, "controlled_context": controlled,
+                    "observations": observations}
+
+
+def compare_renders(baseline_renders: str | Path, candidate_renders: str | Path,
+                    *, baseline_report: str | Path, candidate_report: str | Path,
+                    margin: int = 0) -> dict[str, Any]:
+    """Stable public comparison result; no promotion or acceptance authority."""
+    result,_ = _compare_renders(baseline_renders,candidate_renders,
+                              baseline_report=baseline_report,candidate_report=candidate_report,
+                              margin=margin)
+    return result
 
 
 def comparison_digest(result: dict[str, Any]) -> str:

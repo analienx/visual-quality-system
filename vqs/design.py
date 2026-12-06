@@ -121,7 +121,8 @@ def compact_feedback(evidence, digest):
                   "owner_decisions": f["decision_count"],
                    "action": _story_action(f)}
                  for f in story_findings[:2]]
-    rendered = evidence.get("rendered_qa")
+    rendered = evidence.get("selected_rendered_qa") or evidence.get("rendered_qa")
+    rendered_subject = "candidate" if evidence.get("selected_rendered_qa") else "original"
     rendered_findings = []
     rendered_status = "not_supplied"
     if rendered is not None:
@@ -179,7 +180,7 @@ def compact_feedback(evidence, digest):
                                                  else op["path"][-1]),
                                     "from": op["old"], "to": op["value"]}
                                    for op in ops[:3]], "omitted": max(0,len(ops)-3)},
-        "rendered": {"status": rendered_status, "subject": "original",
+        "rendered": {"status": rendered_status, "subject": rendered_subject,
                      "finding_count": len(rendered_findings),
                      "top": [{"page": _safe(f.get("page_id")), "visual": _safe(f.get("visual_id")),
                               "issue": _safe(f["subtype"]), "severity": f["severity"],
@@ -215,6 +216,21 @@ def compact_feedback(evidence, digest):
     if convergence and repair["status"]=="source_verified_candidate":
         summary["next"] = (f"Source repair passes: {convergence['accepted_rounds']}; "
                            f"stop: {convergence['stop_reason']}. " + summary["next"])
+    runtime = repair.get("render_loop")
+    if runtime:
+        selected = runtime.get("selected_subject") == "candidate"
+        summary["rendered"]["current_candidate_rendered"] = selected
+        summary["coverage"]["native_render"] = (
+            "compared" if runtime.get("attempts") and any(a.get("comparison") for a in runtime["attempts"])
+            else "baseline_only" if runtime.get("baseline_ready") else "blocked")
+        if selected:
+            summary["next"] = ("Render comparison prefers the selected candidate for review; "
+                               f"{runtime['stop_reason']}. Inspect local comparison evidence and owner options. "
+                               "Full answer/interaction acceptance remains unproven.")
+        elif runtime.get("status") == "blocked" or runtime.get("attempts"):
+            summary["verdict"] = "blocked"
+            summary["next"] = (f"Rendered loop stopped: {runtime['stop_reason']}. "
+                               "No rendered winner established; inspect local evidence. Original preserved.")
     # Hard byte budget (including newline); do not silently omit decisions or
     # evidence status. Full details are still available from the same run.
     while len(_bytes(summary))+1 > BUDGET:
@@ -416,6 +432,11 @@ def _cumulative_plan(best, extension):
         final_titles = next_proof.get("title_finding_after",len(_title_findings(extension["audit"]["findings"])))
         proof.update(title_finding_before=initial_titles,title_finding_after=final_titles,
                      title_improvement_verified=final_titles<initial_titles)
+    if next_proof.get("render_guided_trial_count"):
+        proof["render_guided_trial_count"] = (proof.get("render_guided_trial_count",0)
+                                               + next_proof["render_guided_trial_count"])
+        result["render_guided_trials"] = (result.get("render_guided_trials",[])
+                                           + extension.get("render_guided_trials",[]))
     result["edits"] = [{"op":op["type"],"page":op["selector"]["page"],
                         "visual":op["selector"]["visual"],"path":op["path"],
                         "old":op["old"],"new":op["value"],"basis":op.get("basis","advisory"),
@@ -518,10 +539,114 @@ def _converge(report, sha, audit, best, applied, out, backend, *, intent_contrac
     return best,applied
 
 
+def _render_converge(report, sha, audit, built, applied, out, backend, session, intent_contract):
+    """Render only source-verified candidates. Keep the last review-preferred one.
+
+    Source convergence already happened without intermediate captures. At most
+    one additional evidence-guided proposal is materialized and rendered.
+    """
+    from vqs.design_runtime import MAX_RENDER_CANDIDATES
+
+    runtime = {"baseline_ready":True, "status":"blocked", "selected_subject":"original",
+               "attempts":session.attempts, "stop_reason":"no_verified_candidate"}
+    if applied["status"]!="source_verified_candidate":
+        runtime.update(status="completed" if applied["status"]=="no_spacing_edit_needed" else "blocked",
+                       stop_reason=applied["status"])
+        applied["render_loop"]=runtime
+        return built,applied,None
+    first = session.compare(out/applied["candidate"],applied["candidate_sha256"],
+                            source_improved=_source_progress(audit,applied["after"])[0])
+    action=first["decision"]["action"]
+    if action!="prefer_candidate_for_review":
+        # Retain the source candidate and sealed plan only as private
+        # attempt evidence; do not return it as the rendered winner.
+        runtime.update(stop_reason=action,source_candidate=applied)
+        return built,{"status":"repair_blocked","plan_file":applied["plan_file"],
+                      "render_loop":runtime},None
+    runtime.update(status="review_preferred",selected_subject="candidate",stop_reason="render_budget")
+    selected_qa=None
+    if intent_contract is not None:
+        runtime["stop_reason"]="owner_intent_bound"
+    elif applied.get("refused_formatting"):
+        runtime["stop_reason"]="metadata_refusal"
+    else:
+        try:
+            # Analyze existing candidate pixels, never take another screenshot
+            # just to decide whether there is a feasible residual repair.
+            previous=out/applied["candidate"]
+            previous_sha=applied["candidate_sha256"]
+            selected_qa=run_visual_qa(previous,bundle_dir=session.bundle)
+            if selected_qa["source_sha256"]!=previous_sha:
+                raise ValueError("selected rendered QA is stale")
+            extension=build_design_plan(previous,_rendered_qa=selected_qa)
+            proof=extension["verification"]
+            if extension["source_sha256"]!=previous_sha:
+                raise ValueError("selected continuation plan is stale")
+            if not extension["plan"]["operations"] or not (
+                    proof["net_improvement_verified"] or proof.get("title_improvement_verified")
+                    or proof.get("render_guided_trial_count")):
+                runtime["stop_reason"]="no_supported_residual_repair"
+            else:
+                proposal=_cumulative_plan(built,extension)
+                if (not proposal["plan"]["operations"]
+                        or _plan_key(proposal["plan"])==_plan_key(built["plan"])):
+                    runtime["stop_reason"]="repeated_plan"
+                else:
+                    # Use a unique replay path beyond the source-only rounds.
+                    later,attempt=_materialize_round(report,sha,proposal,audit,out,backend,MAX_ROUNDS+1)
+                    runtime["continuation_source"]=copy.deepcopy(attempt)
+                    if attempt["status"]!="source_verified_candidate":
+                        runtime["stop_reason"]="continuation_source_blocked"
+                    elif attempt["candidate_sha256"] in {sha,previous_sha}:
+                        runtime["stop_reason"]="repeated_source"
+                    else:
+                        ok,_=_source_progress(applied["after"],attempt["after"],
+                                              require_strict=not proof.get("render_guided_trial_count"))
+                        if ok:
+                            guard=compare_candidate_layout(previous,out/attempt["candidate"],
+                                baseline_sha256=previous_sha,candidate_sha256=attempt["candidate_sha256"],
+                                touched_pages=set(proof["affected_pages"]))
+                            runtime["continuation_geometry_guard"]=guard
+                            ok=guard["status"]=="pass"
+                        if not ok:
+                            runtime["stop_reason"]="continuation_source_regression"
+                        elif len(session.attempts)<MAX_RENDER_CANDIDATES:
+                            observed=session.compare(out/attempt["candidate"],attempt["candidate_sha256"],
+                                source_improved=_source_progress(applied["after"],attempt["after"])[0])
+                            runtime["stop_reason"]=observed["decision"]["action"]
+                            if runtime["stop_reason"]=="prefer_candidate_for_review":
+                                # The final cumulative plan is original-bound.
+                                # Preserve prior source pass evidence separately.
+                                attempt["convergence"]=applied.get("convergence")
+                                built,applied=later,attempt
+                                selected_qa=None
+                                runtime["stop_reason"]="render_budget"
+        except (OSError,ValueError,TypeError,KeyError,LookupError,RuntimeError) as exc:
+            runtime["stop_reason"]="continuation_blocked"
+            runtime["error"]={"type":type(exc).__name__,"detail":str(exc)}
+    if selected_qa is not None and selected_qa.get("source_sha256") != applied["candidate_sha256"]:
+        selected_qa=None
+    if selected_qa is None:
+        try:
+            current=run_visual_qa(out/applied["candidate"],bundle_dir=session.bundle)
+            if current["source_sha256"]==applied["candidate_sha256"]:
+                selected_qa=current
+        except (OSError,ValueError,TypeError,KeyError,LookupError,RuntimeError) as exc:
+            runtime["final_qa_error"]={"type":type(exc).__name__,"detail":str(exc)}
+    if (source_digest(report)!=sha or source_digest(out/applied["candidate"])!=applied["candidate_sha256"]):
+        raise ValueError("selected rendered candidate changed")
+    runtime["selected_bundle"]=session.bundle.relative_to(out).as_posix()
+    runtime["selected_bundle_sha256"]=session.bundle_sha
+    applied["render_loop"]=runtime
+    return built,applied,selected_qa
+
+
 def probe(source, out, *, repair=False, backend="microsoft",
-          bundle_dir=None, regions_dir=None, intent_contract=None):
-    if not isinstance(repair, bool):
-        raise TypeError("repair must be a boolean")
+          bundle_dir=None, regions_dir=None, intent_contract=None, desktop=False):
+    if not isinstance(repair, bool) or not isinstance(desktop,bool):
+        raise TypeError("repair and desktop must be booleans")
+    if desktop and not repair:
+        raise ValueError("Desktop design requires explicit candidate repair mode")
     if regions_dir is not None and bundle_dir is None:
         raise ValueError("regions require an existing verified bundle")
     report, model = _report_input(str(source), None)
@@ -538,6 +663,18 @@ def probe(source, out, *, repair=False, backend="microsoft",
     out.mkdir()
     sha = source_digest(report)
     rendered = None
+    session = None
+    runtime_error = None
+    selected_rendered_qa = None
+    if desktop:
+        from vqs.design_runtime import RenderSession
+
+        session=RenderSession(report,sha,out,baseline_bundle=bundle_dir)
+        try:
+            bundle_dir=session.prepare()
+        except (OSError,ValueError,TypeError,KeyError,LookupError,RuntimeError) as exc:
+            runtime_error={"type":type(exc).__name__,"detail":str(exc)}
+            session=None
     if bundle_dir is not None:
         # Only analyze the supplied evidence; no capture or provider call.
         rendered = run_visual_qa(report, bundle_dir=bundle_dir, regions_dir=regions_dir)
@@ -582,6 +719,9 @@ def probe(source, out, *, repair=False, backend="microsoft",
             built, applied = _materialize_round(report,sha,built,audit,out,backend)
             built, applied = _converge(report,sha,audit,built,applied,out,backend,
                                        intent_contract=intent_contract)
+            if session is not None:
+                built,applied,selected_rendered_qa=_render_converge(
+                    report,sha,audit,built,applied,out,backend,session,intent_contract)
             qa["spacing_repair_plan"] = built
             if applied["status"]=="source_verified_candidate" and intent_contract is None:
                 candidate = out/applied["candidate"]
@@ -592,13 +732,19 @@ def probe(source, out, *, repair=False, backend="microsoft",
         else:
             with (out/"spacing-plan.json").open("xb") as f:
                 f.write(_bytes(built["plan"]))
+    if desktop and "render_loop" not in applied:
+        applied["render_loop"]={"status":"blocked" if runtime_error else "completed",
+                                "baseline_ready":session is not None,"selected_subject":"original",
+                                "attempts":[],"stop_reason":"baseline_unavailable" if runtime_error else applied["status"],
+                                "error":runtime_error}
     if source_digest(report) != sha:
         raise ValueError("original changed during design probe")
     if (applied["status"]=="source_verified_candidate"
             and source_digest(out/applied["candidate"])!=applied["candidate_sha256"]):
         raise ValueError("selected candidate changed before final evidence")
     evidence = {"visual_qa": qa, "story_triage": story, "premium": premium,
-                "premium_subject": premium_subject, "rendered_qa": rendered, "spacing_repair": applied}
+                "premium_subject": premium_subject, "rendered_qa": rendered,
+                "selected_rendered_qa":selected_rendered_qa,"spacing_repair": applied}
     # The full source audit is shared with the plan. Serialize it once.
     # A missing embedded copy is an explicit reference, not lost evidence.
     qa["spacing_repair_plan"] = {**built, "audit": None,
@@ -610,7 +756,7 @@ def probe(source, out, *, repair=False, backend="microsoft",
 
 
 def run_design(source, out, *, propose=False, bundle_dir=None, regions_dir=None,
-               intent_contract=None):
+               intent_contract=None, desktop=False):
     """Stable-shaped draft entry point shared by CLI and MCP.
 
     Success means the requested source operation completed, not visual acceptance.
@@ -619,7 +765,7 @@ def run_design(source, out, *, propose=False, bundle_dir=None, regions_dir=None,
         if not isinstance(propose, bool):
             raise TypeError("propose must be a boolean")
         return probe(source, out, repair=not propose, bundle_dir=bundle_dir,
-                     regions_dir=regions_dir, intent_contract=intent_contract)
+                     regions_dir=regions_dir, intent_contract=intent_contract,desktop=desktop)
     except (OSError, ValueError, TypeError, KeyError, RuntimeError) as exc:
         # Never return machine paths, raw report text or arbitrary errors in the brief.
         return {"schema": "vqs.design/1", "tool": "vqs.design", "verdict": "blocked",

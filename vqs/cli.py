@@ -1361,6 +1361,8 @@ def main(argv: list[str] | None = None) -> int:
     design_cmd.add_argument("--bundle", type=Path, default=None, help="Reuse an existing verified image bundle")
     design_cmd.add_argument("--regions", type=Path, default=None, help="Reuse verified regions of that bundle")
     design_cmd.add_argument("--intent", type=Path, default=None, help="Source-bound premium design intent JSON")
+    design_cmd.add_argument("--desktop", action="store_true",
+                            help="Opt in to local Desktop capture/comparison of disposable candidates; no promotion")
     spacing_cmd = commands.add_parser(
         "spacing-audit", help="Run deterministic G0 spacing, grid, style-drift, and fidelity audit")
     spacing_cmd.add_argument("report", type=Path, help="Enhanced-format *.Report folder")
@@ -1783,7 +1785,7 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         result = run_design(args.report, args.out, propose=args.propose,
                             bundle_dir=args.bundle, regions_dir=args.regions,
-                            intent_contract=intent)
+                            intent_contract=intent,desktop=args.desktop)
         print(_bytes(result).decode("utf-8"))
         return 0 if result["verdict"] == "pass" else 2
     if args.command == "spacing-audit":
