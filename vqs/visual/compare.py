@@ -50,8 +50,8 @@ class ComparisonBlocked(ValueError):
     """The comparison cannot be trusted, so it refuses to produce a verdict."""
 
 
-def _load_manifest(renders: Path, label: str) -> dict[str, Any]:
-    path = Path(renders) / MANIFEST
+def _load_manifest(renders: Path, label: str, *, observation=False) -> dict[str, Any]:
+    path = Path(renders) / ("design-observation.json" if observation else MANIFEST)
     try:
         data = json.loads(path.read_text(encoding="utf-8-sig"))
     except OSError as exc:
@@ -626,7 +626,8 @@ def _compare_renders(baseline_renders: str | Path, candidate_renders: str | Path
                     *, baseline_report: str | Path,
                     candidate_report: str | Path,
                     margin: int = 0, owned_candidate=False, owned_baseline=False,
-                    source_improved=False, parent_bundle_dirs=None) -> tuple[dict,dict]:
+                    source_improved=False, parent_bundle_dirs=None,
+                    _observed_pages=None) -> tuple[dict,dict]:
     """Locate pixel differences in two source-bound captures.
 
     ``margin`` dilates each edited visual's rectangle by that many canvas
@@ -644,8 +645,10 @@ def _compare_renders(baseline_renders: str | Path, candidate_renders: str | Path
     if isinstance(margin, bool) or not isinstance(margin, int) or margin < 0:
         raise ComparisonBlocked("margin must be a non-negative integer")
 
-    base_manifest = _load_manifest(baseline_renders, "baseline")
-    cand_manifest = _load_manifest(candidate_renders, "candidate")
+    base_subset=_observed_pages is not None and (baseline_renders/"design-observation.json").is_file()
+    cand_subset=_observed_pages is not None and (candidate_renders/"design-observation.json").is_file()
+    base_manifest = _load_manifest(baseline_renders, "baseline",observation=base_subset)
+    cand_manifest = _load_manifest(candidate_renders, "candidate",observation=cand_subset)
     _require_bound(base_manifest, baseline_report, "baseline")
     _require_bound(cand_manifest, candidate_report, "candidate")
     if base_manifest["source_sha256"] == cand_manifest["source_sha256"]:
@@ -656,29 +659,44 @@ def _compare_renders(baseline_renders: str | Path, candidate_renders: str | Path
 
     base_pages = set(base_manifest["page_images"])
     cand_pages = set(cand_manifest["page_images"])
-    if base_pages != cand_pages:
+    if _observed_pages is None and base_pages != cand_pages:
         raise ComparisonBlocked(
             "captured page sets differ; added or removed pages must be "
             f"reviewed, not diffed (only in baseline: "
             f"{sorted(base_pages - cand_pages)}; only in candidate: "
             f"{sorted(cand_pages - base_pages)})")
 
-    pages = sorted(base_pages)
     baseline_inventory = _page_inventory(baseline_report, "baseline")
     candidate_inventory = _page_inventory(candidate_report, "candidate")
-    base_files = _capture_files(baseline_renders, base_manifest, set(baseline_inventory), "baseline")
-    cand_files = _capture_files(candidate_renders, cand_manifest, set(candidate_inventory), "candidate")
-    base_scale = _manifest_geometry(base_manifest, baseline_inventory, "baseline")
-    cand_scale = _manifest_geometry(cand_manifest, candidate_inventory, "candidate")
-    if base_scale != cand_scale:
-        raise ComparisonBlocked(f"capture scale differs ({base_scale} vs {cand_scale})")
     if baseline_inventory != candidate_inventory:
         raise ComparisonBlocked("PBIR canvas differs between source page inventories")
     from .candidate import controlled_context, select_candidate, source_scope
 
     scope = source_scope(baseline_report, candidate_report,
                          base_manifest["source_sha256"],cand_manifest["source_sha256"])
-    controlled = (scope["status"]=="presentation_only"
+    pages=sorted(base_pages)
+    if _observed_pages is not None:
+        from ..powerbi.design_probes import METHOD
+        pages=sorted(set(_observed_pages))
+        if (not pages or set(pages)!=set(scope["pages"]) or scope["status"]!="presentation_only"
+                or not set(pages)<=set(baseline_inventory)
+                or not set(pages)<=base_pages or not set(pages)<=cand_pages):
+            raise ComparisonBlocked("private observation does not cover the actual changed pages")
+        for manifest,is_subset in ((base_manifest,base_subset),(cand_manifest,cand_subset)):
+            if (manifest["data_readiness"].get("method")!=METHOD
+                    or manifest["page_fingerprints"].get("data_snapshot_attested") is not False):
+                raise ComparisonBlocked("private page observation requires scoped review-only data")
+            if is_subset and set(manifest["page_images"])!=set(pages):
+                raise ComparisonBlocked("private page observation inventory differs from changed pages")
+    b_inventory={p:v for p,v in baseline_inventory.items() if not base_subset or p in pages}
+    c_inventory={p:v for p,v in candidate_inventory.items() if not cand_subset or p in pages}
+    base_files = _capture_files(baseline_renders, base_manifest, set(b_inventory), "baseline")
+    cand_files = _capture_files(candidate_renders, cand_manifest, set(c_inventory), "candidate")
+    base_scale = _manifest_geometry(base_manifest, b_inventory, "baseline")
+    cand_scale = _manifest_geometry(cand_manifest, c_inventory, "candidate")
+    if base_scale != cand_scale:
+        raise ComparisonBlocked(f"capture scale differs ({base_scale} vs {cand_scale})")
+    controlled = (_observed_pages is None and scope["status"]=="presentation_only"
                   and controlled_context(base_manifest,cand_manifest,pages,set(scope["pages"]),
                                          reports=(baseline_report,candidate_report),
                                          allow_fresh_measured_canvas=True,
@@ -764,8 +782,8 @@ def _compare_renders(baseline_renders: str | Path, candidate_renders: str | Path
     _require_bound(cand_manifest, candidate_report, "candidate")
     # A capture that changed after its page was measured must not leave a
     # result pointing at stale evidence. Recheck the complete inventories.
-    _capture_files(baseline_renders, base_manifest, set(baseline_inventory), "baseline")
-    _capture_files(candidate_renders, cand_manifest, set(candidate_inventory), "candidate")
+    _capture_files(baseline_renders, base_manifest, set(b_inventory), "baseline")
+    _capture_files(candidate_renders, cand_manifest, set(c_inventory), "candidate")
     decision = select_candidate(scope,page_results,observations,controlled,
                                 source_improved=source_improved)
     verdict = "blocked"

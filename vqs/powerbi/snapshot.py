@@ -20,6 +20,7 @@ from .modeling import ModelingError, ModelingScope, StdioModelingClient
 from .processes import desktop_owner_pid
 
 MAX_TABLES = 32
+MAX_DESIGN_TABLES = 256
 MAX_ROWS = 20_000
 MAX_COLUMNS = 256
 MAX_CELLS = 200_000
@@ -51,6 +52,8 @@ def _records(payload, names, limit):
     rows = payload.get("rows", payload.get("data"))
     if not isinstance(rows, list) or len(rows) > limit:
         raise ModelingError("snapshot query exceeded its row bound")
+    if "rowCount" in payload and (type(payload["rowCount"]) is not int or payload["rowCount"]!=len(rows)):
+        raise ModelingError("snapshot result row count contradicts payload")
     expected = set(names)
     result = []
     for row in rows:
@@ -107,9 +110,11 @@ class SnapshotModelingClient(StdioModelingClient):
     That stable logical identity permits existing capture fingerprints to
     match across isolated copies without relaxing their integrity checks.
     """
-    def __init__(self, report, *, target_pid, **kwargs):
+    def __init__(self, report, *, target_pid, allow_scoped=False, **kwargs):
         super().__init__(target_pid=target_pid,**kwargs)
         self._report=Path(report)
+        self._allow_scoped=allow_scoped
+        self._force_scoped=False
         self._engine_pid=None
         self._connection_process=None
         self._observation_deadline=None
@@ -175,15 +180,17 @@ class SnapshotModelingClient(StdioModelingClient):
         # Two complete count vectors instead of two calls per table.
         # The existing readiness validation still evaluates each table and
         # preserves auxiliary/empty/required-table protections.
-        aliases = [f"n{i}" for i in range(len(names))]
-        fields = ", ".join(f'"{alias}", COALESCE(COUNTROWS({_table(name)}), 0)'
-                           for alias,name in zip(aliases,names,strict=True))
-        query = "EVALUATE ROW(" + fields + ")"
-        vectors = [_records(self._execute(query,scope,2),aliases,1) for _ in range(2)]
-        if any(len(v)!=1 or any(type(n) is not int or n<0 for n in v[0]) for v in vectors):
-            raise ModelingError("snapshot count vector incomplete")
-        for i,name in enumerate(names):
-            yield name, [{"[n]":vectors[0][0][i]}], [{"[n]":vectors[1][0][i]}]
+        for offset in range(0,len(names),MAX_TABLES):
+            batch=names[offset:offset+MAX_TABLES]
+            aliases = [f"n{i}" for i in range(len(batch))]
+            fields = ", ".join(f'"{alias}", COALESCE(COUNTROWS({_table(name)}), 0)'
+                               for alias,name in zip(aliases,batch,strict=True))
+            query = "EVALUATE ROW(" + fields + ")"
+            vectors = [_records(self._execute(query,scope,2),aliases,1) for _ in range(2)]
+            if any(len(v)!=1 or any(type(n) is not int or n<0 for n in v[0]) for v in vectors):
+                raise ModelingError("snapshot count vector incomplete")
+            for i,name in enumerate(batch):
+                yield name, [{"[n]":vectors[0][0][i]}], [{"[n]":vectors[1][0][i]}]
 
     def readiness(self, scope: ModelingScope, *, required_tables=None, require_full_model=False):
         self._observation_deadline=time.monotonic()+MAX_OBSERVATION_SECONDS
@@ -213,28 +220,33 @@ class SnapshotModelingClient(StdioModelingClient):
         if (len(inventory)!=1 or any(type(v) is not int or v<0 for v in inventory[0])
                 or inventory[0][0]<1):
             raise ModelingError("snapshot metadata inventory incomplete")
-        if inventory[0][0]>MAX_TABLES or inventory[0][1]>MAX_COLUMNS:
-            raise SnapshotLimitError("snapshot metadata inventory exceeds bounds")
         table_count,column_count=inventory[0]
+        if table_count>(MAX_DESIGN_TABLES if self._allow_scoped else MAX_TABLES):
+            raise SnapshotLimitError("snapshot metadata inventory exceeds bounds")
+        scoped = self._force_scoped or table_count>MAX_TABLES or column_count>MAX_COLUMNS
+        if scoped and not self._allow_scoped:
+            raise SnapshotLimitError("snapshot metadata inventory exceeds bounds")
         tables=_records(self._execute(
             'EVALUATE SELECTCOLUMNS(INFO.VIEW.TABLES(), "n", [Name], "m", [StorageMode])',
-            scope,MAX_TABLES+1),("n","m"),MAX_TABLES)
+            scope,table_count+1),("n","m"),table_count)
         if len(tables)!=table_count or any(not isinstance(mode,str) or mode.casefold()!="import" for _,mode in tables):
             raise SnapshotUnsupportedError("snapshot only supports fully imported local models")
         names=[_identifier(name) for name,_ in tables]
         if len({n.casefold() for n in names})!=len(names):
             raise ModelingError("snapshot table inventory is ambiguous")
-        columns=_records(self._execute(
-            'EVALUATE SELECTCOLUMNS(INFO.VIEW.COLUMNS(), "t", [Table], "n", [Name], "d", [DataType])',
-            scope,MAX_COLUMNS+1),("t","n","d"),MAX_COLUMNS)
-        if len(columns)!=column_count:
-            raise ModelingError("snapshot column inventory is incomplete")
         by_table={name:{} for name in names}
-        for table,name,kind in columns:
-            if (table not in by_table or not isinstance(kind,str) or not kind
-                    or _identifier(name).casefold() in {c.casefold() for c in by_table[table]}):
-                raise ModelingError("snapshot column inventory is ambiguous")
-            by_table[table][name]=kind
+        if not scoped:
+            columns=_records(self._execute(
+                'EVALUATE SELECTCOLUMNS(INFO.VIEW.COLUMNS(), "t", [Table], "n", [Name], "d", [DataType])',
+                scope,MAX_COLUMNS+1),("t","n","d"),MAX_COLUMNS)
+            if len(columns)!=column_count:
+                raise ModelingError("snapshot column inventory is incomplete")
+            by_table={name:{} for name in names}
+            for table,name,kind in columns:
+                if (table not in by_table or not isinstance(kind,str) or not kind
+                        or _identifier(name).casefold() in {c.casefold() for c in by_table[table]}):
+                    raise ModelingError("snapshot column inventory is ambiguous")
+                by_table[table][name]=kind
         # Existing complete readiness reconciles GetStats/List, required
         # report tables and repeatable counts. Reuse it, not another gate.
         ready=super().readiness(scope,required_tables=required_tables,require_full_model=True)
@@ -248,8 +260,11 @@ class SnapshotModelingClient(StdioModelingClient):
             raise ModelingError("snapshot data-bearing table count unknown")
         total_rows=sum(n or 0 for n in counts.values())
         total_cells=sum((counts[t] or 0)*len(by_table[t]) for t in names)
-        if total_rows>MAX_ROWS or total_cells>MAX_CELLS:
-            raise SnapshotLimitError("snapshot exceeds local row/cell budget")
+        if scoped or total_rows>MAX_ROWS or total_cells>MAX_CELLS:
+            if not self._allow_scoped:
+                raise SnapshotLimitError("snapshot exceeds local row/cell budget")
+            self._force_scoped=True
+            return self._scoped_result(scope,source,model,ready,counts)
         hashes=[]
         used=0
         for table in sorted(names):
@@ -274,6 +289,9 @@ class SnapshotModelingClient(StdioModelingClient):
                 raw=_canonical(row)
                 used+=len(raw)
                 if used>MAX_BYTES:
+                    if self._allow_scoped:
+                        self._force_scoped=True
+                        return self._scoped_result(scope,source,model,ready,counts)
                     raise SnapshotLimitError("snapshot exceeds local byte budget")
                 row_hashes.append(hashlib.sha256(raw).hexdigest())
             hashes.append([table,[(name,by_table[table][name]) for name in cols],count,
@@ -281,15 +299,8 @@ class SnapshotModelingClient(StdioModelingClient):
         self._require_owner()
         if _source_model(self._report)!=(source,model):
             raise ModelingError("snapshot source/model changed during read")
-        logical_model="source-model:"+model
-        # Vendor table discovery order is not data identity. Normalize the
-        # readiness vector after the original populatedness checks.
-        primary = next((name for name in sorted(names) if (counts[name] or 0)>0),None)
-        if primary is None:
-            raise ModelingError("snapshot has no populated table")
-        ready.update(probe_table=primary,data_rows=counts[primary],rowcount=1,
-                     query_hash=hashlib.sha256(_canonical(counts)).hexdigest())
-        ready["scope_echo"]={**ready["scope_echo"],"model":logical_model}
+        self._normalize_ready(ready,counts,model)
+        logical_model=ready["scope_echo"]["model"]
         ready["data_snapshot_attestation"]={
             "schema":SNAPSHOT_ATTESTATION_SCHEMA,
             "snapshot_sha256":hashlib.sha256(_canonical([METHOD,model,hashes])).hexdigest(),
@@ -297,4 +308,34 @@ class SnapshotModelingClient(StdioModelingClient):
             "source_sha256":source,"observed_utc":datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "attested_by":"modeling_port",
         }
+        return ready
+
+    @staticmethod
+    def _normalize_ready(ready,counts,model):
+        primary = next((name for name in sorted(counts) if (counts[name] or 0)>0),None)
+        if primary is None:
+            raise ModelingError("snapshot has no populated table")
+        ready.update(probe_table=primary,data_rows=counts[primary],rowcount=1,
+                     query_hash=hashlib.sha256(_canonical(counts)).hexdigest())
+        ready["scope_echo"]={**ready["scope_echo"],"model":"source-model:"+model}
+        for key in ("required_tables","probed_tables","auxiliary_empty_tables"):
+            if isinstance(ready.get(key),list):
+                ready[key]=sorted(ready[key])
+
+    def _scoped_result(self,scope,source,model,ready,counts):
+        from .design_probes import METHOD as PROBE_METHOD
+        from .design_probes import observe_questions
+        digest,coverage=observe_questions(
+            self._report,lambda dax,limit:self._execute(dax,scope,limit),_records,_canonical)
+        self._require_owner()
+        if _source_model(self._report)!=(source,model):
+            raise ModelingError("source changed during scoped answer observation")
+        if digest is None:
+            raise SnapshotLimitError("no complete independent design answers within local budget")
+        self._normalize_ready(ready,counts,model)
+        ready.update(method=PROBE_METHOD,
+                     query_hash=hashlib.sha256(_canonical([model,counts,digest])).hexdigest(),
+                     design_answer_coverage=coverage)
+        # No snapshot attestation: this is not full content or visual
+        # interaction parity. Existing planner must capture fresh pages.
         return ready

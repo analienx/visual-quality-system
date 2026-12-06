@@ -229,6 +229,18 @@ def compact_feedback(evidence, digest):
             summary["next"] = ("Render comparison prefers the selected candidate for review; "
                                f"{runtime['stop_reason']}. Inspect local comparison evidence and owner options. "
                                "Full answer/interaction acceptance remains unproven.")
+        elif runtime.get("status")=="review_only":
+            summary["verdict"]="blocked"
+            obs=runtime["scoped_review"]
+            summary["rendered"]["current_candidate_rendered"]=True
+            summary["coverage"]["native_render"]="compared_review_only"
+            summary["next"]=(f"Candidate captured; {obs['observed_questions']}/{obs['unique_questions']} "
+                             f"independent answers match, {obs['unsupported_visuals']} unsupported visual(s). "
+                             f"Observed defects: {obs['cleared']} cleared, {obs['reduced']} reduced, "
+                             f"{obs['new']} new, {obs['worsened']} worsened; "
+                             f"{obs['unexplained_pages']} unexplained page(s), {obs['unmeasured_visuals']} unmeasured visual(s). "
+                             f"{obs['observed_pages']} page(s) compared; {obs['unobserved_pages']} not compared. "
+                             "Inspect local candidate comparison; visual-state parity unproven. No automatic retry or promotion.")
         elif runtime.get("status") == "blocked" or runtime.get("attempts"):
             summary["verdict"] = "blocked"
             summary["next"] = (f"Rendered loop stopped: {runtime['stop_reason']}. "
@@ -566,6 +578,13 @@ def _render_converge(report, sha, audit, built, applied, out, backend, session, 
     first = session.compare(out/applied["candidate"],applied["candidate_sha256"],
                             source_improved=_source_progress(audit,applied["after"])[0])
     action=first["decision"]["action"]
+    if action=="review_scoped_candidate":
+        # Keep the actual source-verified candidate accessible to the host
+        # along with observed pixels. No automated continuation or winner.
+        runtime.update(status="review_only",stop_reason=action,
+                       observed_subject="candidate",scoped_review=first["scoped_review"])
+        applied["render_loop"]=runtime
+        return built,applied,None
     if action!="prefer_candidate_for_review":
         # Retain the source candidate and sealed plan only as private
         # attempt evidence; do not return it as the rendered winner.
@@ -675,14 +694,14 @@ def probe(source, out, *, repair=False, backend="microsoft",
     session = None
     runtime_error = None
     selected_rendered_qa = None
-    def prepare_render_session():
+    def prepare_render_session(candidate=None,candidate_sha=None):
         nonlocal session, bundle_dir, runtime_error, rendered
         from vqs.design_runtime import RenderSession
 
         session=RenderSession(report,sha,out,baseline_bundle=bundle_dir)
         try:
-            bundle_dir=session.prepare()
-            if bundle_dir is not None and rendered is None:
+            bundle_dir=session.prepare(candidate=candidate,candidate_sha=candidate_sha)
+            if bundle_dir is not None and rendered is None and not (Path(bundle_dir)/"design-observation.json").is_file():
                 rendered=run_visual_qa(report,bundle_dir=bundle_dir,regions_dir=regions_dir)
                 if rendered["source_sha256"]!=sha:
                     raise ValueError("baseline QA is stale")
@@ -751,7 +770,7 @@ def probe(source, out, *, repair=False, backend="microsoft",
             if desktop and session is None and runtime_error is None and applied["status"]=="source_verified_candidate":
                 # Defer the expensive original snapshot and screenshots
                 # until source authoring has actually produced a candidate.
-                prepare_render_session()
+                prepare_render_session(out/applied["candidate"],applied["candidate_sha256"])
             if session is not None:
                 built,applied,selected_rendered_qa=_render_converge(
                     report,sha,audit,built,applied,out,backend,session,intent_contract)

@@ -1141,6 +1141,8 @@
         "vqs/design_runtime.py",
         "vqs/powerbi/modeling.py",
         "vqs/powerbi/snapshot.py",
+        "vqs/powerbi/design_probes.py",
+        "tests/test_design_scoped_probes.py",
         "vqs/visual/candidate.py",
         "vqs/visual/compare.py",
         "vqs/visual/canvas.py",
@@ -1192,7 +1194,7 @@
       "pull_request": 215,
       "verified_commit": null,
       "evidence_uri": null,
-      "blocker": "Source-only measured executor and shared-analysis improvements; 00bfebd hosted compatibility passed; four-fixture source layout correction; installed additive design CLI/MCP draft, native padding recipe and existing bundle/regions reuse implemented. Bounded native feedback and review corrections implemented; row-only snapshots cannot authorize data-dependent reuse. Independent review, explicit design interface approval, native two-report benchmark, large-model parity and host-agent token telemetry remain outstanding."
+      "blocker": "Source-only measured executor and shared-analysis improvements; 00bfebd hosted compatibility passed; four-fixture source layout correction; installed additive design CLI/MCP draft, native padding recipe and existing bundle/regions reuse implemented. Bounded native feedback and review corrections implemented; row-only snapshots cannot authorize data-dependent reuse. Independent review, explicit design interface approval, native two-report benchmark, full large-model/interaction parity and host-agent token telemetry remain outstanding. Bounded independent answer probes and private affected-page observations support review-only comparison for larger Import models; not release authority."
     }
   ],
   "first_ready_package": "WP-00",

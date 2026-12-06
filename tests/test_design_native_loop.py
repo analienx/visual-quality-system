@@ -81,7 +81,7 @@ def test_render_loop_retains_best_actual_source_candidate(tmp_path,monkeypatch,s
             self.attempts=[]
             self.bundle=None
             self.bundle_sha="a"*64
-        def prepare(self):
+        def prepare(self,**kwargs):
             return None
         def compare(self,candidate,sha,*,source_improved=False):
             assert source_digest(candidate)==sha
@@ -116,7 +116,7 @@ def test_first_render_rejected_does_not_expose_candidate_as_winner(tmp_path,monk
     class Session:
         def __init__(self,*args,**kwargs):
             self.attempts=[]
-        def prepare(self):
+        def prepare(self,**kwargs):
             return None
         def compare(self,*args,**kwargs):
             result={"decision":{"action":"retain_baseline"},"comparison":{"verdict":"blocked"}}
@@ -136,7 +136,7 @@ def test_native_mode_requires_explicit_repair(tmp_path):
     assert not (tmp_path/"private").exists()
 
 
-@pytest.mark.parametrize("scenario",["row_snapshot","multi_generation","nine_visuals","literal_page"])
+@pytest.mark.parametrize("scenario",["row_snapshot","multi_generation","nine_visuals","literal_page","scoped_large","scoped_pair","scoped_mismatch"])
 def test_render_session_real_capture_planner_and_calibrated_comparison(tmp_path,monkeypatch,scenario):
     """Actual capture, bundle, region and comparison code; synthetic runtime ports.
 
@@ -154,6 +154,10 @@ def test_render_session_real_capture_planner_and_calibrated_comparison(tmp_path,
 
     pages=tuple(f"p{i}" for i in range(1,10 if scenario=="nine_visuals" else 4))
     original=_make_pbip(tmp_path/"original",pages=pages)
+    if scenario.startswith("scoped_"):
+        from tests.test_design_scoped_probes import _bind
+        for i,page in enumerate(pages,1):
+            _bind(original,page,f"v{i}")
     if scenario=="literal_page":
         path=original/"definition/pages/p3/visuals/v3/visual.json"
         doc=json.loads(path.read_bytes())
@@ -185,12 +189,24 @@ def test_render_session_real_capture_planner_and_calibrated_comparison(tmp_path,
     viewport="640x480@1x"
 
     class Modeling(_FakeModeling):
-        def __init__(self,report,*,target_pid):
+        def __init__(self,report,*,target_pid,allow_scoped=False):
             super().__init__(desktop_pid=target_pid)
             self.identity="source-model:"+snapshot._source_model(report)[1]
+            self.report=report
         def readiness(self,scope):
             result=super().readiness(scope)
             result["scope_echo"]["model"]=self.identity
+            if scenario.startswith("scoped_"):
+                from vqs.powerbi.design_probes import METHOD, compile_questions
+                _,coverage=compile_questions(self.report)
+                result.pop("data_snapshot_attestation",None)
+                result.update(method=METHOD,design_answer_coverage={
+                    **coverage,"observed_questions":coverage["unique_questions"],"unknown_questions":0},
+                    probed_tables=["Sales"],required_tables=["Sales"],table_counts={"Sales":120},
+                    coverage="full_model",declared_table_count=1)
+                if scenario=="scoped_mismatch" and self.report==candidate:
+                    result["query_hash"]="2"*64
+                return result
             result["data_snapshot_attestation"]=_make_attestation(
                 scope.source_sha256,desktop_pid=self.desktop_pid,
                 model=self.identity,method=snapshot.METHOD)
@@ -240,12 +256,13 @@ def test_render_session_real_capture_planner_and_calibrated_comparison(tmp_path,
     monkeypatch.setattr(snapshot,"SnapshotModelingClient",Modeling)
     baseline_renders=tmp_path/"baseline-renders"
     baseline_bundle=tmp_path/"baseline-bundle"
-    capture_mod.capture(str(original),str(baseline_renders),pid=4242,scale=1,
-                        live_data=True,_snapshot_model=True)
-    pack(str(original),str(baseline_renders),str(baseline_bundle),"test")
-    assert verify(str(baseline_bundle),report=str(original))["review_image_basis"]=="verified_canvas"
-    regions=build_regions(str(baseline_bundle),str(tmp_path/"regions"),report=str(original))
-    assert regions["regions"]
+    if scenario!="scoped_pair":
+        capture_mod.capture(str(original),str(baseline_renders),pid=4242,scale=1,
+                            live_data=True,_snapshot_model=True)
+        pack(str(original),str(baseline_renders),str(baseline_bundle),"test")
+        assert verify(str(baseline_bundle),report=str(original))["review_image_basis"]=="verified_canvas"
+        regions=build_regions(str(baseline_bundle),str(tmp_path/"regions"),report=str(original))
+        assert regions["regions"]
     def open_instance(port,source,target,**kwargs):
         active.update(report=Path(target),pid=4243 if Path(target)==candidate else 4244)
         return {"instance":{"pid":active["pid"]}}
@@ -254,17 +271,48 @@ def test_render_session_real_capture_planner_and_calibrated_comparison(tmp_path,
     monkeypatch.setattr(design_runtime,"reload_instance",lambda port,instance:instance)
     out=tmp_path/"private"
     out.mkdir()
-    session=design_runtime.RenderSession(original,source_digest(original),out,baseline_bundle)
-    session.prepare()
+    session=design_runtime.RenderSession(original,source_digest(original),out,
+                                         None if scenario=="scoped_pair" else baseline_bundle)
+    session.scale=1
+    requests.clear()
+    session.prepare(candidate=candidate,candidate_sha=source_digest(candidate))
+    if scenario=="scoped_pair":
+        assert requests==["p1"]
+        assert session.bundle==out/"baseline-renders"
+        assert not (session.bundle/"capture-manifest.json").exists()
     requests.clear()
     result=session.compare(candidate,source_digest(candidate),source_improved=True)
-    fresh = ["p1"] if scenario=="multi_generation" else ["p1","p2"] if scenario=="literal_page" else list(pages)
+    if scenario=="scoped_mismatch":
+        assert result["decision"]["action"]=="hold_candidate",result
+        assert "answers changed" in result["error"]["detail"]
+        assert not requests
+        return
+    fresh = ["p1"] if scenario=="multi_generation" or scenario.startswith("scoped_") else ["p1","p2"] if scenario=="literal_page" else list(pages)
     assert result.get("capture",{}).get("fresh_pages")==len(fresh),result
-    assert result["capture"]["carried_pages"]==len(pages)-len(fresh)
+    expected_carried=0 if scenario.startswith("scoped_") else len(pages)-len(fresh)
+    assert result["capture"]["carried_pages"]==expected_carried
     assert requests==fresh
+    assert result["comparison"]["verdict"]=="blocked"
+    if scenario.startswith("scoped_"):
+        assert result["decision"]["action"]=="review_scoped_candidate",result
+        assert session.report==original
+        assert result["scoped_review"]["observed_questions"]==1
+        assert not result["comparison_details"]["controlled_context"]
+        assert result["capture"]["carried_pages"]==0
+        assert "review_scoped_candidate" in result["comparison"]["note"]
+        assert result["scoped_review"]["observed_pages"]==1
+        assert result["scoped_review"]["unobserved_pages"]==2
+        observation=out/result["observation"]
+        assert (observation/"design-observation.json").exists()
+        assert not (observation/"capture-manifest.json").exists()
+        from vqs.visual.compare import compare_renders
+        with pytest.raises(ValueError):
+            pack(str(candidate),str(observation),str(out/"invalid-release-bundle"),"test")
+        with pytest.raises(ValueError):
+            compare_renders(session.bundle,observation,baseline_report=original,candidate_report=candidate)
+        return
     assert result["decision"]["action"]=="prefer_candidate_for_review",result
     assert session.report==candidate
-    assert result["comparison"]["verdict"]=="blocked"
     if scenario=="nine_visuals":
         assert len(result["comparison_details"]["observations"])==9
         assert all(o["status"]=="measured" for o in result["comparison_details"]["observations"])
@@ -333,7 +381,7 @@ def test_budget_block_retains_source_candidate_without_render_retry(tmp_path,mon
     class Session:
         def __init__(self,*args,**kwargs):
             pass
-        def prepare(self):
+        def prepare(self,**kwargs):
             calls.append("baseline")
             raise snapshot.SnapshotLimitError("snapshot exceeds local row/cell budget")
     monkeypatch.setattr(design_runtime,"RenderSession",Session)
@@ -343,4 +391,32 @@ def test_budget_block_retains_source_candidate_without_render_retry(tmp_path,mon
     assert result["details"]["candidate"] is not None
     assert "snapshot_budget_exceeded" in result["next"] and "do not retry" in result["next"]
     assert not result["rendered"]["current_candidate_rendered"]
+    assert source_digest(report)==sha
+
+
+def test_scoped_review_returns_candidate_without_second_attempt(tmp_path,monkeypatch):
+    report=_fixture(tmp_path)
+    sha=source_digest(report)
+    class Session:
+        def __init__(self,*args,**kwargs):
+            self.attempts=[]
+        def prepare(self,**kwargs):
+            return None
+        def compare(self,*args,**kwargs):
+            result={"decision":{"action":"review_scoped_candidate"},
+                    "comparison":{"verdict":"blocked"},
+                    "scoped_review":{"observed_questions":1,"unique_questions":2,
+                                     "unsupported_visuals":3,"cleared":1,"reduced":0,
+                                     "new":0,"worsened":0,"unexplained_pages":0,"unmeasured_visuals":0,
+                                     "observed_pages":1,"unobserved_pages":0}}
+            self.attempts.append(result)
+            assert len(self.attempts)==1
+            return result
+    monkeypatch.setattr(design_runtime,"RenderSession",Session)
+    result=design.probe(report,tmp_path/"private",repair=True,backend="direct",desktop=True)
+    assert result["outcome"]=="source_verified_candidate" and result["verdict"]=="blocked"
+    assert result["coverage"]["native_render"]=="compared_review_only"
+    assert result["rendered"]["current_candidate_rendered"]
+    assert result["details"]["candidate"] is not None
+    assert "1/2 independent answers" in result["next"]
     assert source_digest(report)==sha

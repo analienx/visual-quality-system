@@ -1072,6 +1072,18 @@ def _validated_readiness(
                 out[opt_key] = json.loads(json.dumps(value[opt_key], allow_nan=False))
             except (TypeError, ValueError) as exc:
                 raise OSError(f"Readiness evidence incomplete or invalid: {opt_key}") from exc
+    from .powerbi.design_probes import METHOD as DESIGN_PROBE_METHOD
+    if method == DESIGN_PROBE_METHOD:
+        coverage = value.get("design_answer_coverage")
+        keys = {"supported_visuals","unsupported_visuals","unique_questions","omitted_questions",
+                "observed_questions","unknown_questions"}
+        if (not isinstance(coverage,dict) or set(coverage)!=keys
+                or any(type(n) is not int or n<0 for n in coverage.values())
+                or coverage["observed_questions"]<1
+                or coverage["observed_questions"]+coverage["unknown_questions"]!=coverage["unique_questions"]
+                or value.get("data_snapshot_attestation") is not None):
+            raise OSError("Invalid scoped design answer evidence")
+        out["design_answer_coverage"]=dict(coverage)
     raw_attest = value.get("data_snapshot_attestation")
     if raw_attest is not None:
         from .capture_plan import validate_snapshot_attestation
@@ -1105,7 +1117,9 @@ def capture(report: str, renders: str, pid: int | None = None,
             parent_bundle_dirs: list[str] | tuple[str, ...] | None = None,
             data_snapshot_sha256: str | None = None,
             viewport: str | None = None,
-            _snapshot_model: bool = False) -> dict:
+            _snapshot_model: bool = False,
+            _design_pages: tuple[str, ...] | None = None,
+            _design_expected_query_hash: str | None = None) -> dict:
     """Capture every page and write the manifest; raise on any gap.
 
     New gates (all default-safe for existing callers): proven Bridge
@@ -1121,6 +1135,8 @@ def capture(report: str, renders: str, pid: int | None = None,
     from .pbir import report_context, source_digest
     from .powerbi.modeling import ModelBindingUnavailable, ModelingScope, compare_scope
 
+    if (_design_pages is not None or _design_expected_query_hash is not None) and not _snapshot_model:
+        raise OSError("Private design observations require the local design modeling port")
     if _snapshot_model and (not live_data or modeling is not None):
         raise OSError("Design snapshot requires the local owned modeling port")
     if state != "default":
@@ -1141,6 +1157,13 @@ def capture(report: str, renders: str, pid: int | None = None,
         source_before = source_digest(report_path)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise OSError(f"Cannot read report: {exc}") from exc
+    all_pages=list(expected)
+    if _design_pages is not None and (
+            not isinstance(_design_pages,(list,tuple)) or not _design_pages
+            or any(not isinstance(page,str) for page in _design_pages)
+            or len(set(_design_pages))!=len(_design_pages)
+            or not set(_design_pages)<=set(all_pages)):
+        raise OSError("Invalid private design page selection")
     for page_id in expected:
         _safe_page_id(page_id)
     if any(type(width) is not int or type(height) is not int
@@ -1185,7 +1208,7 @@ def capture(report: str, renders: str, pid: int | None = None,
             from .powerbi.snapshot import SnapshotModelingClient
 
             port, owned = SnapshotModelingClient(
-                report_path,target_pid=int(instance["pid"])), True
+                report_path,target_pid=int(instance["pid"]),allow_scoped=True), True
         else:
             port, owned = _resolve_modeling(
                 modeling, target_pid=int(instance["pid"]), live_data=live_data)
@@ -1270,9 +1293,18 @@ def capture(report: str, renders: str, pid: int | None = None,
                 "Supplied data_snapshot_sha256 contradicts modeling port attestation; "
                 "no manifest written"
             )
+        from .powerbi.design_probes import METHOD as DESIGN_PROBE_METHOD
+        scoped = (readiness_before is not None and readiness_before.get("method")==DESIGN_PROBE_METHOD)
+        if _design_expected_query_hash is not None and (
+                not scoped or readiness_before["query_hash"]!=_design_expected_query_hash):
+            raise OSError("Independent design answers changed; no candidate screenshots requested")
+        # Only the weaker, review-only route is permitted to omit pages.
+        # Full snapshot/release capture retains the original inventory.
+        subset = bool(scoped and _design_pages is not None
+                      and set(_design_pages)!=set(all_pages))
         plan = plan_capture(
             report_path,
-            baseline_bundle=baseline_bundle,
+            baseline_bundle=None if scoped else baseline_bundle,
             parent_bundle_dirs=parent_bundle_dirs,
             scale=scale,
             state=state,
@@ -1286,6 +1318,13 @@ def capture(report: str, renders: str, pid: int | None = None,
             _trusted_live_modeling=(port is not None),
         )
 
+        if subset:
+            expected=[page for page in all_pages if page in set(_design_pages)]
+            sizes={page:sizes[page] for page in expected}
+            mixed_canvases=len(set(sizes.values()))>1
+            canvas_width,canvas_height=sizes[expected[0]]
+            plan["strategy"]="design_observation_subset"
+
         def verify_identity() -> None:
             if source_digest(report_path) != source_before:
                 raise OSError("Report changed during page retry; refusing evidence")
@@ -1295,7 +1334,13 @@ def capture(report: str, renders: str, pid: int | None = None,
                               str(instance.get("currentFilePath", ""))):
                 raise OSError("Desktop target path changed during page retry")
 
-        if plan["strategy"] == "full_capture":
+        if subset:
+            mapping,attempts=_capture_failed_pages(
+                expected=expected,initial='{"status":"partial","screenshots":[],"failures":[]}',
+                initial_code=0,instance=instance,renders_path=renders_path,scale=scale,
+                wait_seconds=wait_seconds,verify_identity=verify_identity,
+                initial_all_requested=False,work=work)
+        elif plan["strategy"] == "full_capture":
             work["screenshot_all_requests"] += 1
             work["all_request_pages"] += len(expected)
             code, output = _bridge(
@@ -1369,7 +1414,7 @@ def capture(report: str, renders: str, pid: int | None = None,
                     "rowcount", "data_rows", "query_hash", "probe_table",
                     "scope_echo", "method", "probed_tables",
                     "coverage", "declared_table_count", "table_counts",
-                    "auxiliary_empty_tables", "required_tables")):
+                    "auxiliary_empty_tables", "required_tables","design_answer_coverage")):
                 raise OSError("Data changed during capture; no manifest written")
             attested_after = readiness_after.get("data_snapshot_attestation")
             if (attested_before is None) != (attested_after is None):
@@ -1490,7 +1535,7 @@ def capture(report: str, renders: str, pid: int | None = None,
                     f"Supplied viewport {caller_viewport!r} contradicts Bridge "
                     f"measured viewport {measured_viewport!r}; no manifest written"
                 )
-        if (plan["strategy"] == "full_capture"
+        if (plan["strategy"] in ("full_capture","design_observation_subset")
                 and live_instance_viewport is None
                 and measured_viewport is not None):
             from .capture_plan import compute_page_fingerprints
@@ -1613,7 +1658,7 @@ def capture(report: str, renders: str, pid: int | None = None,
                 "data_rows": readiness_before.get("data_rows")}
             for opt_key in ("table_counts", "probed_tables",
                             "auxiliary_empty_tables", "required_tables",
-                            "coverage", "declared_table_count"):
+                            "coverage", "declared_table_count","design_answer_coverage"):
                 if opt_key in readiness_before:
                     manifest["data_readiness"][opt_key] = readiness_before[opt_key]
             manifest["modeling"] = {"status": "ready"}
@@ -1629,8 +1674,17 @@ def capture(report: str, renders: str, pid: int | None = None,
                 "data_population": "unproven",
                 "next_action": ("re-run with --live-data before any visual "
                                 "or data review; pages may render (Blank)")}
-        (renders_path / "capture-manifest.json").write_text(
-            json.dumps(manifest, indent=2), encoding="utf-8")
+        if subset:
+            manifest["design_observation"]={
+                "schema":"vqs.design-page-observation/1",
+                "observed_pages":expected,
+                "unobserved_pages":[page for page in all_pages if page not in expected],
+            }
+        # A partial observation is intentionally NOT a normal capture
+        # manifest, so ordinary pack/verify/release paths cannot accept it.
+        filename="design-observation.json" if subset else "capture-manifest.json"
+        with (renders_path/filename).open("x",encoding="utf-8") as handle:
+            json.dump(manifest,handle,indent=2)
         sealed = True
         fresh_pages = sum(entry["origin"] == "fresh_capture" for entry in page_provenance.values())
         carried_pages = sum(entry["origin"] == "carried_verified" for entry in page_provenance.values())
