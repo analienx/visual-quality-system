@@ -218,6 +218,8 @@ def compact_feedback(evidence, digest):
                            f"stop: {convergence['stop_reason']}. " + summary["next"])
     runtime = repair.get("render_loop")
     if runtime:
+        opened = sorted({a["opened_pid"] for a in runtime.get("attempts",[])
+                         if type(a.get("opened_pid")) is int})
         selected = runtime.get("selected_subject") == "candidate"
         summary["rendered"]["current_candidate_rendered"] = selected
         summary["coverage"]["native_render"] = (
@@ -231,6 +233,13 @@ def compact_feedback(evidence, digest):
             summary["verdict"] = "blocked"
             summary["next"] = (f"Rendered loop stopped: {runtime['stop_reason']}. "
                                "No rendered winner established; inspect local evidence. Original preserved.")
+            if repair["status"]=="source_verified_candidate":
+                summary["next"] += " Source-verified candidate retained; native comparison not established."
+            if runtime["stop_reason"] in ("snapshot_budget_exceeded","snapshot_storage_mode_unsupported"):
+                summary["next"] += " Use source repair evidence and host review; do not retry the same snapshot."
+        if opened:
+            summary["next"] += (" Run-opened Desktop PID(s) " + ", ".join(map(str,opened))
+                                + " left open for owner review/closure.")
     # Hard byte budget (including newline); do not silently omit decisions or
     # evidence status. Full details are still available from the same run.
     while len(_bytes(summary))+1 > BUDGET:
@@ -666,15 +675,25 @@ def probe(source, out, *, repair=False, backend="microsoft",
     session = None
     runtime_error = None
     selected_rendered_qa = None
-    if desktop:
+    def prepare_render_session():
+        nonlocal session, bundle_dir, runtime_error, rendered
         from vqs.design_runtime import RenderSession
 
         session=RenderSession(report,sha,out,baseline_bundle=bundle_dir)
         try:
             bundle_dir=session.prepare()
+            if bundle_dir is not None and rendered is None:
+                rendered=run_visual_qa(report,bundle_dir=bundle_dir,regions_dir=regions_dir)
+                if rendered["source_sha256"]!=sha:
+                    raise ValueError("baseline QA is stale")
         except (OSError,ValueError,TypeError,KeyError,LookupError,RuntimeError) as exc:
-            runtime_error={"type":type(exc).__name__,"detail":str(exc)}
+            from vqs.powerbi.snapshot import SnapshotLimitError, SnapshotUnsupportedError
+            runtime_error={"type":type(exc).__name__,"detail":str(exc),
+                           "reason":"snapshot_budget_exceeded" if isinstance(exc,SnapshotLimitError)
+                           else "snapshot_storage_mode_unsupported" if isinstance(exc,SnapshotUnsupportedError)
+                           else "baseline_unavailable"}
             session=None
+
     if bundle_dir is not None:
         # Only analyze the supplied evidence; no capture or provider call.
         rendered = run_visual_qa(report, bundle_dir=bundle_dir, regions_dir=regions_dir)
@@ -685,6 +704,16 @@ def probe(source, out, *, repair=False, backend="microsoft",
     if premium["source_sha256"] != sha:
         raise ValueError("report changed during story preflight")
     built = build_design_plan(report, _rendered_qa=rendered, _intent_contract=intent_contract)
+    if desktop and not built["plan"]["operations"] and bundle_dir is None:
+        # A render-only trial is legitimate even with clean source spacing.
+        # But do not capture merely for an unsupported visual type, an
+        # empty canvas or an owner/story-only blocker. Check native targets
+        # using the same exclusions as the rendered trial planner.
+        from vqs.repair.padding_repair import _render_trial_targets
+        if _render_trial_targets(report):
+            prepare_render_session()
+            if rendered is not None and session is not None:
+                built=build_design_plan(report,_rendered_qa=rendered,_intent_contract=intent_contract)
     # No capture planning, pixel crops, or specialist routing for source-only
     # design. The compact path must not execute unrelated engines.
     audit = built["audit"]
@@ -719,6 +748,10 @@ def probe(source, out, *, repair=False, backend="microsoft",
             built, applied = _materialize_round(report,sha,built,audit,out,backend)
             built, applied = _converge(report,sha,audit,built,applied,out,backend,
                                        intent_contract=intent_contract)
+            if desktop and session is None and runtime_error is None and applied["status"]=="source_verified_candidate":
+                # Defer the expensive original snapshot and screenshots
+                # until source authoring has actually produced a candidate.
+                prepare_render_session()
             if session is not None:
                 built,applied,selected_rendered_qa=_render_converge(
                     report,sha,audit,built,applied,out,backend,session,intent_contract)
@@ -735,7 +768,8 @@ def probe(source, out, *, repair=False, backend="microsoft",
     if desktop and "render_loop" not in applied:
         applied["render_loop"]={"status":"blocked" if runtime_error else "completed",
                                 "baseline_ready":session is not None,"selected_subject":"original",
-                                "attempts":[],"stop_reason":"baseline_unavailable" if runtime_error else applied["status"],
+                                 "attempts":[],"stop_reason":runtime_error["reason"] if runtime_error else
+                                "no_supported_render_targets" if session is None and not ops else applied["status"],
                                 "error":runtime_error}
     if source_digest(report) != sha:
         raise ValueError("original changed during design probe")

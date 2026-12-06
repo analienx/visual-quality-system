@@ -584,6 +584,14 @@ class StdioModelingClient:
             return [], {}
         return names, meta
 
+    def _count_probes(self, names, scope):
+        """Yield repeat observations in table order; ordinary port unchanged."""
+        for name in names:
+            quoted = name.replace("'", "''")
+            probe = f"""EVALUATE ROW("n", COUNTROWS('{quoted}'))"""
+            yield name, self._rows_of(self._execute(probe, scope, 10)), self._rows_of(
+                self._execute(probe, scope, 10))
+
     def readiness(
         self,
         scope: ModelingScope,
@@ -805,11 +813,7 @@ class StdioModelingClient:
         empty_analytical: list[str] = []
         no_number_analytical: list[str] = []
         probe_answers: dict[str, list[Any]] = {}
-        for probe_table in probe_order:
-            quoted = probe_table.replace("'", "''")
-            probe = f"EVALUATE ROW(\"n\", COUNTROWS('{quoted}'))"
-            first = self._rows_of(self._execute(probe, scope, 10))
-            second = self._rows_of(self._execute(probe, scope, 10))
+        for probe_table, first, second in self._count_probes(probe_order, scope):
             if first != second:
                 return {"populated": False, **base,
                         "probe_table": probe_table,

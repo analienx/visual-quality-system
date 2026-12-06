@@ -136,8 +136,14 @@ def test_native_mode_requires_explicit_repair(tmp_path):
     assert not (tmp_path/"private").exists()
 
 
-def test_render_session_real_capture_planner_and_calibrated_comparison(tmp_path,monkeypatch):
-    """Only the Desktop and data ports are synthetic; use actual bundle and comparison code."""
+@pytest.mark.parametrize("scenario",["row_snapshot","multi_generation","nine_visuals","literal_page"])
+def test_render_session_real_capture_planner_and_calibrated_comparison(tmp_path,monkeypatch,scenario):
+    """Actual capture, bundle, region and comparison code; synthetic runtime ports.
+
+    The stronger-attestation control exercises lineage independently of the
+    deliberately weaker local table-snapshot producer. It does not claim
+    that the local vendor port can produce that stronger evidence.
+    """
     import shutil
     from pathlib import Path
 
@@ -146,13 +152,34 @@ def test_render_session_real_capture_planner_and_calibrated_comparison(tmp_path,
     from vqs.review.bundle import pack, verify
     from vqs.visual.regions import _encode_crop, build_regions
 
-    original=_make_pbip(tmp_path/"original")
+    pages=tuple(f"p{i}" for i in range(1,10 if scenario=="nine_visuals" else 4))
+    original=_make_pbip(tmp_path/"original",pages=pages)
+    if scenario=="literal_page":
+        path=original/"definition/pages/p3/visuals/v3/visual.json"
+        doc=json.loads(path.read_bytes())
+        doc["visual"]={"visualType":"textbox","objects":{"general":[{"properties":{
+            "paragraphs":[{"textRuns":[{"value":"Static instructions",
+                                         "textStyle":{"fontSize":"12px"}}]}]}}]},
+            "visualContainerObjects":{}}
+        path.write_text(json.dumps(doc),encoding="utf-8")
+    if scenario=="multi_generation":
+        monkeypatch.setattr(snapshot,"METHOD","tabular-metadata-and-table-checksums-v1")
     shutil.copytree(original.parent,tmp_path/"candidate"/"Sample")
     candidate=tmp_path/"candidate"/"Sample"/original.name
-    target=candidate/"definition/pages/p1/visuals/v1/visual.json"
-    visual=json.loads(target.read_text())
-    visual["position"]["width"]=208
-    target.write_text(json.dumps(visual))
+    edited=set(pages if scenario=="nine_visuals" else ("p1",))
+    for i,page in enumerate(pages,1):
+        if page in edited:
+            target=candidate/f"definition/pages/{page}/visuals/v{i}/visual.json"
+            visual=json.loads(target.read_text())
+            visual["position"]["width"]=208
+            target.write_text(json.dumps(visual))
+    second=tmp_path/"second"/"Sample"/original.name
+    if scenario=="multi_generation":
+        shutil.copytree(candidate.parent,second.parent)
+        target=second/"definition/pages/p2/visuals/v2/visual.json"
+        visual=json.loads(target.read_text())
+        visual["position"]["width"]=208
+        target.write_text(json.dumps(visual))
     active={"report":original,"pid":4242}
     requests=[]
     viewport="640x480@1x"
@@ -174,7 +201,8 @@ def test_render_session_real_capture_planner_and_calibrated_comparison(tmp_path,
     def png(page):
         samples=bytearray(b"\xff"*(640*480*3))
         # Two content bands within the visual. Candidate moves one edge inwards.
-        right=195 if active["report"]==candidate and page=="p1" else 215
+        right=195 if ((active["report"]==candidate and page in edited)
+                      or (active["report"]==second and page in ("p1","p2"))) else 215
         for y in range(35,110):
             for x in range(35,right):
                 if y<55 or y>=75:
@@ -194,7 +222,7 @@ def test_render_session_real_capture_planner_and_calibrated_comparison(tmp_path,
         if args[0]=="screenshot-all":
             directory=Path(args[args.index("--output-dir")+1])
             shots=[]
-            for page in ("p1","p2","p3"):
+            for page in pages:
                 requests.append(page)
                 path=directory/f"{page}.png"
                 path.write_bytes(png(page))
@@ -219,8 +247,8 @@ def test_render_session_real_capture_planner_and_calibrated_comparison(tmp_path,
     regions=build_regions(str(baseline_bundle),str(tmp_path/"regions"),report=str(original))
     assert regions["regions"]
     def open_instance(port,source,target,**kwargs):
-        active.update(report=Path(target),pid=4243)
-        return {"instance":{"pid":4243}}
+        active.update(report=Path(target),pid=4243 if Path(target)==candidate else 4244)
+        return {"instance":{"pid":active["pid"]}}
     monkeypatch.setattr(design_runtime,"LocalBridgePort",lambda:None)
     monkeypatch.setattr(design_runtime,"open_candidate_instance",open_instance)
     monkeypatch.setattr(design_runtime,"reload_instance",lambda port,instance:instance)
@@ -230,9 +258,89 @@ def test_render_session_real_capture_planner_and_calibrated_comparison(tmp_path,
     session.prepare()
     requests.clear()
     result=session.compare(candidate,source_digest(candidate),source_improved=True)
-    assert result.get("capture",{}).get("fresh_pages")==1,result
-    assert result["capture"]["carried_pages"]==2
-    assert requests==["p1"]
+    fresh = ["p1"] if scenario=="multi_generation" else ["p1","p2"] if scenario=="literal_page" else list(pages)
+    assert result.get("capture",{}).get("fresh_pages")==len(fresh),result
+    assert result["capture"]["carried_pages"]==len(pages)-len(fresh)
+    assert requests==fresh
     assert result["decision"]["action"]=="prefer_candidate_for_review",result
     assert session.report==candidate
     assert result["comparison"]["verdict"]=="blocked"
+    if scenario=="nine_visuals":
+        assert len(result["comparison_details"]["observations"])==9
+        assert all(o["status"]=="measured" for o in result["comparison_details"]["observations"])
+    if scenario=="multi_generation":
+        requests.clear()
+        later=session.compare(second,source_digest(second),source_improved=True)
+        assert later["decision"]["action"]=="prefer_candidate_for_review",later
+        assert requests==["p2"]
+        assert later["capture"]["fresh_pages"]==1
+        assert later["capture"]["carried_pages"]==2
+        ancestors=[str(out/"render-bundle-1"),str(baseline_bundle)]
+        assert verify(str(out/"render-bundle-2"),report=str(second),
+                      parent_bundle_dirs=ancestors)["lineage_status"]=="parent_bundle_verified"
+        with pytest.raises(ValueError,match="parent bundle"):
+            verify(str(out/"render-bundle-2"),report=str(second),parent_bundle_dirs=ancestors[:1])
+        manifest=json.loads((out/"render-bundle-1"/"capture-manifest.json").read_bytes())
+        current=json.loads((out/"render-bundle-2"/"capture-manifest.json").read_bytes())
+        from vqs.visual.candidate import controlled_context
+        assert not controlled_context(manifest,current,list(pages),{"p2"},reports=(candidate,second),
+                                      allow_fresh_measured_canvas=True)
+        assert session.report==second
+
+
+def test_snapshot_transport_bound_before_json(monkeypatch):
+    import io
+    monkeypatch.setattr(snapshot,"MAX_FRAME_BYTES",12)
+    box={}
+    snapshot.SnapshotModelingClient._read_target(io.StringIO("x"*100+"\n"),box)
+    assert "error" in box and "line" not in box
+    box={}
+    snapshot.SnapshotModelingClient._read_target(io.StringIO("あ"*6+"\n"),box)
+    assert "error" in box and "line" not in box
+
+
+def test_snapshot_counts_two_batched_calls(tmp_path,monkeypatch):
+    report=_make_pbip(tmp_path)
+    port=snapshot.SnapshotModelingClient(report,target_pid=123)
+    calls=[]
+    def execute(query,scope,max_rows):
+        calls.append(query)
+        return {"rows":[{"[n0]":12,"[n1]":0,"[n2]":20}]}
+    monkeypatch.setattr(port,"_execute",execute)
+    result=list(port._count_probes(["Sales","Measures","Customers"],ModelingScope()))
+    assert len(calls)==2
+    assert result==[(name,[{"[n]":n}],[{"[n]":n}]) for name,n in
+                    (("Sales",12),("Measures",0),("Customers",20))]
+
+
+def test_literal_reuse_excludes_dynamic_and_action_surfaces():
+    from vqs.capture_plan import _literal_textbox
+    doc={"position":{"x":0,"y":0,"width":200,"height":120},
+         "visual":{"visualType":"textbox","objects":{"general":[{"properties":{
+        "paragraphs":[{"textRuns":[{"value":"Instructions"}]}]}}]}}}
+    assert _literal_textbox(doc)
+    doc["visual"]["query"]={"queryState":{}}
+    assert not _literal_textbox(doc)
+    del doc["visual"]["query"]
+    doc["visual"]["objects"]["general"][0]["properties"]["paragraphs"][0]["textRuns"][0]["url"]="https://example.com"
+    assert not _literal_textbox(doc)
+
+
+def test_budget_block_retains_source_candidate_without_render_retry(tmp_path,monkeypatch):
+    report=_fixture(tmp_path)
+    sha=source_digest(report)
+    calls=[]
+    class Session:
+        def __init__(self,*args,**kwargs):
+            pass
+        def prepare(self):
+            calls.append("baseline")
+            raise snapshot.SnapshotLimitError("snapshot exceeds local row/cell budget")
+    monkeypatch.setattr(design_runtime,"RenderSession",Session)
+    result=design.probe(report,tmp_path/"private",repair=True,backend="direct",desktop=True)
+    assert calls==["baseline"]
+    assert result["outcome"]=="source_verified_candidate" and result["verdict"]=="blocked"
+    assert result["details"]["candidate"] is not None
+    assert "snapshot_budget_exceeded" in result["next"] and "do not retry" in result["next"]
+    assert not result["rendered"]["current_candidate_rendered"]
+    assert source_digest(report)==sha

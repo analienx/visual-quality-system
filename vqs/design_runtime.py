@@ -99,9 +99,13 @@ class RenderSession:
                 self.port=LocalBridgePort()
             proof=open_candidate_instance(self.port,str(self.original),str(candidate),
                                           source_digest=sha,run_lease=f"design-{number}")
+            # Record ownership before reload: a failed reload still leaves
+            # an opened disposable window. The pinned authoring skill
+            # prohibits closing/killing it automatically.
+            attempt["opened_pid"]=proof["instance"]["pid"]
+            attempt["desktop_lifecycle"]="owner_close_or_keep"
             instance=reload_instance(self.port,proof["instance"])
             pid=instance["pid"]
-            attempt["opened_pid"]=pid
             renders=self.out/f"render-{number}"
             bundle=self.out/f"render-bundle-{number}"
             manifest=capture(str(candidate),str(renders),pid=pid,scale=self.scale,
@@ -119,7 +123,8 @@ class RenderSession:
             result,details=_compare_renders(self.bundle,bundle,baseline_report=self.report,
                                             candidate_report=candidate,owned_candidate=True,
                                             owned_baseline=self.owned,
-                                            source_improved=source_improved)
+                                            source_improved=source_improved,
+                                            parent_bundle_dirs=ancestors)
             if (source_digest(self.original)!=self.original_sha
                     or source_digest(self.report)!=self.sha or source_digest(candidate)!=sha):
                 raise ValueError("source changed during rendered comparison")

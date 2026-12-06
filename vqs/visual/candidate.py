@@ -189,7 +189,8 @@ def source_scope(base: Path, candidate: Path, base_sha: str, cand_sha: str) -> d
 
 def controlled_context(base: dict, candidate: dict, pages: list[str], touched: set[str],
                        *, reports: tuple[Path, Path],
-                       allow_fresh_measured_canvas=False, owned_candidate=False, owned_baseline=False) -> bool:
+                       allow_fresh_measured_canvas=False, owned_candidate=False, owned_baseline=False,
+                       parent_bundle_dirs=None, bundle_dirs=None) -> bool:
     """Consistent existing snapshot/default-state receipts, NOT answer parity."""
     contexts = []
     try:
@@ -202,6 +203,30 @@ def controlled_context(base: dict, candidate: dict, pages: list[str], touched: s
             if not viewport and (not allow_fresh_measured_canvas or not all(
                     manifest["page_provenance"][p]["origin"]=="fresh_capture" for p in pages)):
                 return False
+            carried = any(p.get("origin")=="carried_verified" for p in manifest["page_provenance"].values())
+            if carried:
+                if fp["data_snapshot_attestation"]["method"]=="dax-model-table-checksums-v1":
+                    from ..capture_plan import _table_snapshot_reusable_pages
+                    eligible = _table_snapshot_reusable_pages(report)
+                    if any(item.get("origin")=="carried_verified" and page not in eligible
+                           for page,item in manifest["page_provenance"].items()):
+                        return False
+                # A manifest alone is not lineage authority. Verify the
+                # exact bundle against the current report and actual parents.
+                if bundle_dirs is None or parent_bundle_dirs is None:
+                    return False
+                from ..evidence import digest
+                from ..review.bundle import verify
+                root = Path(bundle_dirs[i])
+                parents = [str(p) for p in parent_bundle_dirs if Path(p).resolve()!=root.resolve()]
+                manifest_path = root/"capture-manifest.json"
+                before = digest(manifest_path)
+                authority = verify(str(root),report=str(report),parent_bundle_dirs=parents)
+                import json
+                if (authority["lineage_status"]!="parent_bundle_verified"
+                        or json.loads(manifest_path.read_text(encoding="utf-8-sig"))!=manifest
+                        or digest(manifest_path)!=before):
+                    return False
             if validate_page_provenance(manifest["page_provenance"], expected_pages=pages,
                                         page_images=manifest["page_images"], files=manifest["files"],
                                         page_fingerprints=fp, manifest_source_sha256=manifest["source_sha256"]):
@@ -242,7 +267,7 @@ def controlled_context(base: dict, candidate: dict, pages: list[str], touched: s
                     or ctx["scale"]!=desktop["scale"]
                     or ctx["desktop_version"]!=desktop["desktop_version"]
                     or ctx["bridge_version"]!=desktop["bridge_version"]
-                    or not all(manifest["page_provenance"][p]["origin"]=="fresh_capture" for p in touched)):
+                    or (i==1 and not all(manifest["page_provenance"][p]["origin"]=="fresh_capture" for p in touched))):
                 return False
             contexts.append(ctx)
         if contexts[0]!=contexts[1]:

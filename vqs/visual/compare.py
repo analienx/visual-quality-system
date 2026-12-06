@@ -499,6 +499,29 @@ def _crop_from_canvas(frame: tuple, rect: tuple[int,int,int,int]) -> bytes:
                     for y in range(y0,y1))
 
 
+def _equal_crop_rows(base, cand, boxes):
+    """Compare equal-sized crops without allocating two full crop buffers."""
+    a,b=boxes
+    if ((a[2]-a[0],a[3]-a[1])!=(b[2]-b[0],b[3]-b[1])
+            or base[3]!=cand[3]):
+        return False
+    channels=base[3]
+    rows=a[3]-a[1]
+    width=(a[2]-a[0])*channels
+    views=[memoryview(frame[4]) for frame in (base,cand)]
+    offsets=[]
+    strides=[]
+    for frame,box in zip((base,cand),boxes,strict=True):
+        x,y,_,_=frame[0]["crop"]
+        strides.append(frame[1]*channels)
+        offsets.append(((y+box[1])*frame[1]+x+box[0])*channels)
+    for row in range(rows):
+        one,two=(offset+row*stride for offset,stride in zip(offsets,strides,strict=True))
+        if views[0][one:one+width]!=views[1][two:two+width]:
+            return False
+    return True
+
+
 def _observed_quality_delta(page, base, cand, entry, base_rects, cand_rects,
                             base_report, cand_report, sx, sy, budget, observations=None):
     """Reuse decoded captures. Compare changed native crops within a hard budget.
@@ -544,17 +567,22 @@ def _observed_quality_delta(page, base, cand, entry, base_rects, cand_rects,
             record(vid, "unmeasured")
             continue
         cost = sum(w*h for w,h in dims)
-        if cost>1_500_000 or ("scan_pixels" in budget and cost>budget["scan_pixels"]):
+        if "scan_pixels" in budget and cost>budget["scan_pixels"]:
             skipped += 1
             record(vid, "unmeasured")
             continue
         try:
             if "scan_pixels" in budget:
                 budget["scan_pixels"] -= cost
-            one,two = [_crop_from_canvas(frame,box) for frame,box in zip((base,cand),boxes,strict=True)]
-            if dims[0]==dims[1] and base[3]==cand[3] and one==two:
+            if _equal_crop_rows(base,cand,boxes):
                 unchanged += 1
                 record(vid,"unchanged")
+                continue
+            # One changed crop pair at a time; accommodates two complete
+            # 4K canvases at native resolution. Never downsample clipping.
+            if cost>32*1024*1024:
+                skipped += 1
+                record(vid,"unmeasured")
                 continue
             docs = [_read_padding_source(report,page,vid) for report in (base_report,cand_report)]
             kinds = [doc.get("visual",{}).get("visualType") for doc in docs]
@@ -570,6 +598,7 @@ def _observed_quality_delta(page, base, cand, entry, base_rects, cand_rects,
                 continue
             budget["pairs"] -= 1
             budget["pixels"] -= cost
+            one,two = [_crop_from_canvas(frame,box) for frame,box in zip((base,cand),boxes,strict=True)]
             results = [inspect_pixels(raw,w,h,frame[3],visual_type=kinds[0])
                        for raw,(w,h),frame in zip((one,two),dims,(base,cand),strict=True)]
             changes = _signal_changes(*results,visual_type=kinds[0])
@@ -597,7 +626,7 @@ def _compare_renders(baseline_renders: str | Path, candidate_renders: str | Path
                     *, baseline_report: str | Path,
                     candidate_report: str | Path,
                     margin: int = 0, owned_candidate=False, owned_baseline=False,
-                    source_improved=False) -> tuple[dict,dict]:
+                    source_improved=False, parent_bundle_dirs=None) -> tuple[dict,dict]:
     """Locate pixel differences in two source-bound captures.
 
     ``margin`` dilates each edited visual's rectangle by that many canvas
@@ -653,7 +682,9 @@ def _compare_renders(baseline_renders: str | Path, candidate_renders: str | Path
                   and controlled_context(base_manifest,cand_manifest,pages,set(scope["pages"]),
                                          reports=(baseline_report,candidate_report),
                                          allow_fresh_measured_canvas=True,
-                                         owned_candidate=owned_candidate, owned_baseline=owned_baseline))
+                                         owned_candidate=owned_candidate, owned_baseline=owned_baseline,
+                                         parent_bundle_dirs=parent_bundle_dirs,
+                                         bundle_dirs=(baseline_renders,candidate_renders)))
     changed_visuals = _changed_visuals(baseline_report, candidate_report, pages)
     base_rects = _rects(baseline_report)
     cand_rects = _rects(candidate_report)
@@ -661,8 +692,7 @@ def _compare_renders(baseline_renders: str | Path, candidate_renders: str | Path
     page_results = []
     observations = []
     # The diagnostic comparison never requires additional captures or crops
-    # on disk. Limit analysis to changed regions, globally across the report.
-    quality_budget = {"pairs":8, "pixels":1_500_000, "scan_pixels":4_000_000}
+    # on disk. Stream analysis of changed regions page by page.
     for page in pages:
         base_image, base_hash = base_files[page]
         cand_image, cand_hash = cand_files[page]
@@ -713,6 +743,11 @@ def _compare_renders(baseline_renders: str | Path, candidate_renders: str | Path
             entry["reason"] = (
                 f"{entry['pixels_changed']} pixel(s) changed although no "
                 "visual on this page was edited")
+        # Streaming page-local comparisons: retain only the two page
+        # buffers and one crop pair at a time. No arbitrary report-wide
+        # pair cutoff. Explicit memory ceiling for an individual crop.
+        quality_budget = {"pairs":len(base_rects)+len(cand_rects)+1,
+                          "pixels":float("inf"),"scan_pixels":float("inf")}
         signal_note = _observed_quality_delta(page,base,cand,entry,base_rects,cand_rects,
                                                baseline_report,candidate_report,b_sx,b_sy,quality_budget,
                                                observations)

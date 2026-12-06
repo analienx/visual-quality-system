@@ -323,6 +323,23 @@ def _extend_plan(pages, documents, built, formats, intent=None):
     return result
 
 
+def _render_trial_targets(report):
+    """Cheap source eligibility for a possible render-only native repair."""
+    from ..visual.spacing_audit import _read_composition
+    for page in _read_composition(report):
+        if any(v.get("parent_group") or v.get("geometry_error") for v in page["visuals"]):
+            continue
+        if not 0<len(page["visuals"])<=64:
+            continue
+        for v in page["visuals"]:
+            kind=str(v.get("type","")).casefold()
+            pos=_rect(v.get("position"))
+            if (kind in PADDING_NATIVE_TYPES and kind!="slicer" and pos is not None
+                    and min(pos["width"],pos["height"])>=32):
+                return True
+    return False
+
+
 def _extend_render_trials(pages, documents, built, rendered):
     """Add bounded hypotheses, not claimed rendered or source improvements.
 

@@ -117,3 +117,15 @@ def test_missing_or_unreadable_visual_never_returns_clean(tmp_path,kind):
         visual.unlink()
     result=design.run_design(report,tmp_path/"private",propose=True)
     assert result["verdict"]=="blocked"
+
+
+def test_mcp_desktop_option_explicit_and_propose_conflict(tmp_path):
+    report=_report(tmp_path,delta=6)
+    out=tmp_path/"private"
+    call={"jsonrpc":"2.0","id":9,"method":"tools/call",
+          "params":{"name":"vqs_design","arguments":{"report_dir":str(report),"out":str(out),
+                                                      "desktop":True,"propose":True}}}
+    response=_session(_open()+[json.dumps(call)])[-1]
+    result=json.loads(response["result"]["content"][0]["text"])
+    assert result["verdict"]=="blocked"
+    assert not out.exists()

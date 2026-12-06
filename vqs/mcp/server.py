@@ -180,7 +180,8 @@ def _dispatch(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
                           propose=arguments.get("propose", False),
                           bundle_dir=arguments.get("bundle_dir"),
                           regions_dir=arguments.get("regions_dir"),
-                          intent_contract=arguments.get("intent_contract"))
+                          intent_contract=arguments.get("intent_contract"),
+                          desktop=arguments.get("desktop", False))
     if name == "vqs_visual_qa":
         from vqs.source_paths import resolve_project_input
 
