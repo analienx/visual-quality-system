@@ -1,0 +1,29 @@
+name: WP67 layout benchmark
+on:
+  push:
+    branches:
+      - work/wp67-layout-benchmark
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install source and benchmark-only solver
+        run: python -m pip install . kiwisolver==1.5.0
+      - name: Compare production VQS, peer alignment and constraints
+        run: python scripts/wp67_layout_benchmark.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: wp67-layout-benchmark
+          path: layout-benchmark.json
+          if-no-files-found: warn
