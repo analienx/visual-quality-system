@@ -11,10 +11,7 @@ on:
     # hosted Actions minutes unnecessarily). Use workflow_dispatch to run
     # it from any branch on demand.
     branches:
-      - main
-    paths:
-      - ".github/workflows/windows-desktop-probe.yml"
-      - "scripts/windows_desktop_probe.py"
+      - work/wp67-native-benchmark
   workflow_dispatch:
     inputs:
       desktop_version:
@@ -38,7 +35,7 @@ env:
 jobs:
   probe:
     runs-on: windows-latest
-    timeout-minutes: 75
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
         with:
@@ -58,10 +55,11 @@ jobs:
           npm install --global @microsoft/powerbi-report-authoring-cli@0.5.0
           powerbi-desktop --version
           powerbi-report-author --version
+          python scripts/report_skill.py --check-cli
       - name: Install Power BI Desktop (silent, version-pinned)
         shell: pwsh
         env:
-          DESKTOP_VERSION: ${{ inputs.desktop_version }}
+          DESKTOP_VERSION: "2.159.883.0"
         run: |
           $ErrorActionPreference = 'Stop'
           if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
