@@ -30,7 +30,7 @@ env:
   # docs/V012_NATIVE_G_ACCEPTANCE.md was observed on. The run always
   # publishes the version it actually installed, so evidence can never be
   # filed under a version it did not come from.
-  EXPECTED_DESKTOP_VERSION: "2.159"
+  EXPECTED_DESKTOP_VERSION: "2.160.1151.0"
 
 jobs:
   probe:
@@ -59,7 +59,7 @@ jobs:
       - name: Install Power BI Desktop (silent, version-pinned)
         shell: pwsh
         env:
-          DESKTOP_VERSION: "2.159.883.0"
+          DESKTOP_VERSION: "2.160.1151.0"
         run: |
           $ErrorActionPreference = 'Stop'
           if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
