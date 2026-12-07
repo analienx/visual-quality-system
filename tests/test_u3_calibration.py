@@ -421,7 +421,7 @@ def test_unprovable_effective_scale_is_none_not_a_crash(value: object) -> None:
     assert _parse_effective_scale(value) is None
 
 
-@pytest.mark.parametrize("bad_state", ["blocked", "unproven", "", False, 123])
+@pytest.mark.parametrize("bad_state", ["blocked", "unproven", "", False, 123, None])
 def test_verify_direct_canvas_refuses_explicit_non_proven_state(bad_state: object) -> None:
     from vqs.visual.canvas import CanvasUnproven, verify_direct_canvas
 

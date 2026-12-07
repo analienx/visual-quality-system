@@ -118,7 +118,8 @@ def compact_feedback(evidence, digest):
         item = {"page": page_id, "visual": visual_id,
                 "issue": _safe(f["subtype"]), "severity": f["severity"],
                 "basis": f["evidence_basis"], "action": _action(f)}
-        if page_id and visual_id:
+        if all(part and part not in (".", "..") and not any(c in part for c in "/\\:")
+               for part in (page_id, visual_id)):
             item["file"] = f"definition/pages/{page_id}/visuals/{visual_id}/visual.json"
         top.append(item)
     story_findings = sorted(
@@ -286,6 +287,16 @@ def compact_feedback(evidence, digest):
                 summary["next"] += " Source-verified candidate retained; native comparison not established."
             if runtime["stop_reason"] in ("snapshot_budget_exceeded","snapshot_storage_mode_unsupported"):
                 summary["next"] += " Use source repair evidence and host review; do not retry the same snapshot."
+        # Selected partial observations are useful for repair guidance, not
+        # evidence that unobserved pages were rendered or preserved.
+        observed = next((a["affected_page_observation"] for a in reversed(runtime.get("attempts", []))
+                         if a.get("affected_page_observation")
+                         and (not selected or a.get("candidate_sha256") == repair.get("candidate_sha256"))), None)
+        if observed is not None:
+            summary["coverage"]["native_render"] = "compared_review_only"
+            summary["rendered"]["observed_pages"] = len(observed["observed_pages"])
+            summary["rendered"]["unobserved_pages"] = len(observed["unobserved_pages"])
+            summary["rendered"]["full_report_equivalence"] = "unproven"
         if opened:
             summary["next"] += (" Run-opened Desktop PID(s) " + ", ".join(map(str,opened))
                                 + " left open for owner review/closure.")

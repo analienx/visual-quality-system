@@ -313,7 +313,9 @@ class RenderSession:
                              baseline_bundle=None if (scoped or snapshot_subset) else str(self.bundle),
                              parent_bundle_dirs=[str(p) for p in self.parents] or None,
                              _design_pages=selected,
-                             _design_expected_query_hash=self.scoped_context["readiness"]["query_hash"] if scoped else None)
+                             _design_expected_query_hash=self.scoped_context["readiness"]["query_hash"] if scoped else None,
+                             **({"_design_expected_snapshot_hash":self.snapshot_observation["snapshot_sha256"]}
+                                if snapshot_subset else {}))
             attempt["capture"]={"strategy":manifest.get("capture_strategy"),
                                 "fresh_pages":sum(p.get("origin")=="fresh_capture"
                                                   for p in manifest["page_provenance"].values()),

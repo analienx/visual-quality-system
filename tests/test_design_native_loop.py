@@ -549,11 +549,11 @@ def test_ordinary_import_snapshot_uses_affected_page_observation_without_full_ca
 
     requests.clear()
     result = session.compare(candidate, source_digest(candidate), source_improved=True)
-    # Candidate also captured ONLY the 1 affected page out of 5.
-    assert requests == ["p1"]
+    # Snapshot drift is rejected before requesting candidate screenshots.
+    assert requests == ([] if drift_snapshot else ["p1"])
     if drift_snapshot:
         assert result["decision"]["action"] == "hold_candidate"
-        assert "disagree on data snapshot" in result["error"]["detail"]
+        assert "Exact design data snapshot changed" in result["error"]["detail"]
         assert session.report == original
         return
 

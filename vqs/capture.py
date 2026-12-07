@@ -1119,7 +1119,8 @@ def capture(report: str, renders: str, pid: int | None = None,
             viewport: str | None = None,
             _snapshot_model: bool = False,
             _design_pages: tuple[str, ...] | None = None,
-            _design_expected_query_hash: str | None = None) -> dict:
+            _design_expected_query_hash: str | None = None,
+            _design_expected_snapshot_hash: str | None = None) -> dict:
     """Capture every page and write the manifest; raise on any gap.
 
     New gates (all default-safe for existing callers): proven Bridge
@@ -1135,7 +1136,8 @@ def capture(report: str, renders: str, pid: int | None = None,
     from .pbir import report_context, source_digest
     from .powerbi.modeling import ModelBindingUnavailable, ModelingScope, compare_scope
 
-    if (_design_pages is not None or _design_expected_query_hash is not None) and not _snapshot_model:
+    if (_design_pages is not None or _design_expected_query_hash is not None
+            or _design_expected_snapshot_hash is not None) and not _snapshot_model:
         raise OSError("Private design observations require the local design modeling port")
     if _snapshot_model and (not live_data or modeling is not None):
         raise OSError("Design snapshot requires the local owned modeling port")
@@ -1305,6 +1307,9 @@ def capture(report: str, renders: str, pid: int | None = None,
         if _design_expected_query_hash is not None and (
                 not scoped or readiness_before["query_hash"]!=_design_expected_query_hash):
             raise OSError("Independent design answers changed; no candidate screenshots requested")
+        if _design_expected_snapshot_hash is not None and (
+                not snapshot_subset or attested_before.get("snapshot_sha256") != _design_expected_snapshot_hash):
+            raise OSError("Exact design data snapshot changed; no candidate screenshots requested")
         # Affected-page design observation (private design-observation.json,
         # never a full capture manifest or release bundle) is allowed for either
         # scoped enterprise probes or ordinary Import exact-row snapshots when
