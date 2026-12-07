@@ -96,9 +96,105 @@ def _report_schema_snapshot(project: Path) -> dict[str, Any]:
     return info
 
 
+def benchmark_capture(cli, pid, project, report, work):
+    """Paired warm captures, then a same-instance report reload control.
+
+    Engineering timings only; no data-parity, pixel-quality or acceptance
+    claim. All PNGs stay on the disposable runner. Stop on any identity,
+    save-state, inventory, source or screenshot validation failure.
+    """
+    import statistics
+
+    from vqs.capture import _bridge_payload, _png_pixels, select_instance
+    from vqs.repair.runtime import LocalBridgePort, reload_instance
+    from vqs.pbir import report_context
+
+    baseline = _snapshot(project)
+    expected = [p["id"] for p in report_context(report)["pages"]]
+    result = {"status": "blocked", "pages": len(expected), "trials": []}
+    if len(expected) < 2:
+        result["reason"] = "need at least two pages"
+        return result
+    page = expected[0]
+    target_root = work / "paired-capture"
+    target_root.mkdir()
+    def bound():
+        if _snapshot(project) != baseline:
+            raise ValueError("project source changed")
+        return select_instance(str(report), pid, 15, status_payload=_status(cli, pid))
+    def shot(mode, destination):
+        bound()
+        destination.mkdir()
+        args = ([cli, "screenshot-all", "--pid", str(pid),
+                 "--output-dir", str(destination)] if mode == "full" else
+                [cli, "screenshot", page, "--pid", str(pid),
+                 "--output", str(destination / "selected.png")])
+        start = time.perf_counter()
+        code, stdout, _ = _run(args + ["--scale", "2", "--wait-seconds", "35"], timeout=180)
+        seconds = time.perf_counter() - start
+        if code != 0:
+            raise ValueError(f"{mode} capture failed: rc={code}")
+        payload = _bridge_payload(stdout)
+        if mode == "full":
+            records = payload.get("screenshots")
+            if not isinstance(records, list) or len(records) != len(expected):
+                raise ValueError("full capture inventory incomplete")
+            paths = {r["pageId"]: Path(r["outputPath"]) for r in records}
+            if set(paths) != set(expected) or payload.get("failures"):
+                raise ValueError("full capture page identity incomplete")
+        else:
+            record = payload.get("screenshot", payload)
+            if record.get("pageId") != page:
+                raise ValueError("selected capture did not explicitly identify page")
+            paths = {page: destination / "selected.png"}
+        for path in paths.values():
+            if not path.resolve().is_relative_to(destination.resolve()) or not path.is_file():
+                raise ValueError("capture path outside fresh output directory")
+        width, height, uniform = _png_pixels(paths[page])
+        if uniform:
+            raise ValueError("selected page render blank")
+        bound()
+        return {"seconds": round(seconds, 4), "pages": len(paths),
+                "selected_dimensions": [width, height],
+                "selected_sha256": hashlib.sha256(paths[page].read_bytes()).hexdigest()}
+    try:
+        # Counterbalance ordering to reduce warm-cache/order bias.
+        for trial, modes in enumerate((("full","single"), ("single","full"), ("full","single"))):
+            pair = {}
+            for mode in modes:
+                pair[mode] = shot(mode, target_root / f"{trial}-{mode}")
+            pair["same_png"] = pair["full"]["selected_sha256"] == pair["single"]["selected_sha256"]
+            pair["same_dimensions"] = pair["full"]["selected_dimensions"] == pair["single"]["selected_dimensions"]
+            result["trials"].append(pair)
+        full = statistics.median(t["full"]["seconds"] for t in result["trials"])
+        single = statistics.median(t["single"]["seconds"] for t in result["trials"])
+        result.update(status="measured", median_full_seconds=full,
+                      median_single_seconds=single,
+                      median_speedup=round(full / single, 3) if single else None,
+                      exact_png_match_count=sum(t["same_png"] for t in result["trials"]))
+        # No source edit: establish no-op reload behaviour before attempting
+        # persistent changed-revision rendering. Do not equate PID with model parity.
+        instance = bound()
+        start = time.perf_counter()
+        reload_instance(LocalBridgePort(binary=cli, timeout=120), instance)
+        bound()
+        result["reload"] = {"status": "same_pid_clean_source",
+                            "seconds": round(time.perf_counter()-start, 4)}
+        following = shot("single", target_root / "post-reload")
+        result["reload"]["capture"] = following
+        result["reload"]["same_png_as_prior_single"] = (
+            following["selected_sha256"] == result["trials"][-1]["single"]["selected_sha256"])
+    except (OSError, ValueError, TypeError, KeyError, LookupError) as exc:
+        result["reason"] = f"{type(exc).__name__}: {exc}"[:300]
+        if result["status"] == "measured":
+            result["reload"] = {"status": "blocked", "reason": result["reason"]}
+    return result
+
+
 def main() -> int:
     summary: dict[str, Any] = {"schema": "vqs.windows-desktop-probe/1",
                                "platform": sys.platform,
+                               "desktop_version": os.environ.get("VQS_DESKTOP_VERSION"),
                                "vqs_revision": os.environ.get("GITHUB_SHA"),
                                "steps": {}}
     steps = summary["steps"]
@@ -151,6 +247,7 @@ def _run_probe(steps: dict[str, Any], finish: Any) -> int:
     steps["resolve_normalizes_case"] = str(Path(typed).resolve()) == str(pbip.resolve())
     if not cli:
         return finish()
+    open_start = time.perf_counter()
     code, out, err = _run([cli, "open", typed], timeout=600)
     steps["open"] = {"rc": code, "stdout_tail": out[-400:], "stderr_tail": err[-400:]}
     entry: dict[str, Any] | None = None
@@ -162,7 +259,8 @@ def _run_probe(steps: dict[str, Any], finish: Any) -> int:
         if isinstance(instances, list):
             ready = [i for i in instances if isinstance(i, dict)
                      and i.get("bridgeStatus") == "connected"
-                     and isinstance(i.get("pages"), list) and i["pages"]]
+                     and isinstance(i.get("pages"), list) and i["pages"]
+                     and Path(str(i.get("currentFilePath", ""))).resolve() == pbip.resolve()]
             if ready:
                 entry = ready[0]
                 break
@@ -174,6 +272,7 @@ def _run_probe(steps: dict[str, Any], finish: Any) -> int:
         return finish()
     pid = int(entry["pid"])
     steps["ready"] = True
+    steps["open_to_ready_seconds"] = round(time.perf_counter() - open_start, 4)
     steps["before_capture"] = _instance_summary(entry)
     sys.path.insert(0, str(ROOT))
     try:
@@ -210,42 +309,11 @@ def _run_probe(steps: dict[str, Any], finish: Any) -> int:
     inst = saved.get("instances")
     if isinstance(inst, list) and inst:
         steps["after_native_save"] = _instance_summary(inst[0])
-    # Baseline for the capture question only, taken *after* the witnessed
-    # Save: "did screenshot-all change the source" is about the capture,
-    # not about the Save that preceded it.
-    before_source = _snapshot(project)
-    shots = work / "bridge-shots"
-    code, out, err = _run([cli, "screenshot-all", "--pid", str(pid),
-                           "--output-dir", str(shots), "--scale", "2",
-                           "--settle", "1000", "--wait-seconds", "35"],
-                          timeout=300)
-    steps["screenshot_all_rc"] = code
-    if code != 0:
-        steps["screenshot_all_stderr"] = err[-400:]
-    pngs = sorted(shots.glob("*.png")) if shots.exists() else []
-    steps["png_count"] = len(pngs)
-    after = _status(cli, pid)
-    inst = after.get("instances")
-    if isinstance(inst, list) and inst:
-        steps["after_capture"] = _instance_summary(inst[0])
-    steps["source_changed_by_capture"] = _snapshot(project) != before_source
-    # The real VQS producer, unchanged: it must refuse or pass honestly.
-    try:
-        from vqs.powerbi.native_capture_provenance import capture
-
-        receipt = capture(project, pid, work / "vqs-capture")
-        steps["vqs_capture"] = {
-            "status": "pass", "pages": len(receipt["native_pages"]),
-            "post_capture_unsaved_flag": receipt["post_capture_unsaved_flag"]}
-    except Exception as exc:  # noqa: BLE001 - report every refusal
-        steps["vqs_capture"] = {"status": "refused",
-                                "reason": f"{type(exc).__name__}: {exc}"[:400]}
-    # Second capture in the same session: was the first one sticky?
-    second = _status(cli, pid)
-    inst = second.get("instances")
-    if isinstance(inst, list) and inst:
-        steps["after_vqs_capture"] = _instance_summary(inst[0])
-    return finish()
+    report = next(project.glob("*.Report"))
+    steps["paired_capture"] = benchmark_capture(cli, pid, project, report, work)
+    finish()
+    return int(steps["paired_capture"].get("status") != "measured"
+               or steps["paired_capture"].get("reload", {}).get("status") != "same_pid_clean_source")
 
 
 if __name__ == "__main__":
