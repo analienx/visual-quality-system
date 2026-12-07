@@ -145,3 +145,22 @@ def test_changed_source_is_refused_before_any_review(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="source changed"):
         qa.run_visual_qa(report, bundle_dir=bundle, page_reviewer=Reviewer())
     assert not calls
+
+
+def test_audit_report_spacing_refuses_mid_audit_source_change(tmp_path, monkeypatch):
+    from vqs.visual import spacing_audit as sa
+
+    report = _make_defective_spacing_report(tmp_path)
+    doc_path = next(report.rglob("visual.json"))
+    real = sa._read_composition
+
+    def mutate(path):
+        pages = real(path)
+        doc = json.loads(doc_path.read_text(encoding="utf-8"))
+        doc["position"]["x"] += 1
+        doc_path.write_text(json.dumps(doc), encoding="utf-8")
+        return pages
+
+    monkeypatch.setattr(sa, "_read_composition", mutate)
+    with pytest.raises(ValueError, match="report changed during spacing audit"):
+        sa.audit_report_spacing(report)

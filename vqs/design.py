@@ -111,12 +111,22 @@ def compact_feedback(evidence, digest):
         key = (finding["severity"], finding["category"], finding["subtype"])
         if key not in {r[0] for r in chosen}:
             chosen.append((key, finding))
-    top = [{"page": _safe(f.get("page_id")), "visual": _safe(f.get("visual_id")),
-            "issue": _safe(f["subtype"]), "severity": f["severity"],
-            "basis": f["evidence_basis"], "action": _action(f)}
-           for _, f in chosen[:3]]
-    story_findings = [f for f in story.get("findings", [])
-                      if str(f.get("check", "")).startswith("insight.")]
+    top = []
+    for _, f in chosen[:3]:
+        page_id = _safe(f.get("page_id"))
+        visual_id = _safe(f.get("visual_id"))
+        item = {"page": page_id, "visual": visual_id,
+                "issue": _safe(f["subtype"]), "severity": f["severity"],
+                "basis": f["evidence_basis"], "action": _action(f)}
+        if page_id and visual_id:
+            item["file"] = f"definition/pages/{page_id}/visuals/{visual_id}/visual.json"
+        top.append(item)
+    story_findings = sorted(
+        (f for f in story.get("findings", [])
+         if str(f.get("check", "")).startswith("insight.")),
+        key=lambda f: ({"fail": 0, "review": 1, "blocked": 2}.get(f.get("status"), 3),
+                       -(f.get("decision_count") or 0), str(f.get("check", ""))),
+    )
     story_top = [{"check": _safe(f["check"]), "status": f["status"],
                   "owner_decisions": f["decision_count"],
                    "action": _story_action(f)}
@@ -138,9 +148,21 @@ def compact_feedback(evidence, digest):
         else:
             rendered_status = "blocked"
     premium = evidence.get("premium", {})
-    premium_top = [{"rule": _safe(f["rule"]), "page": _safe(f["page_id"]),
-                    "importance": _safe(f["importance"]), "action": _safe(f["recommendation"], 240)}
-                   for f in premium.get("top_three", [])[:2]]
+    premium_top = []
+    seen_premium = set()
+    for f in premium.get("top_three", []):
+        key = (f.get("rule"), f.get("page_id"), f.get("visual_id"))
+        if key in seen_premium:
+            continue
+        seen_premium.add(key)
+        entry = {"rule": _safe(f["rule"]), "page": _safe(f["page_id"]),
+                 "importance": _safe(f["importance"]), "action": _safe(f["recommendation"], 240)}
+        vis = _safe(f.get("visual_id"))
+        if vis:
+            entry["visual"] = vis
+        premium_top.append(entry)
+        if len(premium_top) == 2:
+            break
     summary = {
         "schema": "vqs.design/1", "tool": "vqs.design", "source_sha256": qa["source_sha256"],
         "verdict": ("blocked" if repair["status"] in ("held", "repair_blocked")
@@ -620,9 +642,12 @@ def _render_converge(report, sha, audit, built, applied, out, backend, session, 
             # just to decide whether there is a feasible residual repair.
             previous=out/applied["candidate"]
             previous_sha=applied["candidate_sha256"]
-            selected_qa=run_visual_qa(previous,bundle_dir=session.bundle)
-            if selected_qa["source_sha256"]!=previous_sha:
-                raise ValueError("selected rendered QA is stale")
+            is_partial_obs=(session.bundle is not None
+                            and (session.bundle/"design-observation.json").is_file())
+            if not is_partial_obs:
+                selected_qa=run_visual_qa(previous,bundle_dir=session.bundle)
+                if selected_qa["source_sha256"]!=previous_sha:
+                    raise ValueError("selected rendered QA is stale")
             extension=build_design_plan(previous,_rendered_qa=selected_qa)
             proof=extension["verification"]
             if extension["source_sha256"]!=previous_sha:
@@ -671,7 +696,8 @@ def _render_converge(report, sha, audit, built, applied, out, backend, session, 
             runtime["error"]={"type":type(exc).__name__,"detail":str(exc)}
     if selected_qa is not None and selected_qa.get("source_sha256") != applied["candidate_sha256"]:
         selected_qa=None
-    if selected_qa is None:
+    if selected_qa is None and not (session.bundle is not None
+                                    and (session.bundle/"design-observation.json").is_file()):
         try:
             current=run_visual_qa(out/applied["candidate"],bundle_dir=session.bundle)
             if current["source_sha256"]==applied["candidate_sha256"]:

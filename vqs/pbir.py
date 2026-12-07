@@ -43,7 +43,10 @@ VERSION_METADATA_SCHEMA = (_FABRIC_ITEM +
 # blocks. Never fetch caller-supplied schema URLs during review.
 SUPPORTED_REPORT_SCHEMAS = frozenset({
     _FABRIC_ITEM + "report/definition/report/2.0.0/schema.json",
+    _FABRIC_ITEM + "report/definition/report/2.1.0/schema.json",
     _FABRIC_ITEM + "report/definition/report/3.0.0/schema.json",
+    _FABRIC_ITEM + "report/definition/report/3.1.0/schema.json",
+    _FABRIC_ITEM + "report/definition/report/3.2.0/schema.json",
     PINNED_REPORT_SCHEMA,
 })
 SUPPORTED_VERSION_METADATA_SCHEMAS = frozenset({VERSION_METADATA_SCHEMA})
@@ -988,8 +991,15 @@ def report_context(report: Path, *,
              and not (allow_unresolved_model
                       and issue["rule"] in model_rules)]
     if fatal:
-        detail = "; ".join(sorted({f'{i["rule"]}:{i.get("page", "?")}/{i.get("visual", "")}'
-                                   for i in fatal}))
+        def _fatal_tag(issue: dict[str, Any]) -> str:
+            rule = issue["rule"]
+            if "page" in issue or "visual" in issue:
+                return f'{rule}:{issue.get("page", "?")}/{issue.get("visual", "")}'
+            loc = issue.get("path") or "?"
+            extra = issue.get("schema") if "schema" in issue else issue.get("detail")
+            return f"{rule}:{loc} ({extra!r})" if extra is not None else f"{rule}:{loc}"
+
+        detail = "; ".join(sorted({_fatal_tag(i) for i in fatal}))
         order = ", ".join(found["order"])
         raise ValueError(
             f"Report metadata invalid: {detail} "

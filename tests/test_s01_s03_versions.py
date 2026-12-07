@@ -171,3 +171,24 @@ def test_dangling_index_name_ignored(tmp_path: Path) -> None:
     canonical = {"$schema": INDEX_SCHEMA, "pageOrder": ["P1", "GHOST"]}
     info = report_context(_report(tmp_path, canonical=canonical))
     assert [page["id"] for page in info["pages"]] == ["P1"]
+
+
+@pytest.mark.parametrize("version", ["2.1.0", "3.1.0", "3.2.0"])
+def test_published_microsoft_report_schemas_accepted(tmp_path: Path, version: str) -> None:
+    """Published official Fabric report schemas (2.1.0, 3.1.0, 3.2.0) pass."""
+    doc = {"$schema": FAIR_USE + f"report/definition/report/{version}/schema.json",
+           "layoutOptimization": "None", "themeCollection": {}}
+    info = report_context(_report(tmp_path, report_doc=doc))
+    assert [page["id"] for page in info["pages"]] == ["P1"]
+
+
+def test_unsupported_report_schema_surfaces_path_and_url(tmp_path: Path) -> None:
+    """Report-level schema failure must report exact path and $schema URL, never ?/."""
+    bad = FAIR_USE + "report/definition/report/3.99.0/schema.json"
+    doc = {"$schema": bad, "layoutOptimization": "None", "themeCollection": {}}
+    with pytest.raises(ValueError) as exc_info:
+        report_context(_report(tmp_path, report_doc=doc))
+    message = str(exc_info.value)
+    assert "unsupported_report_version:definition/report.json" in message
+    assert bad in message
+    assert "?/" not in message

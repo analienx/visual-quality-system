@@ -144,3 +144,24 @@ def test_server_main_rejects_argv(capsys) -> None:
 
     assert main(["--shell"]) == 2
     assert "no arguments" in capsys.readouterr().err
+
+
+def test_visual_qa_mcp_compact_strips_duplicate_repair_plan_audit() -> None:
+    modern_open = [
+        json.dumps({"jsonrpc": "2.0", "id": 0, "method": "initialize",
+                    "params": {"protocolVersion": "2025-06-18",
+                               "capabilities": {},
+                               "clientInfo": {"name": "test", "version": "1"}}}),
+        json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+    ]
+    responses = _session(modern_open + [json.dumps(
+        {"jsonrpc": "2.0", "id": 12, "method": "tools/call",
+         "params": {"name": "vqs_visual_qa",
+                    "arguments": {"report_dir": REPORT}}})])
+    assert "error" not in responses[1]
+    payload = json.loads(responses[1]["result"]["content"][0]["text"])
+    assert isinstance(payload.get("spacing_audit"), dict)
+    plan = payload.get("spacing_repair_plan")
+    assert isinstance(plan, dict)
+    assert plan["audit"] is None
+    assert plan["audit_ref"] == "spacing_audit"

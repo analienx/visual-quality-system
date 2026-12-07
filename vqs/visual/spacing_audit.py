@@ -1077,12 +1077,15 @@ def audit_report_spacing(
     from ..pbir import source_digest
 
     report_path = Path(report)
+    before_digest = source_digest(report_path)
     pages = _read_composition(report_path)
-    digest = source_digest(report_path)
     local_formats = (_load_tmdl_measure_formats(report_path)
                      if measure_formats is None else {})
+    after_digest = source_digest(report_path)
+    if after_digest != before_digest:
+        raise ValueError("report changed during spacing audit")
     return _audit_composition(
-        pages, digest, local_formats, policy=policy,
+        pages, before_digest, local_formats, policy=policy,
         data_bounds=data_bounds, measure_formats=measure_formats,
     )
 

@@ -1294,13 +1294,22 @@ def capture(report: str, renders: str, pid: int | None = None,
                 "no manifest written"
             )
         from .powerbi.design_probes import METHOD as DESIGN_PROBE_METHOD
+        from .powerbi.snapshot import METHOD as SNAPSHOT_METHOD
         scoped = (readiness_before is not None and readiness_before.get("method")==DESIGN_PROBE_METHOD)
+        snapshot_subset = (
+            readiness_before is not None
+            and attested_before is not None
+            and attested_before.get("method") == SNAPSHOT_METHOD
+            and baseline_bundle is None
+        )
         if _design_expected_query_hash is not None and (
                 not scoped or readiness_before["query_hash"]!=_design_expected_query_hash):
             raise OSError("Independent design answers changed; no candidate screenshots requested")
-        # Only the weaker, review-only route is permitted to omit pages.
-        # Full snapshot/release capture retains the original inventory.
-        subset = bool(scoped and _design_pages is not None
+        # Affected-page design observation (private design-observation.json,
+        # never a full capture manifest or release bundle) is allowed for either
+        # scoped enterprise probes or ordinary Import exact-row snapshots when
+        # no full baseline bundle is requested.
+        subset = bool((scoped or snapshot_subset) and _design_pages is not None
                       and set(_design_pages)!=set(all_pages))
         plan = plan_capture(
             report_path,
@@ -1677,8 +1686,13 @@ def capture(report: str, renders: str, pid: int | None = None,
         if subset:
             manifest["design_observation"]={
                 "schema":"vqs.design-page-observation/1",
+                "observation_basis":(
+                    "scoped_dax_probes_affected_pages" if scoped
+                    else "exact_row_snapshot_affected_pages"
+                ),
                 "observed_pages":expected,
                 "unobserved_pages":[page for page in all_pages if page not in expected],
+                "full_report_equivalence":"unproven",
             }
         # A partial observation is intentionally NOT a normal capture
         # manifest, so ordinary pack/verify/release paths cannot accept it.

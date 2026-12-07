@@ -676,18 +676,42 @@ def _compare_renders(baseline_renders: str | Path, candidate_renders: str | Path
                          base_manifest["source_sha256"],cand_manifest["source_sha256"])
     pages=sorted(base_pages)
     if _observed_pages is not None:
-        from ..powerbi.design_probes import METHOD
+        from ..powerbi.design_probes import METHOD as PROBE_METHOD
+        from ..powerbi.snapshot import METHOD as SNAPSHOT_METHOD
+
         pages=sorted(set(_observed_pages))
         if (not pages or set(pages)!=set(scope["pages"]) or scope["status"]!="presentation_only"
                 or not set(pages)<=set(baseline_inventory)
                 or not set(pages)<=base_pages or not set(pages)<=cand_pages):
             raise ComparisonBlocked("private observation does not cover the actual changed pages")
+        modes = set()
+        snapshots = []
         for manifest,is_subset in ((base_manifest,base_subset),(cand_manifest,cand_subset)):
-            if (manifest["data_readiness"].get("method")!=METHOD
-                    or manifest["page_fingerprints"].get("data_snapshot_attested") is not False):
-                raise ComparisonBlocked("private page observation requires scoped review-only data")
+            is_probe = (
+                manifest["data_readiness"].get("method") == PROBE_METHOD
+                and manifest["page_fingerprints"].get("data_snapshot_attested") is False
+            )
+            att = manifest["page_fingerprints"].get("data_snapshot_attestation")
+            marker = manifest.get("design_observation")
+            is_snapshot = (
+                is_subset
+                and manifest["page_fingerprints"].get("data_snapshot_attested") is True
+                and isinstance(att, dict)
+                and att.get("method") == SNAPSHOT_METHOD
+                and isinstance(marker, dict)
+                and marker.get("observation_basis") == "exact_row_snapshot_affected_pages"
+            )
+            if not (is_probe or is_snapshot):
+                raise ComparisonBlocked("private page observation requires scoped or exact-snapshot design data")
+            modes.add("probe" if is_probe else "snapshot")
+            if is_snapshot:
+                snapshots.append((att.get("snapshot_sha256"), att.get("model")))
             if is_subset and set(manifest["page_images"])!=set(pages):
                 raise ComparisonBlocked("private page observation inventory differs from changed pages")
+        if len(modes) != 1:
+            raise ComparisonBlocked("private page observations mix incompatible data modes")
+        if snapshots and snapshots[0] != snapshots[1]:
+            raise ComparisonBlocked("exact-snapshot page observations disagree on data snapshot")
     b_inventory={p:v for p,v in baseline_inventory.items() if not base_subset or p in pages}
     c_inventory={p:v for p,v in candidate_inventory.items() if not cand_subset or p in pages}
     base_files = _capture_files(baseline_renders, base_manifest, set(b_inventory), "baseline")

@@ -232,6 +232,16 @@ def _compact_result(envelope: dict[str, Any], arguments: dict[str, Any]) -> dict
         compact["evidence"] = ("Full sealed review evidence remains in run_dir; "
                                "no human acceptance is implied")
         return compact
+    if envelope.get("tool") == "vqs.visual_qa":
+        plan = envelope.get("spacing_repair_plan")
+        if (isinstance(plan, dict) and isinstance(plan.get("audit"), dict)
+                and isinstance(envelope.get("spacing_audit"), dict)):
+            trimmed = dict(envelope)
+            trimmed["spacing_repair_plan"] = {
+                **plan, "audit": None, "audit_ref": "spacing_audit",
+            }
+            return trimmed
+        return envelope
     # Inspect, proposal, repair, verification and themes are explicitly
     # requested tools. Do not silently strip required plans/edits/measurements.
     # Only the high-level coordinator and reviewer have a compact default.

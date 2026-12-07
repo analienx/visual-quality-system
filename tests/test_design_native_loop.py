@@ -446,3 +446,129 @@ def test_scoped_review_returns_candidate_without_second_attempt(tmp_path,monkeyp
         assert result["details"]["candidate"] is None
         assert action in result["next"]
     assert source_digest(report)==sha
+
+
+@pytest.mark.parametrize("drift_snapshot", [False, True])
+def test_ordinary_import_snapshot_uses_affected_page_observation_without_full_capture(
+    tmp_path, monkeypatch, drift_snapshot
+):
+    """Ordinary Import models without a full baseline bundle capture ONLY affected pages."""
+    import shutil
+    from pathlib import Path
+
+    from tests.test_capture_plan import _FakeModeling, _make_attestation
+    from vqs import capture as capture_mod
+    from vqs.review.bundle import pack
+    from vqs.visual.compare import compare_renders
+    from vqs.visual.regions import _encode_crop
+
+    pages = ("p1", "p2", "p3", "p4", "p5")
+    original = _make_pbip(tmp_path / "original", pages=pages)
+    shutil.copytree(original.parent, tmp_path / "candidate" / "Sample")
+    candidate = tmp_path / "candidate" / "Sample" / original.name
+    target = candidate / "definition/pages/p1/visuals/v1/visual.json"
+    visual = json.loads(target.read_text(encoding="utf-8"))
+    visual["position"]["width"] = 208
+    target.write_text(json.dumps(visual), encoding="utf-8")
+
+    active = {"report": original, "pid": 4242}
+    requests: list[str] = []
+    viewport = "640x480@1x"
+
+    class Modeling(_FakeModeling):
+        def __init__(self, report, *, target_pid, allow_scoped=False):
+            super().__init__(desktop_pid=target_pid)
+            self.identity = "source-model:" + snapshot._source_model(report)[1]
+            self.report = report
+
+        def readiness(self, scope):
+            result = super().readiness(scope)
+            result["scope_echo"]["model"] = self.identity
+            snap_hash = ("9" * 64) if (drift_snapshot and self.report == candidate) else ("1" * 64)
+            result["data_snapshot_attestation"] = _make_attestation(
+                scope.source_sha256, desktop_pid=self.desktop_pid,
+                model=self.identity, method=snapshot.METHOD, snapshot_sha256=snap_hash,
+            )
+            return result
+
+        def close(self):
+            pass
+
+    def png(page):
+        samples = bytearray(b"\xff" * (640 * 480 * 3))
+        right = 195 if (active["report"] == candidate and page == "p1") else 215
+        for y in range(35, 110):
+            for x in range(35, right):
+                if y < 55 or y >= 75:
+                    idx = (y * 640 + x) * 3
+                    samples[idx:idx + 3] = b"\x20\x50\x90"
+        return _encode_crop(bytes(samples), 640, 480, 3)
+
+    def bridge(args, timeout):
+        if args[0] == "--version":
+            return 0, "1.0.0"
+        if args[0] == "status":
+            return 0, json.dumps({"instances": [{
+                "pid": active["pid"], "reportDir": str(active["report"]),
+                "currentFilePath": str(active["report"].with_suffix(".pbip")),
+                "bridgeStatus": "connected", "hasUnsavedChanges": False,
+                "desktopVersion": "2.159.883.0", "viewport": viewport,
+            }]})
+        if args[0] == "screenshot-all":
+            raise AssertionError("affected-page ordinary Import observation must not call screenshot-all")
+        if args[0] == "screenshot":
+            page = args[1]
+            requests.append(page)
+            path = Path(args[args.index("--output") + 1])
+            path.write_bytes(png(page))
+            return 0, json.dumps({"status": "ok", "pageId": page, "outputPath": str(path), "viewport": viewport})
+        raise AssertionError(args)
+
+    monkeypatch.setattr(capture_mod, "_bridge", bridge)
+    monkeypatch.setattr(snapshot, "SnapshotModelingClient", Modeling)
+    monkeypatch.setattr(design_runtime, "LocalBridgePort", lambda: None)
+    monkeypatch.setattr(
+        design_runtime, "open_candidate_instance",
+        lambda port, source, tgt, **kw: (active.update(report=Path(tgt), pid=4243) or {"instance": {"pid": 4243}}),
+    )
+    monkeypatch.setattr(design_runtime, "reload_instance", lambda port, instance: instance)
+
+    out = tmp_path / "private"
+    out.mkdir()
+    session = design_runtime.RenderSession(original, source_digest(original), out, baseline_bundle=None)
+    session.scale = 1
+    session.prepare(candidate=candidate, candidate_sha=source_digest(candidate))
+    # Baseline captured ONLY the 1 affected page out of 5 (80% capture reduction).
+    assert requests == ["p1"]
+    assert session.bundle == out / "baseline-renders"
+    assert (session.bundle / "design-observation.json").is_file()
+    assert not (session.bundle / "capture-manifest.json").exists()
+    base_obs = json.loads((session.bundle / "design-observation.json").read_text(encoding="utf-8"))
+    assert base_obs["design_observation"]["observation_basis"] == "exact_row_snapshot_affected_pages"
+    assert base_obs["design_observation"]["full_report_equivalence"] == "unproven"
+
+    requests.clear()
+    result = session.compare(candidate, source_digest(candidate), source_improved=True)
+    # Candidate also captured ONLY the 1 affected page out of 5.
+    assert requests == ["p1"]
+    if drift_snapshot:
+        assert result["decision"]["action"] == "hold_candidate"
+        assert "disagree on data snapshot" in result["error"]["detail"]
+        assert session.report == original
+        return
+
+    assert result["decision"]["action"] == "prefer_candidate_for_review", result
+    assert result["capture"]["fresh_pages"] == 1
+    assert result["capture"]["carried_pages"] == 0
+    assert result["affected_page_observation"]["observed_pages"] == ["p1"]
+    assert result["affected_page_observation"]["unobserved_pages"] == ["p2", "p3", "p4", "p5"]
+    assert result["affected_page_observation"]["full_report_equivalence"] == "unproven"
+    assert session.report == candidate
+    cand_obs = out / result["observation"]
+    assert (cand_obs / "design-observation.json").is_file()
+    assert not (cand_obs / "capture-manifest.json").exists()
+    # Release/full-bundle paths still refuse partial observations.
+    with pytest.raises(ValueError):
+        pack(str(candidate), str(cand_obs), str(out / "bad-bundle"), "test")
+    with pytest.raises(ValueError):
+        compare_renders(session.bundle, cand_obs, baseline_report=original, candidate_report=candidate)

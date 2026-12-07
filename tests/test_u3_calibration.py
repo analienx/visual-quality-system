@@ -419,3 +419,19 @@ def test_unprovable_effective_scale_is_none_not_a_crash(value: object) -> None:
     from vqs.evidence import _parse_effective_scale
 
     assert _parse_effective_scale(value) is None
+
+
+@pytest.mark.parametrize("bad_state", ["blocked", "unproven", "", False, 123])
+def test_verify_direct_canvas_refuses_explicit_non_proven_state(bad_state: object) -> None:
+    from vqs.visual.canvas import CanvasUnproven, verify_direct_canvas
+
+    calibration = {
+        "canvas_width": 320, "canvas_height": 240, "scale": 2,
+        "viewport": "800x600@2.5x",
+        "method": "bridge-viewport-measured",
+        "geometry_calibration": bad_state,
+        "viewport_device_pixels": [800, 600],
+        "viewport_dpr": "5/2", "effective_scale": "5/2",
+    }
+    with pytest.raises(CanvasUnproven, match="inconsistent Bridge full-canvas calibration"):
+        verify_direct_canvas(calibration, (320, 240), (800, 600))

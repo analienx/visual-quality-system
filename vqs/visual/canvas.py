@@ -88,7 +88,7 @@ def verify_direct_canvas(calibration: object, canvas: tuple[int, int],
     from ..evidence import check_calibration
 
     viewport = _parse_viewport(calibration.get("viewport"))
-    if (calibration.get("geometry_calibration") != "proven"
+    if (calibration.get("geometry_calibration") not in ("proven", None)
             or (calibration.get("canvas_width"), calibration.get("canvas_height")) != canvas
             or calibration.get("viewport_device_pixels") != list(pixels)
             or viewport is None or viewport[:2] != pixels

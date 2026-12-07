@@ -35,6 +35,8 @@ class RenderSession:
         self.attempts=[]
         self.port=None
         self.observation_pages=None
+        self.snapshot_observation=None
+        self.snapshot_context=None
 
     def _checked_bundle(self, bundle, report, parents):
         info=verify(str(bundle),report=str(report),
@@ -56,7 +58,8 @@ class RenderSession:
             raise ValueError("ambiguous full and partial observation evidence")
         before=digest(path)
         manifest=json.loads(path.read_text(encoding="utf-8-sig"))
-        if self._scoped_evidence(manifest,report,owned=owned,observed_pages=pages) is None:
+        if (self._scoped_evidence(manifest,report,owned=owned,observed_pages=pages) is None
+                and self._snapshot_observation(manifest,report,owned=owned,observed_pages=pages) is None):
             raise ValueError("invalid source-bound affected-page observation")
         inventory=_page_inventory(report,"design observation")
         selected={page:size for page,size in inventory.items() if page in set(pages)}
@@ -87,8 +90,11 @@ class RenderSession:
                 return None
             if observed_pages is not None:
                 marker=manifest.get("design_observation")
-                if marker!={"schema":"vqs.design-page-observation/1","observed_pages":selected,
-                           "unobserved_pages":[p for p in pages if p not in selected]}:
+                if marker!={"schema":"vqs.design-page-observation/1",
+                           "observation_basis":"scoped_dax_probes_affected_pages",
+                           "observed_pages":selected,
+                           "unobserved_pages":[p for p in pages if p not in selected],
+                           "full_report_equivalence":"unproven"}:
                     return None
             elif "design_observation" in manifest:
                 return None
@@ -138,6 +144,68 @@ class RenderSession:
         except (OSError,ValueError,TypeError,KeyError,AttributeError):
             return None
 
+    @staticmethod
+    def _snapshot_observation(manifest,report,*,owned=False,observed_pages=None):
+        """Verify an exact-row-snapshot affected-page observation, never a full bundle."""
+        from .capture_plan import _validate_fingerprint_chain, compute_page_fingerprints
+        from .powerbi.snapshot import METHOD as SNAPSHOT_METHOD
+        from .powerbi.snapshot import _source_model
+        try:
+            if not observed_pages:
+                return None
+            fp=manifest["page_fingerprints"]
+            pages=list(fp["page_order"])
+            problems,_,snap,attested,_=_validate_fingerprint_chain(
+                fp,expected_pages=pages,manifest_source_sha256=manifest["source_sha256"])
+            selected=[p for p in pages if p in set(observed_pages)]
+            if (not selected or set(selected)!=set(observed_pages)
+                    or len(selected)==len(pages)
+                    or set(manifest["page_images"])!=set(selected)
+                    or set(manifest["page_provenance"])!=set(selected)):
+                return None
+            marker=manifest.get("design_observation")
+            if marker!={"schema":"vqs.design-page-observation/1",
+                        "observation_basis":"exact_row_snapshot_affected_pages",
+                        "observed_pages":selected,
+                        "unobserved_pages":[p for p in pages if p not in selected],
+                        "full_report_equivalence":"unproven"}:
+                return None
+            att=fp.get("data_snapshot_attestation")
+            desktop=manifest["desktop"]
+            if (problems or not attested or not isinstance(att,dict)
+                    or not isinstance(snap,str) or att.get("snapshot_sha256")!=snap
+                    or att.get("method")!=SNAPSHOT_METHOD
+                    or att.get("model")!="source-model:"+_source_model(report)[1]
+                    or att.get("desktop_pid")!=desktop.get("pid")
+                    or att.get("source_sha256")!=manifest["source_sha256"]):
+                return None
+            if any(manifest["page_provenance"][page] != {
+                    "origin":"fresh_capture","page_fingerprint":fp["pages"][page],
+                    "sha256":manifest["files"][manifest["page_images"][page]]}
+                   for page in selected):
+                return None
+            ctx=fp["runtime_context"]
+            save=desktop["save_state"]
+            if (save["reported_unsaved"] is not False and not
+                    (owned and save.get("policy")=="run-owned-candidate" and save["reported_unsaved"] is True)):
+                return None
+            if (not isinstance(ctx["desktop_version"],str) or not ctx["desktop_version"]
+                    or not isinstance(ctx["bridge_version"],list) or not ctx["bridge_version"]
+                    or ctx["desktop_version"]!=desktop["desktop_version"]
+                    or ctx["bridge_version"]!=desktop["bridge_version"]
+                    or ctx["scale"]!=desktop["scale"]
+                    or ctx["state"]!="default" or ctx["interactions"]!=[]
+                    or manifest["state"]!="default" or manifest["interactions_applied"]!=[]):
+                return None
+            actual=compute_page_fingerprints(report)
+            if (actual["source_sha256"]!=manifest["source_sha256"]
+                    or actual["global_source_sha256"]!=fp["global_source_sha256"]
+                    or actual["page_local_sha256"]!=fp["page_local_sha256"]):
+                return None
+            return {"snapshot_sha256":snap,"model":att["model"],"method":att["method"]}
+        except (OSError,ValueError,TypeError,KeyError,AttributeError):
+            return None
+
     def prepare(self,*,candidate=None,candidate_sha=None):
         """Use a supplied verified baseline or capture an already-open original."""
         if source_digest(self.original)!=self.original_sha:
@@ -174,7 +242,15 @@ class RenderSession:
         self.scoped_coverage=self._scoped_evidence(
             manifest,self.original,observed_pages=self.observation_pages)
         self.scoped_context=manifest["page_fingerprints"]["runtime_context"] if self.scoped_coverage else None
-        if self.scoped_coverage is None:
+        self.snapshot_observation=(
+            self._snapshot_observation(manifest,self.original,observed_pages=self.observation_pages)
+            if self.scoped_coverage is None and self.observation_pages is not None else None
+        )
+        self.snapshot_context=(
+            {k:v for k,v in manifest["page_fingerprints"]["runtime_context"].items() if k!="readiness"}
+            if self.snapshot_observation is not None else None
+        )
+        if self.scoped_coverage is None and self.snapshot_observation is None:
             if not controlled_context(manifest,manifest,pages,set(pages),
                                       reports=(self.original,self.original),
                                       allow_fresh_measured_canvas=True):
@@ -215,6 +291,7 @@ class RenderSession:
                 raise ValueError("selected baseline evidence changed")
             number=attempt["number"]
             scoped=self.scoped_coverage is not None
+            snapshot_subset=self.snapshot_observation is not None
             if scoped and number!=1:
                 raise ValueError("scoped design permits only one observed candidate")
             if self.port is None:
@@ -230,10 +307,10 @@ class RenderSession:
             pid=instance["pid"]
             renders=self.out/f"render-{number}"
             bundle=self.out/f"render-bundle-{number}"
-            selected=tuple(scope["pages"]) if scoped else None
+            selected=tuple(scope["pages"]) if (scoped or snapshot_subset) else None
             manifest=capture(str(candidate),str(renders),pid=pid,scale=self.scale,
                              owned_candidate=True,live_data=True,_snapshot_model=True,
-                             baseline_bundle=None if scoped else str(self.bundle),
+                             baseline_bundle=None if (scoped or snapshot_subset) else str(self.bundle),
                              parent_bundle_dirs=[str(p) for p in self.parents] or None,
                              _design_pages=selected,
                              _design_expected_query_hash=self.scoped_context["readiness"]["query_hash"] if scoped else None)
@@ -314,6 +391,32 @@ class RenderSession:
                     "Actual visual queries, live model equivalence and interaction parity remain unproven. "
                     "Page results describe observed pixel differences, not data-bound regression. "
                     f"Design next action: {action}; {observed['reason']}. No acceptance or promotion.")
+            elif snapshot_subset:
+                cand_snap=self._snapshot_observation(manifest,candidate,owned=True,observed_pages=selected)
+                cand_ctx={k:v for k,v in manifest["page_fingerprints"]["runtime_context"].items() if k!="readiness"}
+                if (cand_snap!=self.snapshot_observation or cand_ctx!=self.snapshot_context
+                        or details["scope"]["status"]!="presentation_only"):
+                    raise ValueError("candidate exact-snapshot context differs")
+                observed=select_observed_candidate(
+                    details["scope"],result["pages"],details["observations"],
+                    source_improved=source_improved)
+                details["decision"]={
+                    "action":observed["action"],
+                    "reason":observed["reason"]+"; unobserved pages not rendered (full-report equivalence unproven)",
+                }
+                attempt["affected_page_observation"]={
+                    "observation_basis":"exact_row_snapshot_affected_pages",
+                    "observed_pages":list(selected or ()),
+                    "unobserved_pages":[p for p in manifest["page_fingerprints"]["page_order"]
+                                        if p not in set(selected or ())],
+                    "full_report_equivalence":"unproven",
+                    "snapshot_sha256":cand_snap["snapshot_sha256"],
+                }
+                result["note"]=(
+                    "Exact table-row snapshot matches on affected pages only. "
+                    "Unobserved pages were not rendered; full-report equivalence, visual queries and "
+                    "interaction parity remain unproven. "
+                    f"Design next action: {observed['action']}; {observed['reason']}. No acceptance or promotion.")
             if partial:
                 attempt.update(observation=bundle.relative_to(self.out).as_posix(),
                                observation_sha256=info["observation_sha256"])
@@ -323,9 +426,13 @@ class RenderSession:
             attempt.update(comparison=result,
                            decision=details["decision"],comparison_details=details)
             if details["decision"]["action"]=="prefer_candidate_for_review":
-                self.parents=ancestors
-                self.bundle=bundle
-                self.bundle_sha=info["bundle_sha256"]
+                if partial:
+                    self.bundle=bundle
+                    self.bundle_sha=info["observation_sha256"]
+                else:
+                    self.parents=ancestors
+                    self.bundle=bundle
+                    self.bundle_sha=info["bundle_sha256"]
                 self.manifest_sha=manifest_sha
                 self.report=candidate
                 self.sha=sha
