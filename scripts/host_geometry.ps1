@@ -17,7 +17,7 @@ $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
 $windows = @(Get-Process PBIDesktop -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | ForEach-Object {
   $r = New-Object VqsGeom+RECT
   [void][VqsGeom]::GetWindowRect($_.MainWindowHandle, [ref]$r)
-  @{ rect = @($r.L, $r.T, $r.R - $r.L, $r.B - $r.T); maximized = [VqsGeom]::IsZoomed($_.MainWindowHandle);
+  @{ rect = @($r.L, $r.T, ($r.R - $r.L), ($r.B - $r.T)); maximized = [VqsGeom]::IsZoomed($_.MainWindowHandle);
      dpi = [VqsGeom]::GetDpiForWindow($_.MainWindowHandle) }
 })
 @{ screen = @($screen.Width, $screen.Height); system_dpi = [VqsGeom]::GetDpiForSystem(); windows = $windows } |
