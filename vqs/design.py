@@ -9,6 +9,7 @@ import time
 from collections import Counter
 from pathlib import Path
 
+from vqs import stage_timer
 from vqs.compact_result import _displayable
 from vqs.pbir import source_digest
 from vqs.pipeline import repair_candidate, verify_candidate
@@ -678,7 +679,8 @@ def _render_converge(report, sha, audit, built, applied, out, backend, session, 
                          "observation_sha256":first.get("observation_sha256"),
                          "observations":first["comparison_details"].get("observations"),
                          "operations":built["plan"]["operations"]}
-            extension=build_design_plan(previous,_rendered_qa=selected_qa,_rendered_spacing=spacing)
+            with stage_timer.stage("repair_planning"):
+                extension=build_design_plan(previous,_rendered_qa=selected_qa,_rendered_spacing=spacing)
             if extension.get("rendered_spacing"):
                 runtime["rendered_spacing"]=extension["rendered_spacing"][:24]
             proof=extension["verification"]
@@ -695,7 +697,8 @@ def _render_converge(report, sha, audit, built, applied, out, backend, session, 
                     runtime["stop_reason"]="repeated_plan"
                 else:
                     # Use a unique replay path beyond the source-only rounds.
-                    later,attempt=_materialize_round(report,sha,proposal,audit,out,backend,MAX_ROUNDS+1)
+                    with stage_timer.stage("authoring_and_source_verification"):
+                        later,attempt=_materialize_round(report,sha,proposal,audit,out,backend,MAX_ROUNDS+1)
                     runtime["continuation_source"]=copy.deepcopy(attempt)
                     if attempt["status"]!="source_verified_candidate":
                         runtime["stop_reason"]="continuation_source_blocked"
@@ -766,7 +769,9 @@ def _run_metrics(out, session, started):
             "reloads": ws["reloads"] if ws else 0,
             "reload_seconds": ws["reload_seconds"] if ws else [],
             "screenshots": totals["bridge_screenshot_requests"],
-            "semantic_queries": totals["semantic_queries"]}
+            "semantic_queries": totals["semantic_queries"],
+            # Diagnostic, overlapping (see vqs.stage_timer); never evidence.
+            "stage_seconds": stage_timer.seconds()}
 
 
 def probe(source, out, *, repair=False, backend="microsoft",
@@ -774,6 +779,7 @@ def probe(source, out, *, repair=False, backend="microsoft",
     if not isinstance(repair, bool) or not isinstance(desktop,bool):
         raise TypeError("repair and desktop must be booleans")
     started = time.monotonic()
+    stage_timer.reset()
     if desktop and not repair:
         raise ValueError("Desktop design requires explicit candidate repair mode")
     if regions_dir is not None and bundle_dir is None:
@@ -801,7 +807,8 @@ def probe(source, out, *, repair=False, backend="microsoft",
 
         session=RenderSession(report,sha,out,baseline_bundle=bundle_dir)
         try:
-            bundle_dir=session.prepare(candidate=candidate,candidate_sha=candidate_sha)
+            with stage_timer.stage("render_session_prepare"):
+                bundle_dir=session.prepare(candidate=candidate,candidate_sha=candidate_sha)
             if bundle_dir is not None and rendered is None and not (Path(bundle_dir)/"design-observation.json").is_file():
                 rendered=run_visual_qa(report,bundle_dir=bundle_dir,regions_dir=regions_dir)
                 if rendered["source_sha256"]!=sha:
@@ -823,7 +830,8 @@ def probe(source, out, *, repair=False, backend="microsoft",
     premium_subject = "original"
     if premium["source_sha256"] != sha:
         raise ValueError("report changed during story preflight")
-    built = build_design_plan(report, _rendered_qa=rendered, _intent_contract=intent_contract)
+    with stage_timer.stage("source_audit_and_plan"):
+        built = build_design_plan(report, _rendered_qa=rendered, _intent_contract=intent_contract)
     if desktop and not built["plan"]["operations"] and bundle_dir is None:
         # A render-only trial is legitimate even with clean source spacing.
         # But do not capture merely for an unsupported visual type, an
@@ -842,7 +850,8 @@ def probe(source, out, *, repair=False, backend="microsoft",
           "unified_findings": unify_findings(spacing_audit=audit),
           "coverage": {"mandatory_missing": [{"stage": stage} for stage in
                        ("pixel_quality", "intersection_audit", "page_composition_review")]}}
-    story = analyze(str(report), model, run_root=str(out/"runs"), run_id="story")
+    with stage_timer.stage("story_triage"):
+        story = analyze(str(report), model, run_root=str(out/"runs"), run_id="story")
     if qa["source_sha256"] != sha or source_digest(report) != sha:
         raise ValueError("report changed during design probe")
     if story.get("source_sha256") != sha:
@@ -865,9 +874,10 @@ def probe(source, out, *, repair=False, backend="microsoft",
         if status != "proposed":
             raise ValueError("unverified spacing proposal")
         if repair:
-            built, applied = _materialize_round(report,sha,built,audit,out,backend)
-            built, applied = _converge(report,sha,audit,built,applied,out,backend,
-                                       intent_contract=intent_contract)
+            with stage_timer.stage("authoring_and_source_verification"):
+                built, applied = _materialize_round(report,sha,built,audit,out,backend)
+                built, applied = _converge(report,sha,audit,built,applied,out,backend,
+                                           intent_contract=intent_contract)
             if desktop and session is None and runtime_error is None and applied["status"]=="source_verified_candidate":
                 # Defer the expensive original snapshot and screenshots
                 # until source authoring has actually produced a candidate.

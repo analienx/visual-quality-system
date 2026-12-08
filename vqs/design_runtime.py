@@ -20,6 +20,7 @@ from .repair.runtime import (
     stage_render_workspace,
 )
 from .review.bundle import pack, verify
+from .stage_timer import stage
 from .visual.candidate import controlled_context, select_observed_candidate, source_scope
 from .visual.compare import _compare_renders
 
@@ -37,6 +38,11 @@ DESIGN_UNEDITED_TOLERANCE={"max_level":2,"max_fraction":0.005}
 # A reload is proven only by this many pixels changing by more than the
 # tolerated level inside the edited visuals (one 3x3 glyph-sized patch).
 WITNESS_MIN_PIXELS=9
+
+
+def _timed(name, fn, *args, **kwargs):
+    with stage(name):
+        return fn(*args, **kwargs)
 RELOAD_SETTLE_SECONDS=90
 RELOAD_SETTLE_READS=3
 RELOAD_SETTLE_POLL=1.0
@@ -440,7 +446,7 @@ class RenderSession:
             # Capture only the exact existing clean original instance.
             # Do not open/reload/save the original.
             try:
-                captured=capture(str(self.original),str(renders),scale=self.scale,
+                captured=_timed("capture",capture,str(self.original),str(renders),scale=self.scale,
                         live_data=True,_snapshot_model=True,_design_pages=selected)
                 self.baseline_surface={"surface":"user_owned_original"}
             except LookupError as exc:
@@ -500,14 +506,16 @@ class RenderSession:
 
         copy=stage_baseline_project(str(self.original),str(self.out/"baseline-project"),self.original_sha)
         record={}
-        pid,refs=self._render_workspace(Path(copy),self.original_sha,0,record)
+        with stage("desktop_reload"):
+            pid,refs=self._render_workspace(Path(copy),self.original_sha,0,record)
         renders=self.out/"baseline-renders-workspace"
-        manifest=capture(self.ws["report"],str(renders),pid=pid,scale=self.scale,
+        manifest=_timed("capture",capture,self.ws["report"],str(renders),pid=pid,scale=self.scale,
                          owned_candidate=True,live_data=True,_snapshot_model=True,
                          _design_pages=selected)
         if manifest["desktop"]["save_state"]["reported_unsaved"]!=self.ws["unsaved"]:
             raise WorkspaceDrift("workspace_unsaved_drift","save state changed during baseline capture")
-        self._witness(manifest,self.original_sha,*refs,report=copy,renders=renders)
+        with stage("reload_witness"):
+            self._witness(manifest,self.original_sha,*refs,report=copy,renders=renders)
         self.owned=True
         self.baseline_surface={"surface":"run_owned_workspace","reason":reason[:200],
                                "desktop":record.get("desktop")}
@@ -544,13 +552,14 @@ class RenderSession:
             snapshot_subset=self.snapshot_observation is not None
             if scoped and number!=1:
                 raise ValueError("scoped design permits only one observed candidate")
-            pid,refs=self._render_workspace(candidate,sha,number,attempt)
+            with stage("desktop_reload"):
+                pid,refs=self._render_workspace(candidate,sha,number,attempt)
             renders=self.out/f"render-{number}"
             bundle=self.out/f"render-bundle-{number}"
             selected=tuple(scope["pages"]) if (scoped or snapshot_subset) else None
             # Capture binds the window by its workspace path; everything
             # after it verifies against the immutable candidate (same digest).
-            manifest=capture(self.ws["report"],str(renders),pid=pid,scale=self.scale,
+            manifest=_timed("capture",capture,self.ws["report"],str(renders),pid=pid,scale=self.scale,
                              owned_candidate=True,live_data=True,_snapshot_model=True,
                              baseline_bundle=None if (scoped or snapshot_subset) else str(self.bundle),
                              parent_bundle_dirs=[str(p) for p in self.parents] or None,
@@ -560,7 +569,8 @@ class RenderSession:
                                 if snapshot_subset else {}))
             if manifest["desktop"]["save_state"]["reported_unsaved"]!=self.ws["unsaved"]:
                 raise WorkspaceDrift("workspace_unsaved_drift","save state changed during capture")
-            witness=self._witness(manifest,sha,*refs,report=candidate,renders=renders)
+            with stage("reload_witness"):
+                witness=self._witness(manifest,sha,*refs,report=candidate,renders=renders)
             if witness is not None:
                 attempt["desktop"]["witness"]=witness
             attempt["capture"]={"strategy":manifest.get("capture_strategy"),
@@ -576,7 +586,7 @@ class RenderSession:
             else:
                 pack(str(candidate),str(renders),str(bundle),"vqs-design")
                 info,_,manifest_sha=self._checked_bundle(bundle,candidate,[] if scoped else ancestors)
-            result,details=_compare_renders(self.bundle,bundle,baseline_report=self.report,
+            result,details=_timed("comparison",_compare_renders,self.bundle,bundle,baseline_report=self.report,
                                             candidate_report=candidate,owned_candidate=True,
                                             owned_baseline=self.owned,
                                             source_improved=source_improved,

@@ -167,8 +167,10 @@ class SnapshotModelingClient(StdioModelingClient):
             self.query_count=getattr(self,"query_count",0)+1  # diagnostic only
         if self._observation_deadline is not None and time.monotonic()>=self._observation_deadline:
             raise SnapshotLimitError("snapshot observation time budget exhausted")
+        from ..stage_timer import stage
         try:
-            result = super()._call(tool,request)
+            with stage("snapshot_queries"):
+                result = super()._call(tool,request)
         except ModelingError:
             # The vendor may embed actual query rows in its error payload.
             raise ModelingError(f"snapshot local modeling call failed: {tool}") from None

@@ -221,7 +221,9 @@ def _unfilter_scanlines(width: int, channels: int, pixels: bytes) -> bytes:
         if key in _UNFILTERED:
             _UNFILTERED.move_to_end(key)
             return _UNFILTERED[key]
-    out = _unfilter_uncached(width, channels, pixels)
+    from .stage_timer import stage
+    with stage("png_decode"):
+        out = _unfilter_uncached(width, channels, pixels)
     with _UNFILTERED_LOCK:
         _UNFILTERED[key] = out
         while len(_UNFILTERED) > _UNFILTERED_MAX:
