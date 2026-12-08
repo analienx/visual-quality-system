@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
@@ -619,6 +620,9 @@ def _observed_quality_delta(page, base, cand, entry, base_rects, cand_rects,
                     for side in ("top", "right", "bottom", "left")
                     if side in before_insets and side in after_insets
                 }
+            gap = results[1].get("metrics", {}).get("title_to_body_gap_fraction")
+            if type(gap) in (int, float) and math.isfinite(gap) and gap >= 0:
+                extra["title_body_gap_px_after"] = round(gap * dims[1][1])
             record(vid,"measured",extra)
             for key,val in delta.items():
                 counts[key] += val

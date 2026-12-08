@@ -6,17 +6,32 @@ only verified bundle identities and actual comparison decisions.
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 
 from .capture import capture
 from .evidence import digest
 from .pbir import source_digest
-from .repair.runtime import LocalBridgePort, open_candidate_instance, reload_instance
+from .repair.runtime import (
+    LocalBridgePort,
+    apply_report_revision,
+    open_candidate_instance,
+    reload_instance,
+    stage_render_workspace,
+)
 from .review.bundle import pack, verify
 from .visual.candidate import controlled_context, select_observed_candidate, source_scope
 from .visual.compare import _compare_renders
 
 MAX_RENDER_CANDIDATES = 2
+
+
+class WorkspaceDrift(RuntimeError):
+    """The persistent render workspace cannot prove it shows the requested revision."""
+
+    def __init__(self, reason, detail=""):
+        super().__init__(f"{reason}: {detail}" if detail else reason)
+        self.reason = reason
 
 
 class RenderSession:
@@ -37,6 +52,149 @@ class RenderSession:
         self.observation_pages=None
         self.snapshot_observation=None
         self.snapshot_context=None
+        # One disposable Desktop window reused across candidates. A render
+        # surface only: evidence binds to the immutable candidate directory.
+        self.ws={"state":"unopened","report":None,"pid":None,"loaded_sha":None,
+                 "unsaved":None,"clean_seen":False,"version":None,"pages":{},"fps":{},
+                 "launches":0,"reloads":0,"reload_seconds":[],"reloads_over_unsaved":0}
+
+    def workspace_summary(self):
+        ws=self.ws
+        return {"state":ws["state"],"pid":ws["pid"],"desktop_launches":ws["launches"],
+                "reloads":ws["reloads"],"reload_seconds":ws["reload_seconds"],
+                "reloads_over_unsaved":ws["reloads_over_unsaved"],
+                "save_state":None if ws["unsaved"] is None else
+                ("run_owned_unsaved_stable" if ws["unsaved"] else "clean"),
+                "lifecycle":"owner_close_or_keep"}
+
+    def _ws_instance(self,*,expected_sha):
+        """Fresh status for the workspace PID; drift stops before any screenshot."""
+        from .capture import _desktop_version, select_instance
+        ws=self.ws
+        try:
+            payload=self.port.status()
+        except OSError as exc:
+            raise WorkspaceDrift("workspace_lost",str(exc)) from exc
+        instances=payload.get("instances") if isinstance(payload,dict) else None
+        if not isinstance(instances,list):
+            raise WorkspaceDrift("workspace_identity_changed","Bridge status has no instances list")
+        if not any(isinstance(i,dict) and str(i.get("pid"))==str(ws["pid"]) for i in instances):
+            raise WorkspaceDrift("workspace_lost",f"Desktop PID {ws['pid']} is gone")
+        try:
+            instance=select_instance(ws["report"],ws["pid"],60,status_payload=payload,owned_candidate=True)
+        except (LookupError,TypeError,OSError) as exc:
+            raise WorkspaceDrift("workspace_identity_changed",str(exc)) from exc
+        if not isinstance(instance.get("hasUnsavedChanges"),bool):
+            raise WorkspaceDrift("workspace_identity_changed","save state is not a boolean")
+        version=_desktop_version(instance)[0]
+        if ws["version"] is not None and version!=ws["version"]:
+            raise WorkspaceDrift("workspace_identity_changed","Desktop version changed")
+        if source_digest(ws["report"])!=expected_sha:
+            raise WorkspaceDrift("workspace_source_drift","workspace bytes differ from the expected revision")
+        return instance,version
+
+    def _ws_reload(self,instance):
+        ws=self.ws
+        ws["reloads_over_unsaved"]+=instance.get("hasUnsavedChanges") is True
+        started=time.monotonic()
+        reloaded=reload_instance(self.port,instance)
+        ws["reload_seconds"].append(round(time.monotonic()-started,3))
+        ws["reloads"]+=1
+        return reloaded.get("_reload")
+
+    def _ws_record_unsaved(self,instance):
+        """Monotonic save state: once clean after a reload, it must stay clean."""
+        ws=self.ws
+        unsaved=instance["hasUnsavedChanges"]
+        if ws["clean_seen"] and unsaved:
+            raise WorkspaceDrift("workspace_unsaved_drift","clean workspace became unsaved after reload")
+        ws["clean_seen"]=ws["clean_seen"] or not unsaved
+        ws["unsaved"]=unsaved
+
+    def _render_workspace(self,candidate,sha,number,attempt):
+        """Show ``candidate`` in the workspace window; return (PID, pixel refs).
+
+        First use opens once. Later candidates sync report files, reload in
+        place and re-prove identity, save state and bytes before capture.
+        """
+        from .capture_plan import compute_page_fingerprints
+        ws=self.ws
+        if ws["state"]=="lost":
+            raise WorkspaceDrift("workspace_lost","render workspace is no longer bound; no silent relaunch")
+        if self.port is None:
+            self.port=LocalBridgePort()
+        fps=compute_page_fingerprints(candidate)["pages"]
+        refs=None
+        if ws["state"]!="unopened":
+            changed=[p for p in fps if fps[p]!=ws["fps"].get(p)]
+            refs={p:ws["pages"][p] for p in changed if p in ws["pages"]}
+            if not refs:
+                # No same-window pixels of a changed page: a reload could not
+                # be witnessed, so pay one recorded fresh open instead.
+                attempt["desktop_fallback"]="no_pixel_reference"
+                ws["state"]="unopened"
+        if ws["state"]=="unopened":
+            ws["state"]="lost"  # only a fully bound open makes it reusable
+            name="render-workspace" if not ws["launches"] else f"render-workspace-{ws['launches']+1}"
+            ws.update(report=stage_render_workspace(str(candidate),str(self.out/name),sha),
+                      pid=None,unsaved=None,clean_seen=False,version=None,pages={},fps={})
+            proof=open_candidate_instance(self.port,str(self.original),ws["report"],
+                                          source_digest=sha,run_lease=f"design-{number}")
+            # Record ownership before reload: a failed reload still leaves
+            # an opened disposable window. The pinned authoring skill
+            # prohibits closing/killing it automatically.
+            ws["pid"]=proof["instance"]["pid"]
+            ws["launches"]+=1
+            attempt["opened_pid"]=ws["pid"]
+            attempt["desktop_lifecycle"]="owner_close_or_keep"
+            result=self._ws_reload(proof["instance"])
+            refs=None
+            kept={}
+        else:
+            if ws["state"]=="ready":
+                instance,_=self._ws_instance(expected_sha=ws["loaded_sha"])
+                if instance["hasUnsavedChanges"]!=ws["unsaved"]:
+                    raise WorkspaceDrift("workspace_unsaved_drift","save state changed without a VQS action")
+            ws["state"]="unknown"
+            try:
+                apply_report_revision(ws["report"],str(candidate),sha)
+            except OSError as exc:
+                raise WorkspaceDrift("revision_apply_failed",str(exc)) from exc
+            instance,_=self._ws_instance(expected_sha=sha)
+            # From here Desktop may show an unproven revision: old pixels are
+            # references for this witness only, never for a later one.
+            kept={p:png for p,png in ws["pages"].items() if fps.get(p)==ws["fps"].get(p)}
+            ws["pages"]={}
+            result=self._ws_reload(instance)
+        instance,version=self._ws_instance(expected_sha=sha)
+        self._ws_record_unsaved(instance)
+        ws["version"]=version
+        ws["state"]="unknown"  # bound; "ready" only after a witnessed capture
+        attempt["desktop"]={"pid":ws["pid"],"launched":refs is None,
+                            "reload":{"seconds":ws["reload_seconds"][-1],"result":result}}
+        return ws["pid"],(refs,kept,fps)
+
+    def _witness(self,manifest,sha,refs,kept,fps):
+        """Prove the reload changed pixels; same PID alone proves nothing.
+
+        ``refs`` holds this window's last proven pixels of pages whose source
+        changed. Any such page freshly captured with different bytes proves
+        the reload; all identical (or none captured) is unproven.
+        """
+        new={page:manifest["files"][manifest["page_images"][page]]
+             for page,entry in manifest["page_provenance"].items()
+             if entry.get("origin")=="fresh_capture"}
+        witness=None
+        if refs is not None:
+            compared=[p for p in refs if p in new]
+            differing=[p for p in compared if new[p]!=refs[p]]
+            witness={"basis":"same_pid_pixel_change","changed_pages_with_reference":len(compared),
+                     "differing_pages":len(differing),"proven":bool(differing)}
+            if not differing:
+                raise WorkspaceDrift("revision_load_unproven",
+                                     "no changed page shows new pixels in the reused window")
+        self.ws.update(state="ready",loaded_sha=sha,fps=fps,pages={**kept,**new})
+        return witness
 
     def _checked_bundle(self, bundle, report, parents):
         info=verify(str(bundle),report=str(report),
@@ -294,21 +452,13 @@ class RenderSession:
             snapshot_subset=self.snapshot_observation is not None
             if scoped and number!=1:
                 raise ValueError("scoped design permits only one observed candidate")
-            if self.port is None:
-                self.port=LocalBridgePort()
-            proof=open_candidate_instance(self.port,str(self.original),str(candidate),
-                                          source_digest=sha,run_lease=f"design-{number}")
-            # Record ownership before reload: a failed reload still leaves
-            # an opened disposable window. The pinned authoring skill
-            # prohibits closing/killing it automatically.
-            attempt["opened_pid"]=proof["instance"]["pid"]
-            attempt["desktop_lifecycle"]="owner_close_or_keep"
-            instance=reload_instance(self.port,proof["instance"])
-            pid=instance["pid"]
+            pid,refs=self._render_workspace(candidate,sha,number,attempt)
             renders=self.out/f"render-{number}"
             bundle=self.out/f"render-bundle-{number}"
             selected=tuple(scope["pages"]) if (scoped or snapshot_subset) else None
-            manifest=capture(str(candidate),str(renders),pid=pid,scale=self.scale,
+            # Capture binds the window by its workspace path; everything
+            # after it verifies against the immutable candidate (same digest).
+            manifest=capture(self.ws["report"],str(renders),pid=pid,scale=self.scale,
                              owned_candidate=True,live_data=True,_snapshot_model=True,
                              baseline_bundle=None if (scoped or snapshot_subset) else str(self.bundle),
                              parent_bundle_dirs=[str(p) for p in self.parents] or None,
@@ -316,6 +466,11 @@ class RenderSession:
                              _design_expected_query_hash=self.scoped_context["readiness"]["query_hash"] if scoped else None,
                              **({"_design_expected_snapshot_hash":self.snapshot_observation["snapshot_sha256"]}
                                 if snapshot_subset else {}))
+            if manifest["desktop"]["save_state"]["reported_unsaved"]!=self.ws["unsaved"]:
+                raise WorkspaceDrift("workspace_unsaved_drift","save state changed during capture")
+            witness=self._witness(manifest,sha,*refs)
+            if witness is not None:
+                attempt["desktop"]["witness"]=witness
             attempt["capture"]={"strategy":manifest.get("capture_strategy"),
                                 "fresh_pages":sum(p.get("origin")=="fresh_capture"
                                                   for p in manifest["page_provenance"].values()),
@@ -441,6 +596,11 @@ class RenderSession:
                 self.owned=True
             return attempt
         except (OSError,ValueError,TypeError,KeyError,LookupError,RuntimeError) as exc:
-            attempt["decision"]={"action":"hold_candidate","reason":"local render or evidence unavailable"}
+            if isinstance(exc,WorkspaceDrift):
+                attempt["decision"]={"action":"hold_candidate","reason":exc.reason}
+                if exc.reason in ("workspace_lost","workspace_identity_changed"):
+                    self.ws["state"]="lost"
+            else:
+                attempt["decision"]={"action":"hold_candidate","reason":"local render or evidence unavailable"}
             attempt["error"]={"type":type(exc).__name__,"detail":str(exc)}
             return attempt

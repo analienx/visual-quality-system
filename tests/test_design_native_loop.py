@@ -13,6 +13,22 @@ from vqs.powerbi import snapshot
 from vqs.powerbi.modeling import ModelingError, ModelingScope, StdioModelingClient
 
 
+def _ws_summary(self):
+    return {"desktop_launches":0,"reloads":0,"reload_seconds":[]}
+
+
+class _BridgePort:
+    """Synthetic Desktop port over the same fake Bridge status the capture sees."""
+    def __init__(self,bridge):
+        self.bridge=bridge
+        self.reloads=[]
+    def status(self):
+        return json.loads(self.bridge(["status"],60)[1])
+    def reload(self,pid):
+        self.reloads.append(pid)
+        return {"status":"ok","pid":pid,"result":{"success":True}}
+
+
 def _snapshot_port(monkeypatch,report,rows,*,mode="Import",count=3):
     port=snapshot.SnapshotModelingClient(report,target_pid=123)
     port._model="localhost:12345/db"
@@ -76,6 +92,7 @@ def test_render_loop_retains_best_actual_source_candidate(tmp_path,monkeypatch,s
     sha=source_digest(report)
     monkeypatch.setattr(design,"MAX_ROUNDS",1)
     class Session:
+        workspace_summary=_ws_summary
         def __init__(self,report,sha,out,baseline_bundle=None):
             self.out=out
             self.attempts=[]
@@ -101,6 +118,10 @@ def test_render_loop_retains_best_actual_source_candidate(tmp_path,monkeypatch,s
     proof=full["spacing_repair"]
     assert result["outcome"]=="source_verified_candidate",result
     assert len(proof["render_loop"]["attempts"])==2
+    metrics=full["metrics"]
+    assert metrics["authority"]=="diagnostic_only" and metrics["wall_seconds"]>=0
+    # No capture-work.json was written by the fake: unknown, never zero.
+    assert metrics["screenshots"] is None and metrics["semantic_queries"] is None
     assert result["rendered"]["current_candidate_rendered"]
     assert result["coverage"]["acceptance"]=="not_established"
     expected=6 if second_action=="prefer_candidate_for_review" else 7
@@ -114,6 +135,7 @@ def test_first_render_rejected_does_not_expose_candidate_as_winner(tmp_path,monk
     report=_fixture(tmp_path)
     sha=source_digest(report)
     class Session:
+        workspace_summary=_ws_summary
         def __init__(self,*args,**kwargs):
             self.attempts=[]
         def prepare(self,**kwargs):
@@ -204,7 +226,7 @@ def test_render_session_real_capture_planner_and_calibrated_comparison(tmp_path,
                     **coverage,"observed_questions":coverage["unique_questions"],"unknown_questions":0},
                     probed_tables=["Sales"],required_tables=["Sales"],table_counts={"Sales":120},
                     coverage="full_model",declared_table_count=1)
-                if scenario=="scoped_mismatch" and self.report==candidate:
+                if scenario=="scoped_mismatch" and source_digest(self.report)==source_digest(candidate):
                     result["query_hash"]="2"*64
                 return result
             result["data_snapshot_attestation"]=_make_attestation(
@@ -217,14 +239,15 @@ def test_render_session_real_capture_planner_and_calibrated_comparison(tmp_path,
     def png(page):
         samples=bytearray(b"\xff"*(640*480*3))
         # Two content bands within the visual. Candidate moves one edge inwards.
-        right=195 if ((active["report"]==candidate and page in edited and scenario!="scoped_same")
-                      or (active["report"]==second and page in ("p1","p2"))) else 215
+        shown=source_digest(active["report"])
+        right=195 if ((shown==source_digest(candidate) and page in edited and scenario!="scoped_same")
+                      or (second.exists() and shown==source_digest(second) and page in ("p1","p2"))) else 215
         for y in range(35,110):
             for x in range(35,right):
                 if y<55 or y>=75:
                     index=(y*640+x)*3
                     samples[index:index+3]=b"\x20\x50\x90"
-        if scenario=="scoped_outside" and active["report"]==candidate and page in edited:
+        if scenario=="scoped_outside" and shown==source_digest(candidate) and page in edited:
             index=(300*640+300)*3
             samples[index:index+3]=b"\x00\x00\x00"
         return _encode_crop(bytes(samples),640,480,3)
@@ -266,10 +289,13 @@ def test_render_session_real_capture_planner_and_calibrated_comparison(tmp_path,
         assert verify(str(baseline_bundle),report=str(original))["review_image_basis"]=="verified_canvas"
         regions=build_regions(str(baseline_bundle),str(tmp_path/"regions"),report=str(original))
         assert regions["regions"]
+    opened=[]
     def open_instance(port,source,target,**kwargs):
-        active.update(report=Path(target),pid=4243 if Path(target)==candidate else 4244)
+        opened.append(target)
+        active.update(report=Path(target),pid=4243)
         return {"instance":{"pid":active["pid"]}}
-    monkeypatch.setattr(design_runtime,"LocalBridgePort",lambda:None)
+    port=_BridgePort(bridge)
+    monkeypatch.setattr(design_runtime,"LocalBridgePort",lambda:port)
     monkeypatch.setattr(design_runtime,"open_candidate_instance",open_instance)
     monkeypatch.setattr(design_runtime,"reload_instance",lambda port,instance:instance)
     out=tmp_path/"private"
@@ -412,6 +438,7 @@ def test_scoped_review_returns_candidate_without_second_attempt(tmp_path,monkeyp
     report=_fixture(tmp_path)
     sha=source_digest(report)
     class Session:
+        workspace_summary=_ws_summary
         def __init__(self,*args,**kwargs):
             self.attempts=[]
         def prepare(self,**kwargs):
@@ -484,7 +511,7 @@ def test_ordinary_import_snapshot_uses_affected_page_observation_without_full_ca
         def readiness(self, scope):
             result = super().readiness(scope)
             result["scope_echo"]["model"] = self.identity
-            snap_hash = ("9" * 64) if (drift_snapshot and self.report == candidate) else ("1" * 64)
+            snap_hash = ("9" * 64) if (drift_snapshot and source_digest(self.report) == source_digest(candidate)) else ("1" * 64)
             result["data_snapshot_attestation"] = _make_attestation(
                 scope.source_sha256, desktop_pid=self.desktop_pid,
                 model=self.identity, method=snapshot.METHOD, snapshot_sha256=snap_hash,
@@ -496,7 +523,7 @@ def test_ordinary_import_snapshot_uses_affected_page_observation_without_full_ca
 
     def png(page):
         samples = bytearray(b"\xff" * (640 * 480 * 3))
-        right = 195 if (active["report"] == candidate and page == "p1") else 215
+        right = 195 if (source_digest(active["report"]) == source_digest(candidate) and page == "p1") else 215
         for y in range(35, 110):
             for x in range(35, right):
                 if y < 55 or y >= 75:
@@ -526,7 +553,8 @@ def test_ordinary_import_snapshot_uses_affected_page_observation_without_full_ca
 
     monkeypatch.setattr(capture_mod, "_bridge", bridge)
     monkeypatch.setattr(snapshot, "SnapshotModelingClient", Modeling)
-    monkeypatch.setattr(design_runtime, "LocalBridgePort", lambda: None)
+    port = _BridgePort(bridge)
+    monkeypatch.setattr(design_runtime, "LocalBridgePort", lambda: port)
     monkeypatch.setattr(
         design_runtime, "open_candidate_instance",
         lambda port, source, tgt, **kw: (active.update(report=Path(tgt), pid=4243) or {"instance": {"pid": 4243}}),

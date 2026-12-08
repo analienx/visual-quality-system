@@ -5,6 +5,7 @@ import copy
 import hashlib
 import json
 import math
+import time
 from collections import Counter
 from pathlib import Path
 
@@ -245,6 +246,17 @@ def compact_feedback(evidence, digest):
                          if type(a.get("opened_pid")) is int})
         selected = runtime.get("selected_subject") == "candidate"
         summary["rendered"]["current_candidate_rendered"] = selected
+        spacing = [i for i in runtime.get("rendered_spacing", []) if isinstance(i, dict)]
+        if spacing:
+            # Most actionable first: contact, ineffective padding, then margins.
+            order = ["edge_contact", "renderer_padding_not_effective", "padding_tight",
+                     "title_body_gap", "plot_area_margin", "renderer_or_content_margin"]
+            spacing.sort(key=lambda i: order.index(i["cls"]) if i.get("cls") in order else len(order))
+            summary["rendered"]["spacing"] = [
+                {"page": _safe(i.get("page")), "visual": _safe(i.get("visual")), "side": _safe(i.get("side")),
+                 "px": i.get("px"), "class": _safe(i.get("cls")), "action": _safe(i.get("action"))}
+                for i in spacing[:3]]
+            summary["rendered"]["spacing_omitted"] = len(spacing) - 3 if len(spacing) > 3 else 0
         summary["coverage"]["native_render"] = (
             "compared" if runtime.get("attempts") and any(a.get("comparison") for a in runtime["attempts"])
             else "baseline_only" if runtime.get("baseline_ready") else "blocked")
@@ -659,7 +671,16 @@ def _render_converge(report, sha, audit, built, applied, out, backend, session, 
                 selected_qa=run_visual_qa(previous,bundle_dir=session.bundle)
                 if selected_qa["source_sha256"]!=previous_sha:
                     raise ValueError("selected rendered QA is stale")
-            extension=build_design_plan(previous,_rendered_qa=selected_qa)
+            spacing=None
+            if is_partial_obs and first.get("candidate_sha256")==previous_sha:
+                # The selected candidate's own affected-page pixels; no new capture.
+                spacing={"source_sha256":previous_sha,"scale":session.scale,
+                         "observation_sha256":first.get("observation_sha256"),
+                         "observations":first["comparison_details"].get("observations"),
+                         "operations":built["plan"]["operations"]}
+            extension=build_design_plan(previous,_rendered_qa=selected_qa,_rendered_spacing=spacing)
+            if extension.get("rendered_spacing"):
+                runtime["rendered_spacing"]=extension["rendered_spacing"][:24]
             proof=extension["verification"]
             if extension["source_sha256"]!=previous_sha:
                 raise ValueError("selected continuation plan is stale")
@@ -723,10 +744,36 @@ def _render_converge(report, sha, audit, built, applied, out, backend, session, 
     return built,applied,selected_qa
 
 
+def _run_metrics(out, session, started):
+    """Diagnostic cost record; never evidence or authority."""
+    totals = {"bridge_screenshot_requests": 0, "semantic_queries": 0}
+    files = sorted(out.rglob("capture-work.json"))
+    for path in files:
+        try:
+            work = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            work = None
+        for key, total in totals.items():
+            value = work.get(key) if isinstance(work, dict) else None
+            # Missing, malformed or unrecorded counts are unknown, never zero.
+            totals[key] = total + value if type(total) is int and type(value) is int else None
+    if not files:
+        totals = dict.fromkeys(totals)
+    ws = session.workspace_summary() if session is not None else None
+    return {"authority": "diagnostic_only",
+            "wall_seconds": round(time.monotonic() - started, 3),
+            "desktop_launches": ws["desktop_launches"] if ws else 0,
+            "reloads": ws["reloads"] if ws else 0,
+            "reload_seconds": ws["reload_seconds"] if ws else [],
+            "screenshots": totals["bridge_screenshot_requests"],
+            "semantic_queries": totals["semantic_queries"]}
+
+
 def probe(source, out, *, repair=False, backend="microsoft",
           bundle_dir=None, regions_dir=None, intent_contract=None, desktop=False):
     if not isinstance(repair, bool) or not isinstance(desktop,bool):
         raise TypeError("repair and desktop must be booleans")
+    started = time.monotonic()
     if desktop and not repair:
         raise ValueError("Desktop design requires explicit candidate repair mode")
     if regions_dir is not None and bundle_dir is None:
@@ -828,6 +875,7 @@ def probe(source, out, *, repair=False, backend="microsoft",
             if session is not None:
                 built,applied,selected_rendered_qa=_render_converge(
                     report,sha,audit,built,applied,out,backend,session,intent_contract)
+                applied["render_loop"]["workspace"]=session.workspace_summary()
             qa["spacing_repair_plan"] = built
             if applied["status"]=="source_verified_candidate" and intent_contract is None:
                 candidate = out/applied["candidate"]
@@ -851,7 +899,8 @@ def probe(source, out, *, repair=False, backend="microsoft",
         raise ValueError("selected candidate changed before final evidence")
     evidence = {"visual_qa": qa, "story_triage": story, "premium": premium,
                 "premium_subject": premium_subject, "rendered_qa": rendered,
-                "selected_rendered_qa":selected_rendered_qa,"spacing_repair": applied}
+                "selected_rendered_qa":selected_rendered_qa,"spacing_repair": applied,
+                "metrics": _run_metrics(out, session, started)}
     # The full source audit is shared with the plan. Serialize it once.
     # A missing embedded copy is an explicit reference, not lost evidence.
     qa["spacing_repair_plan"] = {**built, "audit": None,

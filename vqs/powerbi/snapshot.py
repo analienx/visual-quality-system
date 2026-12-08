@@ -158,6 +158,8 @@ class SnapshotModelingClient(StdioModelingClient):
         return super()._write_line(process,text,self._deadline(deadline))
 
     def _call(self, tool, request):
+        if tool=="dax_query_operations":
+            self.query_count=getattr(self,"query_count",0)+1  # diagnostic only
         if self._observation_deadline is not None and time.monotonic()>=self._observation_deadline:
             raise SnapshotLimitError("snapshot observation time budget exhausted")
         try:

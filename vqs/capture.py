@@ -1720,6 +1720,7 @@ def capture(report: str, renders: str, pid: int | None = None,
                 "requested_page_attempts": (work["all_request_pages"]
                                             + work["single_page_requests"]
                                             + work["warmup_requests"]),
+                "semantic_queries": getattr(port, "query_count", None),
                 "fresh_verified_pages": fresh_pages,
                 "carried_verified_pages": carried_pages,
                 "status": "manifest_written" if sealed else "unsealed",

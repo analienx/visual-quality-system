@@ -398,62 +398,206 @@ def _extend_render_trials(pages, documents, built, rendered):
                and vid in (i.get("from_visual_id"), i.get("to_visual_id"))
                for i in rendered["intersection_audit"].get("intersections", [])):
             continue
-        coords = {v["visual"]: _rect(v.get("position")) for v in page["visuals"]}
-        if (vid not in coords or any(r is None for r in coords.values())
-                or len(coords) != len(page["visuals"]) or len(coords) > 64):
-            continue
         side = sides[0]
-        axis, dim = ("x", "width") if side in ("left", "right") else ("y", "height")
-        old = coords[vid]
-        if old[dim] < 32:
-            continue
-        # A fixed PBIR step, not a purported measurement of clipped content.
-        # Try the larger bounded step first, then a smaller one if necessary.
-        for amount in (8, 4):
-            trial = copy.deepcopy(coords)
-            rect = trial[vid]
-            rect[dim] = old[dim] + amount
-            keys = [dim]
-            if side in ("left", "top"):
-                rect[axis] = old[axis] - amount
-                keys.insert(0, axis)
-            if not _invariants_hold(coords, trial, page["width"], page["height"])[0]:
-                continue
-            if not _layout_improves(page, coords, trial)[0]:
-                continue
-            # Keep source-improvement proof semantics exactly as before.
-            # This route is for source-neutral trials only.
-            if _finding_map(_layout_findings(page, coords)) != _finding_map(_layout_findings(page, trial)):
-                continue
-            rel = f"definition/pages/{pid}/visuals/{vid}/visual.json"
-            reason = f"Historical {side} edge-contact signal: bounded enlargement trial; render required"
-            pending = []
-            evolving = copy.deepcopy(doc)
-            try:
-                for key in keys:
-                    op = {"type": "chart.resize" if key == dim else "spacing.adjust",
-                          "selector": {"page": pid, "visual": vid},
-                          "path": ["position", key], "old": old[key], "value": rect[key],
-                          "writes": [rel], "basis": "advisory", "reason": reason}
-                    bind_operation(op, evolving, canvas=(page["width"], page["height"]))
-                    evolving["position"][key] = rect[key]
-                    pending.append(op)
-            except RecipeError:
-                continue
-            additions.extend(pending)
-            for op in pending:
-                edits.append({"op": op["type"], "page": pid, "visual": vid,
-                              "path": op["path"], "old": op["old"], "new": op["value"],
-                              "basis": "advisory", "reason": reason})
-            trials.append({"page": pid, "visual": vid, "side": side,
-                           "growth_pbir": amount, "crop_sha256": region["crop_sha256"],
-                           "bundle_sha256": pixel["bundle_sha256"],
-                           "status": "render_required"})
+        reason = f"Historical {side} edge-contact signal: bounded enlargement trial; render required"
+        if _bounded_trial(page, doc, pid, vid, side, reason, additions, edits, trials, built,
+                          {"crop_sha256": region["crop_sha256"], "bundle_sha256": pixel["bundle_sha256"]}):
             busy.add(pid)
-            break
-        else:
-            built["held"].append({"page": pid, "visual": vid, "subtype": "render_edge_contact",
-                                  "reason": "No bounded enlargement preserves whole-page source geometry"})
+    return _merge_trials(built, additions, edits, trials)
+
+
+def _bounded_trial(page, doc, pid, vid, side, reason, additions, edits, trials, built, evidence):
+    """One reversible enlargement on the contacted side, or a held reason."""
+    coords = {v["visual"]: _rect(v.get("position")) for v in page["visuals"]}
+    if (vid not in coords or any(r is None for r in coords.values())
+            or len(coords) != len(page["visuals"]) or len(coords) > 64):
+        return False
+    axis, dim = ("x", "width") if side in ("left", "right") else ("y", "height")
+    old = coords[vid]
+    if old[dim] < 32:
+        return False
+    # A fixed PBIR step, not a purported measurement of clipped content.
+    # Try the larger bounded step first, then a smaller one if necessary.
+    for amount in (8, 4):
+        trial = copy.deepcopy(coords)
+        rect = trial[vid]
+        rect[dim] = old[dim] + amount
+        keys = [dim]
+        if side in ("left", "top"):
+            rect[axis] = old[axis] - amount
+            keys.insert(0, axis)
+        if not _invariants_hold(coords, trial, page["width"], page["height"])[0]:
+            continue
+        if not _layout_improves(page, coords, trial)[0]:
+            continue
+        # Keep source-improvement proof semantics exactly as before.
+        # This route is for source-neutral trials only.
+        if _finding_map(_layout_findings(page, coords)) != _finding_map(_layout_findings(page, trial)):
+            continue
+        rel = f"definition/pages/{pid}/visuals/{vid}/visual.json"
+        pending = []
+        evolving = copy.deepcopy(doc)
+        try:
+            for key in keys:
+                op = {"type": "chart.resize" if key == dim else "spacing.adjust",
+                      "selector": {"page": pid, "visual": vid},
+                      "path": ["position", key], "old": old[key], "value": rect[key],
+                      "writes": [rel], "basis": "advisory", "reason": reason}
+                bind_operation(op, evolving, canvas=(page["width"], page["height"]))
+                evolving["position"][key] = rect[key]
+                pending.append(op)
+        except RecipeError:
+            continue
+        additions.extend(pending)
+        for op in pending:
+            edits.append({"op": op["type"], "page": pid, "visual": vid,
+                          "path": op["path"], "old": op["old"], "new": op["value"],
+                          "basis": "advisory", "reason": reason})
+        trials.append({"page": pid, "visual": vid, "side": side,
+                       "growth_pbir": amount, **evidence, "status": "render_required"})
+        return True
+    built["held"].append({"page": pid, "visual": vid, "subtype": "render_edge_contact",
+                          "reason": "No bounded enlargement preserves whole-page source geometry"})
+    return False
+
+
+# Initial thresholds in capture pixels. Calibrate per visual type from the
+# inset distributions real observations produce; record calibrated values.
+EDGE_CONTACT_PX = 1
+TIGHT_PADDING_PX = 2
+CONTENT_MARGIN_PX = 12
+PREDICTED_DELTA_TOLERANCE_PX = 2
+_PLOT_TYPES = frozenset({
+    "clusteredcolumnchart", "clusteredbarchart", "columnchart", "barchart",
+    "linechart", "areachart", "stackedcolumnchart", "stackedbarchart",
+    "shapemap", "azuremap", "map", "filledmap"})
+_SPACING_ACTIONS = {
+    "edge_contact": "bounded_enlargement_trial",
+    "padding_tight": "review_peer_padding",
+    "renderer_or_content_margin": "hold_not_container_padding",
+    "plot_area_margin": "hold_not_settable_in_pbir",
+    "renderer_padding_not_effective": "hold_no_further_padding_ops",
+    "title_body_gap": "advisory_review",
+}
+
+
+def _int_px(value):
+    return value if type(value) is int and 0 <= value < 100000 else None
+
+
+def classify_rendered_spacing(observations, documents, scale, operations=()):
+    """Explain each measured rendered side; pixel foreground is not padding.
+
+    Pure function over existing per-visual observation metrics, declared PBIR
+    padding and visual type. Distinguishes edge contact, binding container
+    padding, renderer/content whitespace, unsettable plot-area margin and the
+    title-to-body gap. External spacing stays PBIR-geometry based. A padding
+    op whose observed inset delta misses its prediction marks the visual not
+    effective. Malformed records yield no class and no action.
+    """
+    if (not isinstance(observations, list) or type(scale) not in (int, float)
+            or not 0 < scale <= 4 or not isinstance(documents, dict)):
+        return []
+    predicted = {}
+    for op in operations if isinstance(operations, (list, tuple)) else ():
+        try:
+            if (op["type"] == "container.padding.set" and op["path"][-1] in PADDING_SIDES
+                    and type(op["old"]) is int and type(op["value"]) is int):
+                key = (op["selector"]["page"], op["selector"]["visual"], op["path"][-1])
+                predicted[key] = (op["value"] - op["old"]) * scale
+        except (KeyError, TypeError, IndexError):
+            continue
+    items = []
+    for obs in observations:
+        if not isinstance(obs, dict) or obs.get("status") != "measured":
+            continue
+        pid, vid, after = obs.get("page"), obs.get("visual"), obs.get("insets_px_after")
+        doc = documents.get((pid, vid))
+        if not isinstance(pid, str) or not isinstance(vid, str) or not isinstance(after, dict):
+            continue
+        kind = str(doc.get("visual", {}).get("visualType", "")).casefold() if isinstance(doc, dict) else ""
+        declared = padding_values(doc) if isinstance(doc, dict) else None
+        delta = obs.get("insets_delta_px") if isinstance(obs.get("insets_delta_px"), dict) else {}
+        for side in PADDING_SIDES:
+            inset = _int_px(after.get(side))
+            if inset is None:
+                continue
+            item = {"page": pid, "visual": vid, "side": side, "px": inset}
+            want = predicted.get((pid, vid, side))
+            got = delta.get(side)
+            if want is not None and type(got) is int and abs(got - want) > PREDICTED_DELTA_TOLERANCE_PX:
+                item.update(cls="renderer_padding_not_effective", predicted_px=want, observed_delta_px=got)
+            elif inset <= EDGE_CONTACT_PX:
+                item["cls"] = "edge_contact"
+            elif declared is not None:
+                excess = inset - declared[side] * scale
+                item["declared_px"] = declared[side] * scale
+                if excess <= TIGHT_PADDING_PX:
+                    item["cls"] = "padding_tight"
+                elif excess > CONTENT_MARGIN_PX:
+                    item["cls"] = "plot_area_margin" if kind in _PLOT_TYPES else "renderer_or_content_margin"
+                else:
+                    continue
+            else:
+                continue
+            item["action"] = _SPACING_ACTIONS[item["cls"]]
+            items.append(item)
+        gap = _int_px(obs.get("title_body_gap_px_after"))
+        if gap is not None:
+            items.append({"page": pid, "visual": vid, "side": "title", "px": gap,
+                          "cls": "title_body_gap", "action": _SPACING_ACTIONS["title_body_gap"]})
+    return items
+
+
+def _extend_observed_trials(pages, documents, built, spacing):
+    """Edge contact seen on the selected candidate's own affected-page pixels.
+
+    Partial observations carry no full QA, so this is their only pixel route
+    into the continuation. One contacted side per visual, never a visual whose
+    own padding proved ineffective, never one that overlaps a neighbour (the
+    contact could be occlusion). At most eight trials; busy pages skipped.
+    """
+    if not isinstance(spacing, dict) or spacing.get("source_sha256") != built["source_sha256"]:
+        return built
+    items = classify_rendered_spacing(spacing.get("observations"), documents,
+                                      spacing.get("scale"), spacing.get("operations", ()))
+    built["rendered_spacing"] = items
+    stuck = {(i["page"], i["visual"]) for i in items if i["cls"] == "renderer_padding_not_effective"}
+    contact = {}
+    for item in items:
+        if item["cls"] == "edge_contact":
+            contact.setdefault((item["page"], item["visual"]), []).append(item["side"])
+    by_page = {p["page"]: p for p in pages}
+    busy = set(built["verification"]["affected_pages"])
+    additions, edits, trials = [], [], []
+    for (pid, vid), sides in sorted(contact.items()):
+        page, doc = by_page.get(pid), documents.get((pid, vid))
+        if (len(trials) >= 8 or len(sides) != 1 or (pid, vid) in stuck or pid in busy
+                or page is None or not isinstance(doc, dict)):
+            continue
+        kind = str(doc.get("visual", {}).get("visualType", "")).casefold()
+        if kind not in PADDING_NATIVE_TYPES or kind == "slicer":
+            continue
+        if (not all(_finite(page.get(d)) and page[d] > 0 for d in ("width", "height"))
+                or any(v.get("parent_group") or v.get("geometry_error") for v in page["visuals"])):
+            continue
+        rects = {v["visual"]: _rect(v.get("position")) for v in page["visuals"]}
+        own = rects.get(vid)
+        if own is None or any(
+                r is not None and other != vid
+                and r["x"] < own["x"] + own["width"] and own["x"] < r["x"] + r["width"]
+                and r["y"] < own["y"] + own["height"] and own["y"] < r["y"] + r["height"]
+                for other, r in rects.items()):
+            continue
+        reason = (f"Observed {sides[0]} edge contact on the selected candidate: "
+                  "bounded enlargement trial; render required")
+        if _bounded_trial(page, doc, pid, vid, sides[0], reason, additions, edits, trials, built,
+                          {"observation_sha256": spacing.get("observation_sha256")}):
+            busy.add(pid)
+    return _merge_trials(built, additions, edits, trials)
+
+
+def _merge_trials(built, additions, edits, trials):
     if not additions:
         return built
 
@@ -484,7 +628,8 @@ def _extend_render_trials(pages, documents, built, rendered):
     return built
 
 
-def build_design_plan(report: str | Path, *, _rendered_qa=None, _intent_contract=None) -> dict[str, Any]:
+def build_design_plan(report: str | Path, *, _rendered_qa=None, _intent_contract=None,
+                      _rendered_spacing=None) -> dict[str, Any]:
     """Read one composition and propose a combined geometry/padding batch."""
     path = Path(report)
     sha = source_digest(path)
@@ -503,6 +648,8 @@ def build_design_plan(report: str | Path, *, _rendered_qa=None, _intent_contract
         raise ValueError("title repair intent is stale")
     result = _extend_plan(pages, found["visuals"], built, formats, _intent_contract)
     result = _extend_render_trials(pages, found["visuals"], result, _rendered_qa)
+    if _rendered_spacing is not None and not result.get("render_guided_trials"):
+        result = _extend_observed_trials(pages, found["visuals"], result, _rendered_spacing)
     if source_digest(path) != sha:
         raise ValueError("report source changed during design planning")
     return result
