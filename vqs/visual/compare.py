@@ -676,7 +676,9 @@ def _observed_quality_delta(page, base, cand, entry, base_rects, cand_rects,
                 continue
             measured += 1
             delta = {k:sum(c["change"]==k for c in changes) for k in counts}
-            extra: dict[str, Any] = {**delta, "signals": changes}
+            extra: dict[str, Any] = {**delta, "signals": changes,
+                                     # Screenshot px per report px of these crops.
+                                     "crop_scale": [round(float(sx), 6), round(float(sy), 6)]}
             before_insets = results[0].get("metrics", {}).get("rendered_insets_px")
             after_insets = results[1].get("metrics", {}).get("rendered_insets_px")
             if isinstance(before_insets, dict) and isinstance(after_insets, dict):

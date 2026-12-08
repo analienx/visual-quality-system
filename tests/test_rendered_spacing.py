@@ -67,6 +67,25 @@ def test_padding_op_with_missed_prediction_is_not_effective():
     assert _classes(met).get("left") == "edge_contact"
 
 
+def test_declared_padding_uses_the_crop_scale_not_the_nominal_one():
+    """Desktop 2.159 crops at 2.30 px per report px while capture asks for 2."""
+    docs = {("p1", "v1"): _doc(padding={"top": 12, "right": 12, "bottom": 12, "left": 12})}
+    after = {"top": 29, "right": 29, "bottom": 29, "left": 29}
+    nominal = classify_rendered_spacing([_obs(after)], docs, 2)       # 29 - 24 = 5: ordinary
+    assert _classes(nominal) == {}
+    actual = classify_rendered_spacing([_obs(after, crop_scale=[2.3, 2.3])], docs, 2)
+    assert _classes(actual) == dict.fromkeys(("top", "right", "bottom", "left"), "padding_tight")
+    assert {i["declared_px"] for i in actual} == {27.6}
+    tall = classify_rendered_spacing([_obs(after, crop_scale=[2.0, 2.3])], docs, 2)
+    assert _classes(tall) == {"top": "padding_tight", "bottom": "padding_tight"}
+
+
+@pytest.mark.parametrize("crop", [[0, 2], [2], "2.3", [2, True], [2, 9], [None, 2]])
+def test_malformed_crop_scale_yields_no_class(crop):
+    assert classify_rendered_spacing([_obs({"top": 0}, crop_scale=crop)],
+                                     {("p1", "v1"): _doc()}, 2) == []
+
+
 @pytest.mark.parametrize("observations,scale", [
     ("nope", 2), ([None, 3, "x"], 2), ([_obs("not-a-dict")], 2),
     ([_obs({"top": -1, "right": True, "bottom": 1.5, "left": "0"})], 2),

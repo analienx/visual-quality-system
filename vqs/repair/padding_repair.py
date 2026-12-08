@@ -504,7 +504,7 @@ def classify_rendered_spacing(observations, documents, scale, operations=()):
             if (op["type"] == "container.padding.set" and op["path"][-1] in PADDING_SIDES
                     and type(op["old"]) is int and type(op["value"]) is int):
                 key = (op["selector"]["page"], op["selector"]["visual"], op["path"][-1])
-                predicted[key] = (op["value"] - op["old"]) * scale
+                predicted[key] = op["value"] - op["old"]
         except (KeyError, TypeError, IndexError):
             continue
     items = []
@@ -518,20 +518,28 @@ def classify_rendered_spacing(observations, documents, scale, operations=()):
         kind = str(doc.get("visual", {}).get("visualType", "")).casefold() if isinstance(doc, dict) else ""
         declared = padding_values(doc) if isinstance(doc, dict) else None
         delta = obs.get("insets_delta_px") if isinstance(obs.get("insets_delta_px"), dict) else {}
+        # Insets are in the crops' own screenshot px; the capture's nominal
+        # scale differs from them (Desktop 2.159 Manufacturing: 2 vs 2.30).
+        crop = obs.get("crop_scale")
+        if crop is not None and not (isinstance(crop, list) and len(crop) == 2
+                                     and all(type(v) in (int, float) and 0 < v <= 8 for v in crop)):
+            continue
         for side in PADDING_SIDES:
             inset = _int_px(after.get(side))
             if inset is None:
                 continue
             item = {"page": pid, "visual": vid, "side": side, "px": inset}
+            side_scale = scale if crop is None else crop[0 if side in ("left", "right") else 1]
             want = predicted.get((pid, vid, side))
+            want = None if want is None else want * side_scale
             got = delta.get(side)
             if want is not None and type(got) is int and abs(got - want) > PREDICTED_DELTA_TOLERANCE_PX:
                 item.update(cls="renderer_padding_not_effective", predicted_px=want, observed_delta_px=got)
             elif inset <= EDGE_CONTACT_PX:
                 item["cls"] = "edge_contact"
             elif declared is not None:
-                excess = inset - declared[side] * scale
-                item["declared_px"] = declared[side] * scale
+                excess = inset - declared[side] * side_scale
+                item["declared_px"] = round(declared[side] * side_scale, 2)
                 if excess <= TIGHT_PADDING_PX:
                     item["cls"] = "padding_tight"
                 elif excess > CONTENT_MARGIN_PX:
