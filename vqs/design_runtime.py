@@ -225,8 +225,9 @@ class RenderSession:
         calibration) of pages whose source changed. A page proves the reload
         only if, against that frame, at least WITNESS_MIN_PIXELS pixels inside
         the visuals edited since the loaded revision change by more than the
-        tolerated rasterization level. Changed bytes alone could be a stale
-        frame plus tolerated noise; an unmeasurable canvas is unproven.
+        tolerated rasterization level. Every changed page must prove itself;
+        changed bytes alone could be a stale frame plus tolerated noise; an
+        unmeasurable canvas or a changed page left uncaptured is unproven.
         """
         from .visual.compare import ComparisonBlocked, _page_inventory, edit_attributed_pixels
         new={page:(str(Path(renders)/manifest["page_images"][page]),
@@ -236,6 +237,9 @@ class RenderSession:
         witness=None
         if refs is not None:
             compared=[p for p in refs if p in new]
+            if len(compared)!=len(refs):
+                raise WorkspaceDrift("revision_load_unproven",
+                                     "a page changed since the loaded revision was not recaptured")
             differing=[p for p in compared if new[p][1]!=refs[p][1]]
             if not differing:
                 raise WorkspaceDrift("revision_load_unproven",
@@ -251,12 +255,15 @@ class RenderSession:
                 except (ComparisonBlocked,KeyError) as exc:
                     raise WorkspaceDrift("revision_load_unproven",
                                          f"witness frame not measurable: {exc}"[:300]) from exc
+            # Every changed page proves itself: one page's new pixels never
+            # vouch for another page that may still show the old revision.
             proven=[p for p,n in attributed.items() if n>=WITNESS_MIN_PIXELS]
-            witness={"basis":"same_pid_edit_attributed_change","changed_pages_with_reference":len(compared),
+            witness={"basis":"same_pid_edit_attributed_change_per_page",
+                     "changed_pages_with_reference":len(compared),
                      "differing_pages":len(differing),"attributed_pages":len(proven),
                      "min_pixels":WITNESS_MIN_PIXELS,"level_above":DESIGN_UNEDITED_TOLERANCE["max_level"],
-                     "proven":bool(proven)}
-            if not proven:
+                     "proven":len(proven)==len(compared)}
+            if not witness["proven"]:
                 raise WorkspaceDrift("revision_effect_unattributed",
                                      "changed pixels are not attributable to the edited visuals: "
                                      "a stale reload, or an edit with no measurable rendered effect")
@@ -695,6 +702,12 @@ class RenderSession:
                            decision=details["decision"],comparison_details=details)
             if details["decision"]["action"]=="prefer_candidate_for_review":
                 if partial:
+                    # Rebase atomically: the selected receipt covers exactly
+                    # its own pages, re-verified before any field changes.
+                    again,_,again_sha=self._checked_observation(bundle,candidate,selected,owned=True)
+                    if again!=info or again_sha!=manifest_sha:
+                        raise ValueError("selected observation changed before rebase")
+                    self.observation_pages=selected
                     self.bundle=bundle
                     self.bundle_sha=info["observation_sha256"]
                 else:

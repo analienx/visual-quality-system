@@ -183,7 +183,7 @@ def test_two_candidates_reuse_one_window_with_witnessed_reload(tmp_path, monkeyp
     two = session.compare(second, source_digest(second), source_improved=True)
     assert two["desktop"]["launched"] is False
     assert two["desktop"]["witness"] == {
-        "basis": "same_pid_edit_attributed_change", "changed_pages_with_reference": 1,
+        "basis": "same_pid_edit_attributed_change_per_page", "changed_pages_with_reference": 1,
         "differing_pages": 1, "attributed_pages": 1, "min_pixels": 9, "level_above": 2, "proven": True}
     assert two["decision"]["reason"] not in ("revision_load_unproven", "workspace_lost")
     assert "error" not in two, two
@@ -293,17 +293,43 @@ def test_real_reload_with_noise_elsewhere_is_still_proven(tmp_path, monkeypatch)
     assert result["desktop"]["witness"]["attributed_pages"] == 1
 
 
-def test_one_changed_page_with_new_pixels_proves_the_reload(tmp_path, monkeypatch):
-    # p1 moves visibly; p2 changes only height (new fingerprint, same pixels).
+def test_one_proven_page_never_vouches_for_a_changed_page_with_old_pixels(tmp_path, monkeypatch):
+    # p1 moves visibly; p2's source changes (height) but its pixels do not:
+    # another page's new pixels must not prove p2 loaded (review R1).
     _, _, session, first, second = _prepared(
         tmp_path, monkeypatch, pages=("p1", "p2"),
         second={"widths": {"p1": 216, "p2": 208}, "heights": {"p2": 124}})
     session.compare(first, source_digest(first), source_improved=True)
     result = session.compare(second, source_digest(second), source_improved=True)
-    assert result["desktop"]["witness"]["changed_pages_with_reference"] == 2
-    assert result["desktop"]["witness"]["differing_pages"] == 1
-    assert result["desktop"]["witness"]["proven"] is True
-    assert "error" not in result, result
+    assert result["decision"] == {"action": "hold_candidate", "reason": "revision_effect_unattributed"}
+    assert session.report == first
+
+
+def test_partially_stale_multi_page_reload_is_held(tmp_path, monkeypatch):
+    # The reviewer's reproduction: both pages edited, Desktop reloads p1 only.
+    _, world, session, first, second = _prepared(tmp_path, monkeypatch, pages=("p1", "p2"))
+    assert session.compare(first, source_digest(first), source_improved=True)["decision"]["action"] ==         "prefer_candidate_for_review"
+    real_reload = world.reload
+
+    def partly_stale(pid):
+        shown = dict(world.windows[pid]["shown"])
+        result = real_reload(pid)
+        world.windows[pid]["shown"]["p2"] = shown["p2"]
+        return result
+    world.reload = partly_stale
+    result = session.compare(second, source_digest(second), source_improved=True)
+    assert result["decision"] == {"action": "hold_candidate", "reason": "revision_effect_unattributed"}
+    assert session.report == first
+    session._checked_observation(session.bundle, first, ("p1", "p2"), owned=True)
+
+
+def test_every_changed_page_with_new_pixels_proves_the_reload(tmp_path, monkeypatch):
+    _, _, session, first, second = _prepared(tmp_path, monkeypatch, pages=("p1", "p2"))
+    session.compare(first, source_digest(first), source_improved=True)
+    result = session.compare(second, source_digest(second), source_improved=True)
+    witness = result["desktop"]["witness"]
+    assert (witness["changed_pages_with_reference"], witness["attributed_pages"], witness["proven"]) == (2, 2, True)
+    assert result["decision"]["action"] == "prefer_candidate_for_review", result
 
 
 def test_changed_pages_without_visible_effect_are_unproven(tmp_path, monkeypatch):
@@ -480,7 +506,7 @@ def test_baseline_copy_must_match_the_original(tmp_path):
 
 
 def test_continuation_may_observe_a_verified_subset_of_pages(tmp_path, monkeypatch):
-    _, world, session, first, second = _prepared(
+    original, world, session, first, second = _prepared(
         tmp_path, monkeypatch, pages=("p1", "p2"), second={"widths": {"p1": 216, "p2": 208}})
     one = session.compare(first, source_digest(first), source_improved=True)
     assert one["decision"]["action"] == "prefer_candidate_for_review", one
@@ -491,6 +517,17 @@ def test_continuation_may_observe_a_verified_subset_of_pages(tmp_path, monkeypat
     assert two["affected_page_observation"]["observed_pages"] == ["p1"]
     assert "p2" in two["affected_page_observation"]["unobserved_pages"]
     assert two["affected_page_observation"]["full_report_equivalence"] == "unproven"
+    # The selected state is the subset and re-verifies from the session itself (R4).
+    assert two["decision"]["action"] == "prefer_candidate_for_review", two["decision"]
+    assert session.report == second and tuple(session.observation_pages) == ("p1",)
+    session._checked_observation(session.bundle, session.report, session.observation_pages, owned=True)
+    # A third round touching p2 has no selected evidence for it: held, no screenshot.
+    monkeypatch.setattr(design_runtime, "MAX_RENDER_CANDIDATES", 3)
+    third = _variant(tmp_path, original, "c3", widths={"p1": 216, "p2": 216})
+    three = session.compare(third, source_digest(third), source_improved=True)
+    assert three["decision"] == {"action": "hold_candidate",
+                                 "reason": "affected page outside the selected baseline observation"}
+    assert world.requests == ["p1", "p2", "p1"] and session.report == second
 
 
 def test_continuation_touching_an_unobserved_page_is_held_without_screenshots(tmp_path, monkeypatch):

@@ -1759,3 +1759,17 @@ def test_two_fitting_edge_pairs_fail_closed(tmp_path: Path) -> None:
     src = _dark_scene_with(tmp_path / "hair.png", (99, 100, (150, 150, 150)), (599, 600, (150, 150, 150)))
     with pytest.raises(CanvasUnproven, match="ambiguous framed page edges"):
         locate_desktop_canvas(src, (1280, 720))
+
+
+def test_second_fitting_pair_blocks_even_when_the_strongest_pair_fits(monkeypatch) -> None:
+    """Review R3 on #215 (exact probe): rows 90..413 differ from outspace;
+    (90, 410) and (94, 414) both fit a 400x320 canvas with symmetric
+    outspace. The strongest pair fitting is not proof: fail closed."""
+    from vqs.visual import canvas as canvas_mod
+
+    def level(y):
+        return 180 if 90 <= y < 94 else 40 if 94 <= y < 410 else 60 if 410 <= y < 414 else 200
+    raw = b"".join(bytes([level(y)]) * (500 * 3) for y in range(500))
+    monkeypatch.setattr(canvas_mod, "_find_host_divider", lambda *a: (400, (120, 120, 120), False))
+    with pytest.raises(CanvasUnproven, match="ambiguous framed page edges"):
+        canvas_mod._locate_framed_canvas(raw, 500, 500, 3, (400, 320), "a" * 64)

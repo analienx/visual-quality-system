@@ -473,13 +473,10 @@ def _locate_framed_canvas(
 
             tops, bottoms = _find_edge_down(), _find_edge_up()
             if tops and bottoms:
-                fit = _framed_fit(tops[0], bottoms[0])
-                if fit is not None:
-                    return fit
-                # Page content near an edge (a slicer 8 px under the top on
-                # hosted 2.160) can out-step the frame edge. Another crisp-step
-                # pair counts only if exactly one fits the divider width, the
-                # PBIR aspect and symmetric outspace together.
+                # Every admissible crisp-step pair is evaluated, also when the
+                # strongest pair fits: page content near an edge (a slicer 8 px
+                # under the top on hosted 2.160) can out-step the frame edge,
+                # and a second fitting pair means the frame is not proven.
                 fits = {}
                 for top in tops:
                     for bottom in bottoms:
@@ -491,6 +488,8 @@ def _locate_framed_canvas(
                                          f"{sorted(fits)} all fit the canvas")
                 if fits:
                     [fit] = fits.values()
+                    if fit["crop"][1] == tops[0] and fit["crop"][1] + fit["crop"][3] == bottoms[0]:
+                        return fit
                     return {**fit, "edge_selection": "unique_crisp_step_pair"}
     # Try pillarboxed framed canvas (left & right outspace margins beside Filters seam)
     y_samples = [

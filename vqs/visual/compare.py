@@ -378,8 +378,17 @@ def edit_attributed_pixels(before: tuple, after: tuple, canvas: tuple[int, int],
              for v in sorted(edited) if (page, v) in r]
     count = 0
     (b_loc, b_w, _, b_ch, b_raw), (a_loc, a_w, _, a_ch, a_raw) = frames
-    for left, top, right, bottom in {_scaled_box(r, sx, margin, limit, scale_y=sy) for r in rects}:
-        for row in range(top, bottom):
+    boxes = [_scaled_box(r, sx, margin, limit, scale_y=sy) for r in rects]
+    for row in range(min((b[1] for b in boxes), default=0), max((b[3] for b in boxes), default=0)):
+        # Union of the boxes on this row: overlapping old/new or edited
+        # boxes never count one pixel twice.
+        spans = []
+        for left, right in sorted((b[0], b[2]) for b in boxes if b[1] <= row < b[3]):
+            if spans and left <= spans[-1][1]:
+                spans[-1][1] = max(spans[-1][1], right)
+            else:
+                spans.append([left, right])
+        for left, right in spans:
             for col in range(left, right):
                 b_off = ((b_loc["crop"][1] + row) * b_w + b_loc["crop"][0] + col) * b_ch
                 a_off = ((a_loc["crop"][1] + row) * a_w + a_loc["crop"][0] + col) * a_ch
