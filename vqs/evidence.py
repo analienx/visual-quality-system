@@ -14,7 +14,9 @@ from __future__ import annotations
 import hashlib
 import json
 import struct
+import threading
 import zlib
+from collections import OrderedDict
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
@@ -205,9 +207,32 @@ def decode_png_pixels(path: Path) -> tuple[int, int]:
     return width, height
 
 
+# One run decodes each screenshot ~6 times (locate, crop, witness, compare);
+# the key hashes the exact inflated input, so a changed file never hits.
+_UNFILTERED: OrderedDict[tuple[str, int, int], bytes] = OrderedDict()
+_UNFILTERED_LOCK = threading.Lock()
+_UNFILTERED_MAX = 6
+
+
 def _unfilter_scanlines(width: int, channels: int, pixels: bytes) -> bytes:
     """Reconstruct original samples; raise on unknown filter types."""
+    key = (hashlib.sha256(pixels).hexdigest(), width, channels)
+    with _UNFILTERED_LOCK:
+        if key in _UNFILTERED:
+            _UNFILTERED.move_to_end(key)
+            return _UNFILTERED[key]
+    out = _unfilter_uncached(width, channels, pixels)
+    with _UNFILTERED_LOCK:
+        _UNFILTERED[key] = out
+        while len(_UNFILTERED) > _UNFILTERED_MAX:
+            _UNFILTERED.popitem(last=False)
+    return out
+
+
+def _unfilter_uncached(width: int, channels: int, pixels: bytes) -> bytes:
     stride = width * channels
+    low = int.from_bytes(bytes([0x7F]) * stride, "little")
+    high = int.from_bytes(bytes([0x80]) * stride, "little")
     out = bytearray()
     previous = bytearray(stride)
     offset = 0
@@ -222,8 +247,10 @@ def _unfilter_scanlines(width: int, channels: int, pixels: bytes) -> bytes:
                 left = row[index - channels] if index >= channels else 0
                 row[index] = (row[index] + left) & 0xFF
         elif kind == 2:
-            for index in range(stride):
-                row[index] = (row[index] + previous[index]) & 0xFF
+            # Bytewise add mod 256 across the whole row: no carry leaves a byte.
+            one, two = int.from_bytes(row, "little"), int.from_bytes(previous, "little")
+            row = bytearray((((one & low) + (two & low)) ^ ((one ^ two) & high))
+                            .to_bytes(stride, "little"))
         elif kind == 3:
             for index in range(stride):
                 left = row[index - channels] if index >= channels else 0
