@@ -375,28 +375,36 @@ def trial_target_outcomes(targets: list[dict], observations: list[dict]) -> list
     same way: an absent detection is never an improvement, an unrelated
     cleared signal never stands in, and anything malformed is unproven.
     """
-    by_visual = {(o.get("page"), o.get("visual")): o for o in observations if isinstance(o, dict)}
+    from .compare import DESKTOP_PLACEMENT_PX
+
+    def key(item):
+        ids = (item.get("page"), item.get("visual")) if isinstance(item, dict) else ()
+        return ids if len(ids) == 2 and all(type(v) is str for v in ids) else None
+
+    by_visual = {key(o): o for o in observations if key(o) is not None}
     outcomes = []
     for trial in targets:
         target = trial.get("target") if isinstance(trial, dict) else None
-        obs = by_visual.get((trial.get("page"), trial.get("visual"))) if isinstance(trial, dict) else None
+        obs = by_visual.get(key(trial)) if key(trial) is not None else None
         out = {"page": trial.get("page") if isinstance(trial, dict) else None,
                "visual": trial.get("visual") if isinstance(trial, dict) else None,
                "target": target, "improved": False}
         if not isinstance(target, dict) or not isinstance(obs, dict) or obs.get("status") != "measured":
             out["reason"] = "target not measured in both frames"
-        elif target.get("kind") == "edge_contact":
-            side = target.get("side")
-            before, after = ((obs.get(k) or {}).get(side) if isinstance(obs.get(k), dict) else None
+        elif target.get("kind") == "edge_contact" and target.get("side") in ("top", "right", "bottom", "left"):
+            side = target["side"]
+            before, after = (obs[k].get(side) if isinstance(obs.get(k), dict) else None
                              for k in ("insets_px_before", "insets_px_after"))
             if type(before) is int and type(after) is int:
-                out.update(before_px=before, after_px=after, improved=after > before)
-                out["reason"] = "inset grew" if after > before else "inset did not grow"
+                # Growth within Desktop's placement slack is jitter, not repair.
+                grew = after - before > DESKTOP_PLACEMENT_PX
+                out.update(before_px=before, after_px=after, improved=grew)
+                out["reason"] = "inset grew" if grew else "inset did not grow beyond placement slack"
             else:
                 out["reason"] = "inset not measured on the target side in both frames"
         elif target.get("kind") == "table_capacity" and target.get("axis") == "vertical":
             before, after = obs.get("table_scroll_thumb_before"), obs.get("table_scroll_thumb_after")
-            gaps = [(obs.get(k) or {}).get("bottom") if isinstance(obs.get(k), dict) else None
+            gaps = [obs[k].get("bottom") if isinstance(obs.get(k), dict) else None
                     for k in ("insets_px_before", "insets_px_after")]
             if type(_ratio(before)) not in (int, float):
                 out["reason"] = "no measured thumb before the trial"
@@ -408,7 +416,7 @@ def trial_target_outcomes(targets: list[dict], observations: list[dict]) -> list
                     out.update(ratio_before=_ratio(before), ratio_after=_ratio(after),
                                improved=gain >= CAPACITY_RATIO_STEP)
                     out["reason"] = "thumb/track ratio rose" if out["improved"] else "ratio did not rise"
-            elif all(type(g) is int for g in gaps) and gaps[1] > gaps[0]:
+            elif all(type(g) is int for g in gaps) and gaps[1] - gaps[0] > DESKTOP_PLACEMENT_PX:
                 # No thumb AND content now ends above the bottom border.
                 out.update(ratio_before=_ratio(before), bottom_gap_px=gaps, improved=True,
                            reason="no thumb and measured bottom gap grew")

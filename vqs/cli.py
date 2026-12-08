@@ -1236,6 +1236,13 @@ def _theme(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    from .evidence import decode_cache_scope
+
+    with decode_cache_scope():  # one command is one run
+        return _main(argv)
+
+
+def _main(argv: list[str] | None = None) -> int:
     from .theme import palette_presets
 
     parser = argparse.ArgumentParser(prog="vqs", description="Visual Quality System ? Power BI quality and safe candidate repairs")

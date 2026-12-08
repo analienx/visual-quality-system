@@ -780,14 +780,15 @@ def _run_metrics(out, session, started):
             "png_cache": decode_cache_stats()}
 
 
-def probe(source, out, **options):
+def probe(source, out, *, repair=False, backend="microsoft",
+          bundle_dir=None, regions_dir=None, intent_contract=None, desktop=False):
     """One design run; its decoded-frame cache lives and dies with it."""
     with decode_cache_scope():
-        return _probe(source, out, **options)
+        return _probe(source, out, repair=repair, backend=backend, bundle_dir=bundle_dir,
+                      regions_dir=regions_dir, intent_contract=intent_contract, desktop=desktop)
 
 
-def _probe(source, out, *, repair=False, backend="microsoft",
-           bundle_dir=None, regions_dir=None, intent_contract=None, desktop=False):
+def _probe(source, out, *, repair, backend, bundle_dir, regions_dir, intent_contract, desktop):
     if not isinstance(repair, bool) or not isinstance(desktop,bool):
         raise TypeError("repair and desktop must be booleans")
     started = time.monotonic()

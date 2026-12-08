@@ -99,13 +99,17 @@ def test_cache_belongs_to_one_run_and_is_freed_even_on_error(tmp_path):
         assert evidence._decode_png(a) is kept
         raise RuntimeError("run failed")
     assert evidence.decode_cache_stats()["entries"] == 0
-    # Two runs never share frames or counts, even nested.
+    # A command inside a run joins the run's cache; the run still owns it.
     with evidence.decode_cache_scope():
         outer = evidence._decode_png(a)
         with evidence.decode_cache_scope():
-            assert evidence._decode_png(a) is not outer
-            assert evidence.decode_cache_stats()["misses"] == 1
+            assert evidence._decode_png(a) is outer
         assert evidence._decode_png(a) is outer
+        assert evidence.decode_cache_stats()["hits"] == 2
+    assert evidence.decode_cache_stats()["entries"] == 0
+    # Separate runs never share frames.
+    with evidence.decode_cache_scope():
+        assert evidence._decode_png(a) is not outer
 
 
 def test_corrupt_file_is_never_cached(tmp_path):

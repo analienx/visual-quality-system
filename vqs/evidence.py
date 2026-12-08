@@ -249,7 +249,11 @@ _RUN_CACHE: contextvars.ContextVar[_DecodeCache | None] = contextvars.ContextVar
 
 @contextlib.contextmanager
 def decode_cache_scope():
-    """Give the enclosed run its own decode cache; free it on exit."""
+    """One run's decode cache: the outermost scope owns it and frees it on
+    exit, error or not; an inner scope (a command inside a run) joins it."""
+    if _RUN_CACHE.get() is not None:
+        yield
+        return
     token = _RUN_CACHE.set(_DecodeCache(_CACHE_BUDGET_BYTES))
     try:
         yield

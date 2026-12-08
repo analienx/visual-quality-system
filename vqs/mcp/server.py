@@ -28,6 +28,13 @@ SERVER_NAME = "vqs-mcp"
 
 def _dispatch(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     """Run one validated tool call through the shared engine."""
+    from vqs.evidence import decode_cache_scope
+
+    with decode_cache_scope():  # one tool call is one run
+        return _dispatch_call(name, arguments)
+
+
+def _dispatch_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     from vqs import pipeline
     from vqs.config import default_config, load_config
 

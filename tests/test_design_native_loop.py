@@ -94,6 +94,19 @@ def test_render_loop_retains_best_actual_source_candidate(tmp_path,monkeypatch,s
     report=_fixture(tmp_path)
     sha=source_digest(report)
     monkeypatch.setattr(design,"MAX_ROUNDS",1)
+    seen_targets=[]
+    # Review R6: round 1 carries a render-guided trial; the continuation has
+    # only source edits, so it is judged on its own (no trial targets) and
+    # round 1's trial is never re-judged against round 2's comparison.
+    real_build=design.build_design_plan
+    trial={"page":"p","visual":"v","target":{"kind":"edge_contact","side":"right"}}
+    def build(*args,**kwargs):
+        built=real_build(*args,**kwargs)
+        if not seen_targets and not kwargs.get("_rendered_spacing"):
+            built["verification"]["render_guided_trial_count"]=1
+            built["render_guided_trials"]=[trial]
+        return built
+    monkeypatch.setattr(design,"build_design_plan",build)
     class Session:
         workspace_summary=_ws_summary
         def __init__(self,report,sha,out,baseline_bundle=None):
@@ -103,9 +116,10 @@ def test_render_loop_retains_best_actual_source_candidate(tmp_path,monkeypatch,s
             self.bundle_sha="a"*64
         def prepare(self,**kwargs):
             return None
-        def compare(self,candidate,sha,*,source_improved=False):
+        def compare(self,candidate,sha,*,source_improved=False,targets=None):
             assert source_digest(candidate)==sha
             assert source_improved
+            seen_targets.append(targets)
             action="prefer_candidate_for_review" if not self.attempts else second_action
             result={"decision":{"action":action},"comparison":{"verdict":"blocked"}}
             self.attempts.append(result)
@@ -121,6 +135,7 @@ def test_render_loop_retains_best_actual_source_candidate(tmp_path,monkeypatch,s
     proof=full["spacing_repair"]
     assert result["outcome"]=="source_verified_candidate",result
     assert len(proof["render_loop"]["attempts"])==2
+    assert seen_targets==[[trial],None]
     metrics=full["metrics"]
     assert metrics["authority"]=="diagnostic_only" and metrics["wall_seconds"]>=0
     # No capture-work.json was written by the fake: unknown, never zero.
