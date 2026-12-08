@@ -1,0 +1,85 @@
+name: Native design benchmark (fictional Contoso)
+
+# Engineering measurement of the production `vqs design --desktop` loop on a
+# disposable copy of the fictional contoso-retail-verified example. Uploads a
+# JSON summary only (no screenshots, no report files). Never report
+# acceptance or G2/G4/G6 evidence. It holds a Windows runner for up to 75
+# minutes: dispatch it, or push a change to this file on a wp67 work branch.
+on:
+  push:
+    branches: ["work/wp67-*"]
+    paths: [".github/workflows/native-design-benchmark.yml"]
+  workflow_dispatch:
+    inputs:
+      desktop_version:
+        description: Exact winget version of Power BI Desktop to install
+        required: true
+        default: "2.160.1151.0"
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    runs-on: windows-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install VQS and pinned Microsoft tools
+        run: |
+          python -m pip install .
+          npm install --global @microsoft/powerbi-desktop-bridge-cli@1.0.0
+          npm install --global @microsoft/powerbi-report-authoring-cli@0.5.0
+          npm install --global @microsoft/powerbi-modeling-mcp@0.5.0-beta.16
+          python scripts/report_skill.py --check-cli
+      - name: Install Power BI Desktop (silent, version-pinned)
+        shell: pwsh
+        env:
+          DESKTOP_VERSION: ${{ inputs.desktop_version || '2.160.1151.0' }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
+            throw 'winget unavailable: refusing to fetch an unverified Power BI Desktop installer.'
+          }
+          winget install --id Microsoft.PowerBI -e --source winget --silent `
+            --accept-package-agreements --accept-source-agreements --version $env:DESKTOP_VERSION
+          if ($LASTEXITCODE -ne 0) { throw "winget install failed with exit code $LASTEXITCODE" }
+          $exe = 'C:\Program Files\Microsoft Power BI Desktop\bin\PBIDesktop.exe'
+          "Installed Power BI Desktop $((Get-Item $exe).VersionInfo.ProductVersion)"
+      - name: Prepare a disposable fictional copy
+        id: populate
+        continue-on-error: true
+        shell: bash
+        run: |
+          root="$RUNNER_TEMP/vqs-bench"
+          mkdir -p "$root/contoso"
+          cp -r "examples/contoso-retail-verified/Contoso Retail.Report" \
+                "examples/contoso-retail-verified/Contoso Retail.SemanticModel" \
+                "examples/contoso-retail-verified/Contoso Retail.pbip" "$root/contoso/"
+          python scripts/populate_demo_model.py "$root/contoso" --disposable-root "$root" \
+            > "$root/populate.json"
+      - name: Run vqs design --desktop
+        continue-on-error: true
+        shell: bash
+        run: |
+          root="$RUNNER_TEMP/vqs-bench"
+          vqs design "$root/contoso/Contoso Retail.pbip" --desktop --out "$root/run" \
+            > "$root/design.json" 2> "$root/design.err" || echo "design exit $?"
+      - name: Summarize (JSON only)
+        if: always()
+        shell: bash
+        run: python scripts/summarize_design_run.py "$RUNNER_TEMP/vqs-bench" > "$RUNNER_TEMP/native-design-summary.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-design-summary
+          path: ${{ runner.temp }}/native-design-summary.json
+          if-no-files-found: warn
