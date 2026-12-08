@@ -419,6 +419,8 @@ def test_baseline_renders_in_the_run_owned_window_and_candidates_reuse_it(tmp_pa
     assert one["decision"]["action"] == "prefer_candidate_for_review", one
     summary = session.workspace_summary()
     assert summary["desktop_launches"] == 1 and summary["baseline"]["surface"] == "run_owned_workspace"
+    assert len(summary["launch_seconds"]) == 1 and summary["launch_seconds"][0] >= 0
+    assert one["comparison"]["declared_margin_px"] == design_runtime.DESIGN_EDGE_MARGIN_PX == 1
 
 
 def test_stale_reload_after_workspace_baseline_is_unproven(tmp_path, monkeypatch):

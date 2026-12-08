@@ -247,6 +247,17 @@ def test_declared_margin_is_recorded_and_bounded(tmp_path, pair):
     assert lenient["declared_margin_px"] == 4
 
 
+def test_design_edge_margin_admits_one_pixel_and_nothing_further(tmp_path, pair):
+    """The design loop's declared 1 px antialias spill (Desktop 2.159 evidence)."""
+    base, cand = pair
+    one_px = (948, 170, 949, 190)
+    spill = _run(tmp_path / "one", base, cand, cand_marks=(one_px,), margin=1)
+    assert spill["pages"][0]["status"] == "pass" and spill["declared_margin_px"] == 1
+    # Negative control: two or more pixels past the edge stays unexplained.
+    beyond = _run(tmp_path / "two", base, cand, cand_marks=(JUST_OUTSIDE_EDITED,), margin=1)
+    assert beyond["pages"][0]["status"] == "fail"
+
+
 @pytest.mark.parametrize("bad", [-1, 1.5, True, "2", None])
 def test_margin_must_be_a_non_negative_integer(tmp_path, pair, bad):
     base, cand = pair

@@ -26,6 +26,10 @@ from .visual.compare import _compare_renders
 MAX_RENDER_CANDIDATES = 2
 
 
+# Declared attribution tolerance: on Desktop 2.159 at a fractional scale
+# (1657/640) an edited visual's border antialiases one pixel past its
+# outward-rounded rectangle. Recorded as declared_margin_px; nothing further.
+DESIGN_EDGE_MARGIN_PX=1
 RELOAD_SETTLE_SECONDS=90
 RELOAD_SETTLE_READS=3
 RELOAD_SETTLE_POLL=1.0
@@ -62,11 +66,12 @@ class RenderSession:
         # surface only: evidence binds to the immutable candidate directory.
         self.ws={"state":"unopened","report":None,"pid":None,"loaded_sha":None,
                  "unsaved":None,"clean_seen":False,"version":None,"pages":{},"fps":{},
-                 "launches":0,"reloads":0,"reload_seconds":[],"reloads_over_unsaved":0}
+                 "launches":0,"launch_seconds":[],"reloads":0,"reload_seconds":[],"reloads_over_unsaved":0}
 
     def workspace_summary(self):
         ws=self.ws
         return {"state":ws["state"],"pid":ws["pid"],"desktop_launches":ws["launches"],
+                "launch_seconds":ws["launch_seconds"],
                 "reloads":ws["reloads"],"reload_seconds":ws["reload_seconds"],
                 "reloads_over_unsaved":ws["reloads_over_unsaved"],
                 "save_state":None if ws["unsaved"] is None else
@@ -162,6 +167,7 @@ class RenderSession:
             name="render-workspace" if not ws["launches"] else f"render-workspace-{ws['launches']+1}"
             ws.update(report=stage_render_workspace(str(candidate),str(self.out/name),sha),
                       pid=None,unsaved=None,clean_seen=False,version=None,pages={},fps={})
+            opened_at=time.monotonic()
             proof=open_candidate_instance(self.port,str(self.original),ws["report"],
                                           source_digest=sha,run_lease=f"design-{number}")
             # Record ownership before reload: a failed reload still leaves
@@ -169,6 +175,7 @@ class RenderSession:
             # prohibits closing/killing it automatically.
             ws["pid"]=proof["instance"]["pid"]
             ws["launches"]+=1
+            ws["launch_seconds"].append(round(time.monotonic()-opened_at,3))
             attempt["opened_pid"]=ws["pid"]
             attempt["desktop_lifecycle"]="owner_close_or_keep"
             result=self._ws_reload(proof["instance"])
@@ -544,6 +551,7 @@ class RenderSession:
                                             owned_baseline=self.owned,
                                             source_improved=source_improved,
                                             parent_bundle_dirs=ancestors,
+                                            margin=DESIGN_EDGE_MARGIN_PX,
                                             _observed_pages=selected)
             if (source_digest(self.original)!=self.original_sha
                     or source_digest(self.report)!=self.sha or source_digest(candidate)!=sha):
