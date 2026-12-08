@@ -358,3 +358,63 @@ def select_observed_candidate(scope: dict, pages: list[dict], observations: list
     if source_improved:
         return action("prefer_candidate_for_review", "source design defects reduced without observed rendered regression")
     return action("hold_candidate", "pixels changed but measured quality benefit is unproven")
+
+
+# Minimum rise of the thumb/track ratio that counts as more capacity.
+CAPACITY_RATIO_STEP = 0.02
+
+
+def _ratio(thumb):
+    return thumb.get("thumb_track_ratio") if isinstance(thumb, dict) else None
+
+
+def trial_target_outcomes(targets: list[dict], observations: list[dict]) -> list[dict]:
+    """Did each render-guided trial improve its OWN declared defect?
+
+    Positive evidence only, from both frames of this comparison measured the
+    same way: an absent detection is never an improvement, an unrelated
+    cleared signal never stands in, and anything malformed is unproven.
+    """
+    by_visual = {(o.get("page"), o.get("visual")): o for o in observations if isinstance(o, dict)}
+    outcomes = []
+    for trial in targets:
+        target = trial.get("target") if isinstance(trial, dict) else None
+        obs = by_visual.get((trial.get("page"), trial.get("visual"))) if isinstance(trial, dict) else None
+        out = {"page": trial.get("page") if isinstance(trial, dict) else None,
+               "visual": trial.get("visual") if isinstance(trial, dict) else None,
+               "target": target, "improved": False}
+        if not isinstance(target, dict) or not isinstance(obs, dict) or obs.get("status") != "measured":
+            out["reason"] = "target not measured in both frames"
+        elif target.get("kind") == "edge_contact":
+            side = target.get("side")
+            before, after = ((obs.get(k) or {}).get(side) if isinstance(obs.get(k), dict) else None
+                             for k in ("insets_px_before", "insets_px_after"))
+            if type(before) is int and type(after) is int:
+                out.update(before_px=before, after_px=after, improved=after > before)
+                out["reason"] = "inset grew" if after > before else "inset did not grow"
+            else:
+                out["reason"] = "inset not measured on the target side in both frames"
+        elif target.get("kind") == "table_capacity" and target.get("axis") == "vertical":
+            before, after = obs.get("table_scroll_thumb_before"), obs.get("table_scroll_thumb_after")
+            gaps = [(obs.get(k) or {}).get("bottom") if isinstance(obs.get(k), dict) else None
+                    for k in ("insets_px_before", "insets_px_after")]
+            if type(_ratio(before)) not in (int, float):
+                out["reason"] = "no measured thumb before the trial"
+            elif after is not None:
+                if type(_ratio(after)) not in (int, float):
+                    out["reason"] = "after-trial thumb malformed"
+                else:
+                    gain = _ratio(after) - _ratio(before)
+                    out.update(ratio_before=_ratio(before), ratio_after=_ratio(after),
+                               improved=gain >= CAPACITY_RATIO_STEP)
+                    out["reason"] = "thumb/track ratio rose" if out["improved"] else "ratio did not rise"
+            elif all(type(g) is int for g in gaps) and gaps[1] > gaps[0]:
+                # No thumb AND content now ends above the bottom border.
+                out.update(ratio_before=_ratio(before), bottom_gap_px=gaps, improved=True,
+                           reason="no thumb and measured bottom gap grew")
+            else:
+                out["reason"] = "no thumb detected but no positive evidence the rows fit"
+        else:
+            out["reason"] = "unsupported target"
+        outcomes.append(out)
+    return outcomes

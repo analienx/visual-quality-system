@@ -926,9 +926,10 @@ def _observed_quality_delta(page, base, cand, entry, base_rects, cand_rects,
                     for side in ("top", "right", "bottom", "left")
                     if side in before_insets and side in after_insets
                 }
-            thumb = results[1].get("metrics", {}).get("table_scroll_thumb")
-            if thumb is not None:
-                extra["table_scroll_thumb_after"] = thumb
+            for key, found in (("table_scroll_thumb_before", results[0]), ("table_scroll_thumb_after", results[1])):
+                thumb = found.get("metrics", {}).get("table_scroll_thumb")
+                if thumb is not None:
+                    extra[key] = thumb
             gap = results[1].get("metrics", {}).get("title_to_body_gap_fraction")
             if type(gap) in (int, float) and math.isfinite(gap) and gap >= 0:
                 extra["title_body_gap_px_after"] = round(gap * dims[1][1])

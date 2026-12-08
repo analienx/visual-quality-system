@@ -454,7 +454,10 @@ def _bounded_trial(page, doc, pid, vid, side, reason, additions, edits, trials, 
             edits.append({"op": op["type"], "page": pid, "visual": vid,
                           "path": op["path"], "old": op["old"], "new": op["value"],
                           "basis": "advisory", "reason": reason})
-        trials.append({"page": pid, "visual": vid, "side": side,
+        # The defect this trial must measurably improve to be preferred.
+        target = ({"kind": "table_capacity", "axis": "vertical"} if subtype == "render_table_capacity"
+                  else {"kind": "edge_contact", "side": side})
+        trials.append({"page": pid, "visual": vid, "side": side, "target": target,
                        "growth_pbir": amount, **evidence, "status": "render_required"})
         return True
     built["held"].append({"page": pid, "visual": vid, "subtype": subtype,
@@ -480,13 +483,14 @@ _SPACING_ACTIONS = {
     "renderer_padding_not_effective": "hold_no_further_padding_ops",
     "title_body_gap": "advisory_review",
     "table_capacity_overflow": "measured_enlargement_trial",
-    "table_intentional_scroll": "advisory_review",
+    "table_capacity_advisory": "advisory_review",
     "table_horizontal_overflow": "advisory_review",
 }
 
-# Repair only near-fitting tables: >= this fraction of the scrolled content
-# already visible (thumb/track). Below it, scrolling is treated as intended.
-CAPACITY_MIN_VISIBLE_FRACTION = 0.75
+# Trial only near-fitting tables: estimated thumb/track ratio >= this. It is
+# a scrollbar estimate, not a row count; below it the overflow is advisory
+# (no automatic trial), which says nothing about designer intent.
+CAPACITY_MIN_THUMB_TRACK_RATIO = 0.75
 # Report px added past the measured need: one partial row of rounding.
 CAPACITY_SLACK_PBIR = 4
 
@@ -514,7 +518,7 @@ def _table_capacity(obs):
         return None
     if thumb is not None and not (
             isinstance(thumb, dict) and all(type(thumb.get(k)) is int for k in ("top", "track_bottom"))
-            and type(thumb.get("visible_fraction")) in (int, float) and 0 < thumb["visible_fraction"] < 1
+            and type(thumb.get("thumb_track_ratio")) in (int, float) and 0 < thumb["thumb_track_ratio"] < 1
             and thumb["track_bottom"] > thumb["top"]):
         return None
     if not (isinstance(crop, list) and len(crop) == 2
@@ -677,13 +681,13 @@ def _extend_observed_trials(pages, documents, built, spacing):
                           "action": _SPACING_ACTIONS["table_horizontal_overflow"]})
         if thumb is None:
             continue
-        fraction = thumb["visible_fraction"]
+        fraction = thumb["thumb_track_ratio"]
         track = thumb["track_bottom"] - thumb["top"] + 1
         need_px = track * (1 / fraction - 1)
-        item = {**base, "side": "bottom", "px": round(need_px), "visible_fraction": fraction}
-        if fraction < CAPACITY_MIN_VISIBLE_FRACTION:
-            items.append({**item, "cls": "table_intentional_scroll",
-                          "action": _SPACING_ACTIONS["table_intentional_scroll"]})
+        item = {**base, "side": "bottom", "px": round(need_px), "thumb_track_ratio": fraction}
+        if fraction < CAPACITY_MIN_THUMB_TRACK_RATIO:
+            items.append({**item, "cls": "table_capacity_advisory",
+                          "action": _SPACING_ACTIONS["table_capacity_advisory"]})
             continue
         items.append({**item, "cls": "table_capacity_overflow",
                       "action": _SPACING_ACTIONS["table_capacity_overflow"]})
@@ -692,11 +696,11 @@ def _extend_observed_trials(pages, documents, built, spacing):
                 or any(v.get("parent_group") or v.get("geometry_error") for v in page["visuals"])):
             continue
         amount = -(-need_px // crop[1]) + CAPACITY_SLACK_PBIR  # ceil, report px
-        reason = (f"Observed vertical scroll with {fraction:.0%} of rows visible: "
+        reason = (f"Observed vertical scroll, estimated thumb/track ratio {fraction:.0%}: "
                   f"measured +{int(amount)} px height trial; render required")
         if _bounded_trial(page, doc, pid, vid, "bottom", reason, additions, edits, trials, built,
                           {"observation_sha256": spacing.get("observation_sha256"),
-                           "visible_fraction": fraction, "basis": basis},
+                           "thumb_track_ratio": fraction, "basis": basis},
                           amounts=(int(amount),), subtype="render_table_capacity"):
             busy.add(pid)
     return _merge_trials(built, additions, edits, trials)

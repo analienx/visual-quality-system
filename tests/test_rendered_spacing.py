@@ -117,7 +117,7 @@ def test_observed_edge_contact_on_selected_candidate_drives_one_trial(tmp_path):
     plan = build_design_plan(report, _rendered_spacing=_spacing(
         report, {"top": 30, "right": 0, "bottom": 30, "left": 30}))
     assert plan["render_guided_trials"] == [{
-        "page": "p1", "visual": "v1", "side": "right", "growth_pbir": 8,
+        "page": "p1", "visual": "v1", "side": "right", "target": {"kind": "edge_contact", "side": "right"}, "growth_pbir": 8,
         "observation_sha256": "a" * 64, "status": "render_required"}]
     assert plan["verification"]["render_guided_trial_count"] == 1
     assert not plan["verification"]["net_improvement_verified"]
@@ -185,7 +185,7 @@ def _table_report(tmp_path, *, neighbour=None):
 
 def _thumb(fraction, track=200):
     return {"top": 20, "bottom": 20 + round(track * fraction) - 1, "left": 380, "width": 16,
-            "track_bottom": 20 + track - 1, "visible_fraction": fraction}
+            "track_bottom": 20 + track - 1, "thumb_track_ratio": fraction}
 
 
 def _residual_obs(thumb=None, signals=(), status="unchanged"):
@@ -203,7 +203,7 @@ def test_near_fitting_table_gets_one_measured_capacity_trial(tmp_path):
     # 200 px track at 80% visible hides 50 screenshot px = 25 report px, + 4 slack.
     (trial,) = plan["render_guided_trials"]
     assert trial["side"] == "bottom" and trial["growth_pbir"] == 29
-    assert trial["basis"] == "single_frame_residual" and trial["visible_fraction"] == 0.8
+    assert trial["basis"] == "single_frame_residual" and trial["thumb_track_ratio"] == 0.8
     op = plan["plan"]["operations"][-1]
     assert op["path"] == ["position", "height"] and (op["old"], op["value"]) == (120, 149)
     assert [i["cls"] for i in plan["rendered_spacing"]] == ["table_capacity_overflow"]
@@ -222,14 +222,14 @@ def test_capacity_trial_negative_controls(tmp_path, case):
     elif case == "unknown_residual":
         obs["residual"] = {"basis": "single_frame_candidate", "status": "unknown"}
     elif case == "malformed_thumb":
-        obs["residual"]["table_scroll_thumb"] = {"top": "0", "visible_fraction": 2}
+        obs["residual"]["table_scroll_thumb"] = {"top": "0", "thumb_track_ratio": 2}
     spacing = {**_spacing(report, {}), "observations": [obs]}
     if case == "stale":
         spacing["source_sha256"] = "0" * 64
     plan = build_design_plan(report, _rendered_spacing=spacing)
     assert not plan.get("render_guided_trials")
     classes = [i["cls"] for i in plan.get("rendered_spacing") or ()]
-    expected = {"intentional": ["table_intentional_scroll"],
+    expected = {"intentional": ["table_capacity_advisory"],
                 "horizontal_only": ["table_horizontal_overflow"],
                 "no_room": ["table_capacity_overflow"]}.get(case, [])
     assert classes == expected

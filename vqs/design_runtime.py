@@ -528,8 +528,12 @@ class RenderSession:
                                "desktop":record.get("desktop")}
         return manifest,renders
 
-    def compare(self, candidate: Path, sha: str, *, source_improved=False):
-        """One isolated capture and comparison; no unbounded retries."""
+    def compare(self, candidate: Path, sha: str, *, source_improved=False, targets=None):
+        """One isolated capture and comparison; no unbounded retries.
+
+        ``targets`` (render-guided trials) bind preference: every trial must
+        measurably improve its own declared defect, whatever else improved.
+        """
         if len(self.attempts)>=MAX_RENDER_CANDIDATES:
             raise ValueError("render candidate budget exhausted")
         attempt={"number":len(self.attempts)+1,"candidate_sha256":sha}
@@ -692,6 +696,14 @@ class RenderSession:
                     "Unobserved pages were not rendered; full-report equivalence, visual queries and "
                     "interaction parity remain unproven. "
                     f"Design next action: {observed['action']}; {observed['reason']}. No acceptance or promotion.")
+            if targets is not None:
+                from .visual.candidate import trial_target_outcomes
+                outcomes=trial_target_outcomes(list(targets),details["observations"])
+                attempt["target_outcomes"]=outcomes
+                if details["decision"]["action"]=="prefer_candidate_for_review" and (
+                        not outcomes or not all(o["improved"] for o in outcomes)):
+                    details["decision"]={"action":"hold_candidate",
+                                         "reason":"render-guided trial did not measurably improve its target"}
             if partial:
                 attempt.update(observation=bundle.relative_to(self.out).as_posix(),
                                observation_sha256=info["observation_sha256"])

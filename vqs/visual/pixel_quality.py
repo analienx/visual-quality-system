@@ -445,10 +445,12 @@ def _vertical_scroll_thumb(fg_mask: bytearray, width: int, height: int,
     """Measure a table's vertical scroll thumb at a known screenshot scale.
 
     Desktop draws the thumb ~8 report px wide, inset from the frame, from the
-    top of the header when unscrolled; the track ends at the grid's last ink
-    row. Visible fraction = thumb / track. None when no single solid thumb is
-    separated from body content, or it is not at the top (scrolled or
-    ambiguous), so an uncertain bar never yields a size.
+    top of the header when unscrolled; the track is estimated to end at the
+    grid's last ink row. Returns the thumb/track ratio: an estimate, not a
+    count of visible rows (variable row heights, subtotals and wrapped text
+    differ). None unless exactly one solid bar, separated from body content,
+    starts at the header row's top (unscrolled: at most a title above it)
+    with all its columns aligned; anything else is not measured.
     """
     if not (math.isfinite(scale) and 0.5 <= scale <= 8) or min(width, height) < 48:
         return None
@@ -481,16 +483,36 @@ def _vertical_scroll_thumb(fg_mask: bytearray, width: int, height: int,
         return None  # touches body content: not a separable thumb
     length, top = max(runs[a:b + 1])
     bottom = top + length - 1
+    slack = max(1, round(2 * scale))
+    # A solid bar: every column spans the same rows, except rounded caps
+    # (radius up to half the bar width).
+    cap = max(slack, (b - a + 2) // 2)
+    if any(abs(t - top) > cap or abs((t + n - 1) - bottom) > cap for n, t in runs[a:b + 1]):
+        return None
     edge = max(0, left - round(2 * scale))
     ink = [y for y in range(height) if any(fg_mask[y * width + x] for x in range(edge))]
-    if not ink or top > height * 0.3 or top < ink[0] - round(4 * scale):
+    if not ink or top > height * 0.3:
+        return None
+    blocks = []  # runs of rows with ink left of the thumb: title, header, rows
+    for y in ink:
+        if blocks and y == blocks[-1][1] + 1:
+            blocks[-1][1] = y
+        else:
+            blocks.append([y, y])
+    # Unscrolled: the thumb starts at the header row's top, just above the
+    # grid's first ink block; at most a title block lies above it, and no
+    # block straddles its top (a bar starting mid-grid is not measured).
+    above = [blk for blk in blocks if blk[1] < top - slack]
+    below = [blk for blk in blocks if blk[0] >= top - slack]
+    if (len(above) > 1 or len(above) + len(below) != len(blocks) or not below
+            or below[0][0] - top > round(6 * scale)):
         return None
     track_bottom = ink[-1]
     if bottom >= track_bottom - round(2 * scale):
         return None  # thumb fills the track: nothing hidden
     fraction = length / (track_bottom - top + 1)
     return {"top": top, "bottom": bottom, "left": left, "width": b - a + 1,
-            "track_bottom": track_bottom, "visible_fraction": round(fraction, 4)}
+            "track_bottom": track_bottom, "thumb_track_ratio": round(fraction, 4)}
 
 
 def inspect_pixels(

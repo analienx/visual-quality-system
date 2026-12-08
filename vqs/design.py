@@ -638,7 +638,9 @@ def _render_converge(report, sha, audit, built, applied, out, backend, session, 
         applied["render_loop"]=runtime
         return built,applied,None
     first = session.compare(out/applied["candidate"],applied["candidate_sha256"],
-                            source_improved=_source_progress(audit,applied["after"])[0])
+                            source_improved=_source_progress(audit,applied["after"])[0],
+                            targets=(built.get("render_guided_trials") or []
+                                     if built["verification"].get("render_guided_trial_count") else None))
     action=first["decision"]["action"]
     if action=="review_scoped_candidate":
         # Keep the actual source-verified candidate accessible to the host
@@ -717,8 +719,10 @@ def _render_converge(report, sha, audit, built, applied, out, backend, session, 
                         if not ok:
                             runtime["stop_reason"]="continuation_source_regression"
                         elif len(session.attempts)<MAX_RENDER_CANDIDATES:
+                            trials=extension.get("render_guided_trials") or []
                             observed=session.compare(out/attempt["candidate"],attempt["candidate_sha256"],
-                                source_improved=_source_progress(applied["after"],attempt["after"])[0])
+                                source_improved=_source_progress(applied["after"],attempt["after"])[0],
+                                targets=trials if proof.get("render_guided_trial_count") else None)
                             runtime["stop_reason"]=observed["decision"]["action"]
                             if runtime["stop_reason"]=="prefer_candidate_for_review":
                                 # The final cumulative plan is original-bound.
