@@ -146,13 +146,15 @@ def _chrome_depths(raw: bytes, width: int, height: int, channels: int,
 
 
 def _chrome_mask(raw: bytes, width: int, height: int, channels: int,
-                 background: tuple[int, int, int], band: int) -> tuple[dict[str, int], bytearray]:
+                 background: tuple[int, int, int], band: int,
+                 radius: int = 0) -> tuple[dict[str, int], bytearray]:
     """Border pixels to leave out of the content mask, and per-side border depth.
 
-    Seeds are pixels of the measured border colour within ``band`` px of an
-    edge; the fill follows that colour (including its anti-aliased corners,
-    which Desktop draws darker than the faint far-side lines) but never
-    further than ``band + 24`` px from the nearest edge.
+    Seeds are pixels of the measured border colour in the ``band`` px
+    perimeter; the fill follows that colour and its anti-aliased blends
+    only where a frame can be: within ``band`` of an edge, or inside a
+    corner square of side ``band + radius + 2`` (rounded-corner arcs, which
+    Desktop draws darker than the faint far-side lines).
     """
     found = _chrome_depths(raw, width, height, channels, background, band)
     colour = found.pop("colour")
@@ -160,7 +162,7 @@ def _chrome_mask(raw: bytes, width: int, height: int, channels: int,
     if colour is None or colour == background:
         return found, mask
     stride = width * channels
-    zone = band + 24
+    corner = band + radius + 2
     axis = [colour[k] - background[k] for k in range(3)]
     norm = sum(a * a for a in axis)
 
@@ -171,8 +173,14 @@ def _chrome_mask(raw: bytes, width: int, height: int, channels: int,
         t = sum(d[k] * axis[k] for k in range(3)) / norm
         return 0.2 <= t <= 1.15 and max(abs(d[k] - t * axis[k]) for k in range(3)) <= 16
 
-    stack = [(x, y) for y in range(height) for x in range(width)
-             if min(x, y, width - 1 - x, height - 1 - y) < band and chrome_like(x, y)]
+    def in_frame(x: int, y: int) -> bool:
+        return (min(x, y, width - 1 - x, height - 1 - y) < band
+                or (min(x, width - 1 - x) < corner and min(y, height - 1 - y) < corner))
+
+    rows = [y for y in range(height) if min(y, height - 1 - y) < band]
+    cols = [x for x in range(width) if min(x, width - 1 - x) < band]
+    perimeter = {(x, y) for y in rows for x in range(width)} | {(x, y) for x in cols for y in range(height)}
+    stack = [(x, y) for x, y in perimeter if chrome_like(x, y)]
     for x, y in stack:
         mask[y * width + x] = 1
     while stack:
@@ -180,7 +188,7 @@ def _chrome_mask(raw: bytes, width: int, height: int, channels: int,
         for nx, ny in ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1),
                        (x + 1, y + 1), (x - 1, y - 1), (x + 1, y - 1), (x - 1, y + 1)):
             if (0 <= nx < width and 0 <= ny < height and not mask[ny * width + nx]
-                    and min(nx, ny, width - 1 - nx, height - 1 - ny) < zone and chrome_like(nx, ny)):
+                    and in_frame(nx, ny) and chrome_like(nx, ny)):
                 mask[ny * width + nx] = 1
                 stack.append((nx, ny))
     return found, mask
@@ -424,6 +432,7 @@ def inspect_pixels(
     declared_border_px: int = 0,
     background_inset: int = 3,
     chrome_band_px: int = 0,
+    chrome_radius_px: int = 0,
     declared_padding: Mapping[str, float | None] | None = None,
 ) -> dict[str, Any]:
     """Measure one EXACT target crop; no resize, OCR or inferred report intent.
@@ -459,11 +468,14 @@ def inspect_pixels(
         raise RegionError("background_inset must be a non-negative integer")
     if type(chrome_band_px) is not int or chrome_band_px < 0:
         raise RegionError("chrome_band_px must be a non-negative integer")
+    if type(chrome_radius_px) is not int or chrome_radius_px < 0:
+        raise RegionError("chrome_radius_px must be a non-negative integer")
     background, support = _background(raw, width, height, channels, inset=background_inset)
     reliable = support >= 0.58
     frame_px = (_thin_uniform_frame(raw, width, height, channels, background)
                 if reliable and _is_data_visual(kind) else 0)
-    chrome, chrome_px = (_chrome_mask(raw, width, height, channels, background, chrome_band_px)
+    chrome, chrome_px = (_chrome_mask(raw, width, height, channels, background, chrome_band_px,
+                                      chrome_radius_px)
                          if reliable and chrome_band_px
                          else ({"top": 0, "bottom": 0, "left": 0, "right": 0}, None))
     x_lo, x_hi = max(frame_px, chrome["left"]), width - max(frame_px, chrome["right"])

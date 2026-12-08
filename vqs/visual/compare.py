@@ -533,6 +533,16 @@ def _border_band_px(doc: dict, scale) -> int:
     return band + DESKTOP_PLACEMENT_PX
 
 
+def _border_radius_px(doc: dict, scale) -> int:
+    """Canvas pixels of a shown container border's declared corner radius."""
+    from .composition import _bool_literal, _num_literal, _property_slot
+
+    vco = doc.get("visual", {}).get("visualContainerObjects") if isinstance(doc.get("visual"), dict) else None
+    radius = _num_literal(_property_slot(vco, "border", "radius"))
+    shown = _bool_literal(_property_slot(vco, "border", "show")) is True
+    return math.ceil(radius * scale) if shown and radius is not None and 0 <= radius <= 100 else 0
+
+
 def _signal_changes(before: dict, after: dict, visual_type: str | None = None) -> list[dict] | None:
     a,b = _pixel_signal_vector(before,visual_type),_pixel_signal_vector(after,visual_type)
     if a is None or b is None:
@@ -666,8 +676,10 @@ def _observed_quality_delta(page, base, cand, entry, base_rects, cand_rects,
             # Sample the background just inside the declared border band, and
             # measure content inside the border Desktop actually drew there.
             band = max(_border_band_px(doc, sx) for doc in docs)
+            radius = max(_border_radius_px(doc, sx) for doc in docs)
             results = [inspect_pixels(raw,w,h,frame[3],visual_type=kinds[0],
-                                      background_inset=3 + band,chrome_band_px=band)
+                                      background_inset=3 + band,chrome_band_px=band,
+                                      chrome_radius_px=radius)
                        for raw,(w,h),frame in zip((one,two),dims,(base,cand),strict=True)]
             changes = _signal_changes(*results,visual_type=kinds[0])
             if changes is None:

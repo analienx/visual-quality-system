@@ -408,20 +408,50 @@ def _insets(raw, w, h, **kw):
 def test_desktop_border_is_chrome_not_content():
     raw, w, h = _desktop_card()
     assert _insets(raw, w, h)["left"] < 4                 # without a band the border reads as content
-    assert _insets(raw, w, h, chrome_band_px=6) == {"top": 40, "right": 60, "bottom": 40, "left": 60}
+    assert _insets(raw, w, h, chrome_band_px=6, chrome_radius_px=12) == {
+        "top": 40, "right": 60, "bottom": 40, "left": 60}
 
 
 def test_content_touching_the_edge_is_still_edge_contact():
     """Negative control: dark ink at the edge is not a border blend and is never stripped."""
     raw, w, h = _desktop_card(content=((0, 40, 140, 80),))
-    assert _insets(raw, w, h, chrome_band_px=6)["left"] == 0
+    assert _insets(raw, w, h, chrome_band_px=6, chrome_radius_px=12)["left"] == 0
 
 
-def test_border_coloured_content_outside_the_corner_zone_is_kept():
-    """Negative control: a border-coloured gridline joined to the border is stripped only
-    within the corner zone (band + 24 = 30 px from the edge); the rest is content."""
+def test_border_coloured_mark_at_mid_edge_is_kept_beyond_the_band():
+    """Negative control: a border-coloured chart mark joined to the border at mid-edge
+    is stripped only within the band (6 px); the rest stays content."""
     raw, w, h = _desktop_card(gridline=(4, 170, 60))
-    assert _insets(raw, w, h, chrome_band_px=6)["left"] == 30
+    assert _insets(raw, w, h, chrome_band_px=6, chrome_radius_px=12)["left"] == 6
+
+
+def test_border_coloured_mark_in_a_corner_is_stripped_only_within_the_corner_square():
+    """Inside a corner square (band 6 + radius 12 + 2 = 20 px) a joined mark could be
+    the corner arc; beyond it the same mark is content."""
+    raw, w, h = _desktop_card(content=(), gridline=(4, 170, 10))
+    assert _insets(raw, w, h, chrome_band_px=6, chrome_radius_px=12)["left"] == 20
+
+
+@pytest.mark.parametrize("bad", [-1, 2.0, None, False])
+def test_chrome_radius_must_be_a_non_negative_integer(bad):
+    from vqs.visual.pixel_quality import inspect_pixels
+
+    raw, w, h = _desktop_card()
+    with pytest.raises(RegionError, match="chrome_radius_px"):
+        inspect_pixels(raw, w, h, 3, visual_type="card", chrome_radius_px=bad)
+
+
+@pytest.mark.parametrize("border,expected", [
+    ({"show": "true", "radius": "8D"}, 21), ({"show": "false", "radius": "8D"}, 0),
+    ({"show": "true"}, 0), ({"show": "true", "radius": "500D"}, 0), ({"show": "true", "radius": "'x'"}, 0)])
+def test_border_radius_px(border, expected):
+    from fractions import Fraction
+
+    from vqs.visual.compare import _border_radius_px
+
+    props = {k: {"expr": {"Literal": {"Value": v}}} for k, v in border.items()}
+    doc = {"visual": {"visualContainerObjects": {"border": [{"properties": props}]}}}
+    assert _border_radius_px(doc, Fraction(1657, 640)) == expected
 
 
 @pytest.mark.parametrize("bad", [-1, 1.5, None, True])
