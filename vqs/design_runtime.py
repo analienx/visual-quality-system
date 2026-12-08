@@ -27,8 +27,8 @@ MAX_RENDER_CANDIDATES = 2
 
 
 # Owner-approved declared tolerances (#216, 2026-12-08), recorded in every
-# comparison. Edge: on Desktop 2.159 an edited visual's border antialiases
-# 1 px (scale 1657/640) to 2 px (scale 2.30) past its outward-rounded box.
+# comparison. Edge: Desktop 2.159 places a visual's edge up to ~2 px from its
+# exact scaled box (Manufacturing, scale 2.30; Contoso shows up to 2.8 px).
 # Unedited visuals: Desktop re-rasterizes them by 1-2 levels after an edit
 # (Contoso Shape Map, a Manufacturing card); tolerated only up to 2 levels per
 # channel and 0.5% of that visual's area, and reported, never "explained".
