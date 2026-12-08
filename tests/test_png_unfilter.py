@@ -41,3 +41,67 @@ def test_cache_is_keyed_on_content_and_still_rejects_bad_filters():
     assert evidence._unfilter_scanlines(2, 3, two) == _reference(2, 3, two) != _reference(2, 3, one)
     with pytest.raises(ValueError):
         evidence._unfilter_scanlines(2, 3, bytes([5]) + bytes(6))
+
+
+def _png(width, height, shade):
+    import struct
+    import zlib
+
+    def chunk(tag, body):
+        return struct.pack(">I", len(body)) + tag + body + struct.pack(">I", zlib.crc32(tag + body))
+    rows = b"".join(b"\x00" + bytes([shade]) * (width * 3) for _ in range(height))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
+def test_file_cache_hits_by_bytes_and_respects_the_byte_budget(tmp_path, monkeypatch):
+    evidence.reset_decode_cache()
+    a, b = tmp_path / "a.png", tmp_path / "b.png"
+    a.write_bytes(_png(8, 8, 10))
+    b.write_bytes(_png(8, 8, 20))
+    first = evidence._decode_png(a)
+    raw = evidence._unfilter_scanlines(first[0], first[2], first[3])
+    assert evidence._decode_png(a) is first
+    assert evidence._unfilter_scanlines(first[0], first[2], first[3]) is raw
+    stats = evidence.decode_cache_stats()
+    assert stats["hits"] == 2 and stats["misses"] == 2 and stats["evictions"] == 0
+    # A changed file never hits, even at the same path.
+    a.write_bytes(_png(8, 8, 30))
+    assert evidence._decode_png(a)[3] != first[3]
+    # Budget enforced in bytes: one inflated frame of 8*(1+24)=200 bytes.
+    monkeypatch.setattr(evidence, "_CACHE_BUDGET_BYTES", 200)
+    evidence._decode_png(b)
+    stats = evidence.decode_cache_stats()
+    assert stats["evictions"] >= 3 and stats["retained_bytes"] <= 200 and stats["entries"] == 1
+    evidence.reset_decode_cache()
+    assert evidence.decode_cache_stats()["entries"] == 0
+
+
+def test_corrupt_file_is_never_cached(tmp_path):
+    evidence.reset_decode_cache()
+    bad = tmp_path / "bad.png"
+    data = bytearray(_png(4, 4, 5))
+    data[-20] ^= 0xFF  # corrupt a CRC-checked byte
+    bad.write_bytes(bytes(data))
+    for _ in range(2):
+        with pytest.raises(ValueError):
+            evidence._decode_png(bad)
+    assert evidence.decode_cache_stats()["entries"] == 0
+
+
+@pytest.mark.parametrize("channels", [1, 3, 4])
+def test_flat_runs_take_the_fast_path_and_still_match_the_spec(channels):
+    # Screenshot-like rows: long zero runs under constant and non-constant
+    # upper rows (the latter must NOT be copied as "repeat left" for Paeth).
+    rng = random.Random(10 + channels)
+    width, rows = 64, []
+    for n in range(40):
+        kind = (1, 4, 4, 2, 0, 3)[n % 6]
+        body = bytearray(width * channels)
+        for i in rng.sample(range(len(body)), 6):
+            body[i] = rng.randrange(256)
+        rows.append(bytes([kind]) + bytes(body))
+    rows[7] = bytes([0]) + rng.randbytes(width * channels)
+    rows[8] = bytes([4]) + bytes(width * channels)  # zero Paeth row under a noisy row
+    pixels = b"".join(rows)
+    assert evidence._unfilter_uncached(width, channels, pixels) == _reference(width, channels, pixels)

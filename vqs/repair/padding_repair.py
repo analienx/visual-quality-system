@@ -406,8 +406,9 @@ def _extend_render_trials(pages, documents, built, rendered):
     return _merge_trials(built, additions, edits, trials)
 
 
-def _bounded_trial(page, doc, pid, vid, side, reason, additions, edits, trials, built, evidence):
-    """One reversible enlargement on the contacted side, or a held reason."""
+def _bounded_trial(page, doc, pid, vid, side, reason, additions, edits, trials, built, evidence,
+                   amounts=(8, 4), subtype="render_edge_contact"):
+    """One reversible enlargement on the given side, or a held reason."""
     coords = {v["visual"]: _rect(v.get("position")) for v in page["visuals"]}
     if (vid not in coords or any(r is None for r in coords.values())
             or len(coords) != len(page["visuals"]) or len(coords) > 64):
@@ -416,9 +417,9 @@ def _bounded_trial(page, doc, pid, vid, side, reason, additions, edits, trials, 
     old = coords[vid]
     if old[dim] < 32:
         return False
-    # A fixed PBIR step, not a purported measurement of clipped content.
-    # Try the larger bounded step first, then a smaller one if necessary.
-    for amount in (8, 4):
+    # Edge contact: a fixed PBIR step, not a measurement of clipped content
+    # (larger first). Capacity: one measured amount.
+    for amount in amounts:
         trial = copy.deepcopy(coords)
         rect = trial[vid]
         rect[dim] = old[dim] + amount
@@ -456,7 +457,7 @@ def _bounded_trial(page, doc, pid, vid, side, reason, additions, edits, trials, 
         trials.append({"page": pid, "visual": vid, "side": side,
                        "growth_pbir": amount, **evidence, "status": "render_required"})
         return True
-    built["held"].append({"page": pid, "visual": vid, "subtype": "render_edge_contact",
+    built["held"].append({"page": pid, "visual": vid, "subtype": subtype,
                           "reason": "No bounded enlargement preserves whole-page source geometry"})
     return False
 
@@ -478,7 +479,48 @@ _SPACING_ACTIONS = {
     "plot_area_margin": "hold_not_settable_in_pbir",
     "renderer_padding_not_effective": "hold_no_further_padding_ops",
     "title_body_gap": "advisory_review",
+    "table_capacity_overflow": "measured_enlargement_trial",
+    "table_intentional_scroll": "advisory_review",
+    "table_horizontal_overflow": "advisory_review",
 }
+
+# Repair only near-fitting tables: >= this fraction of the scrolled content
+# already visible (thumb/track). Below it, scrolling is treated as intended.
+CAPACITY_MIN_VISIBLE_FRACTION = 0.75
+# Report px added past the measured need: one partial row of rounding.
+CAPACITY_SLACK_PBIR = 4
+
+
+def _table_capacity(obs):
+    """(page, visual, thumb, crop_scale, horizontal, basis) from one observation, or None."""
+    if not isinstance(obs, dict):
+        return None
+    if obs.get("status") == "measured":
+        thumb, crop = obs.get("table_scroll_thumb_after"), obs.get("crop_scale")
+        signals = [(c.get("kind"), c.get("scope")) for c in obs.get("signals") or ()
+                   if isinstance(c, dict) and c.get("after") is not None]
+        basis = "measured_after"
+    elif obs.get("status") in ("unchanged", "unchanged_within_tolerance"):
+        res = obs.get("residual")
+        if not (isinstance(res, dict) and res.get("status") == "measured"):
+            return None
+        thumb, crop = res.get("table_scroll_thumb"), res.get("crop_scale")
+        signals = [(c.get("kind"), c.get("scope")) for c in res.get("signals") or () if isinstance(c, dict)]
+        basis = "single_frame_residual"
+    else:
+        return None
+    horizontal = ("table_scrollbar_detected_review", "horizontal") in signals
+    if thumb is None and not horizontal:
+        return None
+    if thumb is not None and not (
+            isinstance(thumb, dict) and all(type(thumb.get(k)) is int for k in ("top", "track_bottom"))
+            and type(thumb.get("visible_fraction")) in (int, float) and 0 < thumb["visible_fraction"] < 1
+            and thumb["track_bottom"] > thumb["top"]):
+        return None
+    if not (isinstance(crop, list) and len(crop) == 2
+            and all(type(v) in (int, float) and 0 < v <= 8 for v in crop)):
+        return None
+    return obs.get("page"), obs.get("visual"), thumb, crop, horizontal, basis
 
 
 def _int_px(value):
@@ -509,7 +551,20 @@ def classify_rendered_spacing(observations, documents, scale, operations=()):
             continue
     items = []
     for obs in observations:
-        if not isinstance(obs, dict) or obs.get("status") != "measured":
+        if not isinstance(obs, dict):
+            continue
+        basis = None
+        if obs.get("status") in ("unchanged", "unchanged_within_tolerance"):
+            # Pre-existing defects of a preserved crop, inspected once on the
+            # selected candidate's own frame; there is no delta to check.
+            res = obs.get("residual")
+            if not (isinstance(res, dict) and res.get("status") == "measured"
+                    and isinstance(res.get("insets_px"), dict)):
+                continue
+            obs = {"page": obs.get("page"), "visual": obs.get("visual"),
+                   "insets_px_after": res["insets_px"], "crop_scale": res.get("crop_scale")}
+            basis = "single_frame_residual"
+        elif obs.get("status") != "measured":
             continue
         pid, vid, after = obs.get("page"), obs.get("visual"), obs.get("insets_px_after")
         doc = documents.get((pid, vid))
@@ -529,6 +584,8 @@ def classify_rendered_spacing(observations, documents, scale, operations=()):
             if inset is None:
                 continue
             item = {"page": pid, "visual": vid, "side": side, "px": inset}
+            if basis:
+                item["basis"] = basis
             side_scale = scale if crop is None else crop[0 if side in ("left", "right") else 1]
             want = predicted.get((pid, vid, side))
             want = None if want is None else want * side_scale
@@ -601,6 +658,46 @@ def _extend_observed_trials(pages, documents, built, spacing):
                   "bounded enlargement trial; render required")
         if _bounded_trial(page, doc, pid, vid, sides[0], reason, additions, edits, trials, built,
                           {"observation_sha256": spacing.get("observation_sha256")}):
+            busy.add(pid)
+    for obs in spacing.get("observations") or ():
+        found = _table_capacity(obs)
+        if found is None:
+            continue
+        pid, vid, thumb, crop, horizontal, basis = found
+        page, doc = by_page.get(pid), documents.get((pid, vid))
+        if page is None or not isinstance(doc, dict):
+            continue
+        kind = str(doc.get("visual", {}).get("visualType", "")).casefold()
+        if kind not in ("tableex", "table", "matrix", "pivottable"):
+            continue
+        base = {"page": pid, "visual": vid, "basis": basis}
+        if horizontal:
+            # Columns autosize: a wider box need not clear it. Report only.
+            items.append({**base, "side": "right", "px": None, "cls": "table_horizontal_overflow",
+                          "action": _SPACING_ACTIONS["table_horizontal_overflow"]})
+        if thumb is None:
+            continue
+        fraction = thumb["visible_fraction"]
+        track = thumb["track_bottom"] - thumb["top"] + 1
+        need_px = track * (1 / fraction - 1)
+        item = {**base, "side": "bottom", "px": round(need_px), "visible_fraction": fraction}
+        if fraction < CAPACITY_MIN_VISIBLE_FRACTION:
+            items.append({**item, "cls": "table_intentional_scroll",
+                          "action": _SPACING_ACTIONS["table_intentional_scroll"]})
+            continue
+        items.append({**item, "cls": "table_capacity_overflow",
+                      "action": _SPACING_ACTIONS["table_capacity_overflow"]})
+        if len(trials) >= 8 or pid in busy or (pid, vid) in stuck or (
+                not all(_finite(page.get(d)) and page[d] > 0 for d in ("width", "height"))
+                or any(v.get("parent_group") or v.get("geometry_error") for v in page["visuals"])):
+            continue
+        amount = -(-need_px // crop[1]) + CAPACITY_SLACK_PBIR  # ceil, report px
+        reason = (f"Observed vertical scroll with {fraction:.0%} of rows visible: "
+                  f"measured +{int(amount)} px height trial; render required")
+        if _bounded_trial(page, doc, pid, vid, "bottom", reason, additions, edits, trials, built,
+                          {"observation_sha256": spacing.get("observation_sha256"),
+                           "visible_fraction": fraction, "basis": basis},
+                          amounts=(int(amount),), subtype="render_table_capacity"):
             busy.add(pid)
     return _merge_trials(built, additions, edits, trials)
 

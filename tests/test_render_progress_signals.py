@@ -60,3 +60,41 @@ def test_comparison_reuses_buffers_and_counts_unknown_budget(tmp_path):
 def test_unknown_does_not_count_as_defect_resolution():
     good=inspect_pixels(_frame(True)[4],120,100,3,visual_type="card")
     assert _signal_delta(good,{"status":"unknown"}) is None
+
+
+def test_identical_crop_keeps_its_defects_as_residual_never_as_change(tmp_path):
+    # Two side-by-side 120x100 visuals: v changes (clipping cleared); u is
+    # pixel-identical and still clipped. Identity proves preservation only.
+    def page(v_clipped):
+        left, right = _frame(v_clipped)[4], _frame(True)[4]
+        raw = b"".join(left[y*360:(y+1)*360] + right[y*360:(y+1)*360] for y in range(100))
+        return ({"crop":[0,0,240,100],"source_sha256":"a"*64,"effective_scale":"1"},240,100,3,raw)
+    base, cand = page(True), page(False)
+    rects = {("p","v"):{"x":0,"y":0,"width":120,"height":100},
+             ("p","u"):{"x":120,"y":0,"width":120,"height":100}}
+    roots = [tmp_path/"base", tmp_path/"candidate"]
+    for root in roots:
+        for (_, vid), rect in rects.items():
+            path = root/f"definition/pages/p/visuals/{vid}/visual.json"
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps({"name":vid,"position":rect,"visual":{"visualType":"card"}}),
+                            encoding="utf-8")
+    entry = _compare_page("p", base, cand, [(0,0,120,100)])
+    entry["edited_visuals"] = ["u", "v"]
+    observations = []
+    budget = {"pairs":4,"pixels":10**6}
+    note = _observed_quality_delta("p",base,cand,entry,rects,rects,*roots,Fraction(1),Fraction(1),
+                                   budget,observations)
+    assert "0 new" in note and "0 worsened" in note, note
+    unchanged = next(o for o in observations if o["visual"] == "u")
+    assert unchanged["status"] == "unchanged"
+    assert not any(k in unchanged for k in ("new", "cleared", "worsened", "reduced", "signals"))
+    residual = unchanged["residual"]
+    assert residual["basis"] == "single_frame_candidate" and residual["status"] == "measured"
+    assert {"kind": "edge_clipping_review", "scope": "right", "value": residual["signals"][0]["value"]} in residual["signals"]
+    assert residual["insets_px"]["right"] == 0
+    # Bounded: no residual inspections left means no residual, not an error.
+    observations = []
+    _observed_quality_delta("p",base,cand,entry,rects,rects,*roots,Fraction(1),Fraction(1),
+                            {"pairs":4,"pixels":10**6,"residual":0},observations)
+    assert "residual" not in next(o for o in observations if o["visual"] == "u")

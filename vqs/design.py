@@ -11,6 +11,7 @@ from pathlib import Path
 
 from vqs import stage_timer
 from vqs.compact_result import _displayable
+from vqs.evidence import decode_cache_stats, reset_decode_cache
 from vqs.pbir import source_digest
 from vqs.pipeline import repair_candidate, verify_candidate
 from vqs.premium import audit as premium_audit
@@ -771,7 +772,8 @@ def _run_metrics(out, session, started):
             "screenshots": totals["bridge_screenshot_requests"],
             "semantic_queries": totals["semantic_queries"],
             # Diagnostic, overlapping (see vqs.stage_timer); never evidence.
-            "stage_seconds": stage_timer.seconds()}
+            "stage_seconds": stage_timer.seconds(),
+            "png_cache": decode_cache_stats()}
 
 
 def probe(source, out, *, repair=False, backend="microsoft",
@@ -780,6 +782,7 @@ def probe(source, out, *, repair=False, backend="microsoft",
         raise TypeError("repair and desktop must be booleans")
     started = time.monotonic()
     stage_timer.reset()
+    reset_decode_cache()
     if desktop and not repair:
         raise ValueError("Desktop design requires explicit candidate repair mode")
     if regions_dir is not None and bundle_dir is None:

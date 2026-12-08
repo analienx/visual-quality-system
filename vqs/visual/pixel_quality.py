@@ -21,6 +21,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import math
 import tempfile
 from collections import Counter, OrderedDict
 from collections.abc import Mapping, Sequence
@@ -147,7 +148,7 @@ def _chrome_depths(raw: bytes, width: int, height: int, channels: int,
 
 def _chrome_mask(raw: bytes, width: int, height: int, channels: int,
                  background: tuple[int, int, int], band: int,
-                 radius: int = 0) -> tuple[dict[str, int], bytearray]:
+                 radius: int = 0) -> tuple[dict[str, int], bytearray, list[str]]:
     """Border pixels to leave out of the content mask, and per-side border depth.
 
     Seeds are pixels of the measured border colour in the ``band`` px
@@ -155,12 +156,16 @@ def _chrome_mask(raw: bytes, width: int, height: int, channels: int,
     only where a frame can be: within ``band`` of an edge, or inside a
     corner square of side ``band + radius + 2`` (rounded-corner arcs, which
     Desktop draws darker than the faint far-side lines).
+
+    A stripped corner pixel beyond the band that does not lie on that
+    corner's (largest possible) arc could be content of the border colour: its two sides are
+    returned as uncertain rather than confidently measured.
     """
     found = _chrome_depths(raw, width, height, channels, background, band)
     colour = found.pop("colour")
     mask = bytearray(width * height)
     if colour is None or colour == background:
-        return found, mask
+        return found, mask, []
     stride = width * channels
     corner = band + radius + 2
     axis = [colour[k] - background[k] for k in range(3)]
@@ -191,7 +196,21 @@ def _chrome_mask(raw: bytes, width: int, height: int, channels: int,
                     and in_frame(nx, ny) and chrome_like(nx, ny)):
                 mask[ny * width + nx] = 1
                 stack.append((nx, ny))
-    return found, mask
+    uncertain: set[str] = set()
+    if radius > 0:
+        centre, tol = band // 2 + radius, band // 2 + 3
+        for y in [*range(min(corner, height)), *range(max(0, height - corner), height)]:
+            for x in [*range(min(corner, width)), *range(max(0, width - corner), width)]:
+                if not mask[y * width + x] or min(x, y, width - 1 - x, height - 1 - y) < band:
+                    continue
+                left, top = x < width // 2, y < height // 2
+                u, v = (x if left else width - 1 - x), (y if top else height - 1 - y)
+                # The declared radius bounds the drawn arc (Desktop draws a
+                # tighter one): any arc lies between the corner and this circle.
+                if not (u <= centre + 1 and v <= centre + 1
+                        and math.hypot(centre - u, centre - v) >= radius - tol):
+                    uncertain |= {"left" if left else "right", "top" if top else "bottom"}
+    return found, mask, sorted(uncertain)
 
 
 def _thin_uniform_frame(
@@ -421,6 +440,59 @@ def _detect_table_scrollbars(fg_mask: bytearray, width: int, height: int) -> tup
     return vert, horiz
 
 
+def _vertical_scroll_thumb(fg_mask: bytearray, width: int, height: int,
+                          scale: float) -> dict[str, Any] | None:
+    """Measure a table's vertical scroll thumb at a known screenshot scale.
+
+    Desktop draws the thumb ~8 report px wide, inset from the frame, from the
+    top of the header when unscrolled; the track ends at the grid's last ink
+    row. Visible fraction = thumb / track. None when no single solid thumb is
+    separated from body content, or it is not at the top (scrolled or
+    ambiguous), so an uncertain bar never yields a size.
+    """
+    if not (math.isfinite(scale) and 0.5 <= scale <= 8) or min(width, height) < 48:
+        return None
+    x_from = max(0, width - round(24 * scale))
+    runs = []
+    for x in range(x_from, width):
+        run = best = top = 0
+        for y in range(height):
+            if fg_mask[y * width + x]:
+                run += 1
+                if run > best:
+                    best, top = run, y - run + 1
+            else:
+                run = 0
+        runs.append((best, top) if best >= height * 0.25 else None)
+    groups, start = [], None
+    for i, item in enumerate(runs + [None]):
+        if item is not None and start is None:
+            start = i
+        elif item is None and start is not None:
+            groups.append((start, i - 1))
+            start = None
+    thumbs = [(a, b) for a, b in groups if round(4 * scale) <= b - a + 1 <= round(12 * scale)]
+    if len(thumbs) != 1:
+        return None
+    a, b = thumbs[0]
+    left = x_from + a
+    if left == 0 or any(fg_mask[y * width + left - 1] for y in range(height)
+                        if runs[a] and runs[a][1] <= y < runs[a][1] + runs[a][0]):
+        return None  # touches body content: not a separable thumb
+    length, top = max(runs[a:b + 1])
+    bottom = top + length - 1
+    edge = max(0, left - round(2 * scale))
+    ink = [y for y in range(height) if any(fg_mask[y * width + x] for x in range(edge))]
+    if not ink or top > height * 0.3 or top < ink[0] - round(4 * scale):
+        return None
+    track_bottom = ink[-1]
+    if bottom >= track_bottom - round(2 * scale):
+        return None  # thumb fills the track: nothing hidden
+    fraction = length / (track_bottom - top + 1)
+    return {"top": top, "bottom": bottom, "left": left, "width": b - a + 1,
+            "track_bottom": track_bottom, "visible_fraction": round(fraction, 4)}
+
+
 def inspect_pixels(
     raw: bytes,
     width: int,
@@ -434,6 +506,7 @@ def inspect_pixels(
     chrome_band_px: int = 0,
     chrome_radius_px: int = 0,
     declared_padding: Mapping[str, float | None] | None = None,
+    px_scale: float | None = None,
 ) -> dict[str, Any]:
     """Measure one EXACT target crop; no resize, OCR or inferred report intent.
 
@@ -474,10 +547,10 @@ def inspect_pixels(
     reliable = support >= 0.58
     frame_px = (_thin_uniform_frame(raw, width, height, channels, background)
                 if reliable and _is_data_visual(kind) else 0)
-    chrome, chrome_px = (_chrome_mask(raw, width, height, channels, background, chrome_band_px,
-                                      chrome_radius_px)
-                         if reliable and chrome_band_px
-                         else ({"top": 0, "bottom": 0, "left": 0, "right": 0}, None))
+    chrome, chrome_px, uncertain_sides = (
+        _chrome_mask(raw, width, height, channels, background, chrome_band_px, chrome_radius_px)
+        if reliable and chrome_band_px
+        else ({"top": 0, "bottom": 0, "left": 0, "right": 0}, None, []))
     x_lo, x_hi = max(frame_px, chrome["left"]), width - max(frame_px, chrome["right"])
     y_lo, y_hi = max(frame_px, chrome["top"]), height - max(frame_px, chrome["bottom"])
     count = 0
@@ -556,6 +629,9 @@ def inspect_pixels(
         _detect_table_scrollbars(fg_mask, width, height)
         if reliable and count and kind in TABLE_TYPES else (False, False)
     )
+    thumb = (_vertical_scroll_thumb(fg_mask, width, height, float(px_scale))
+             if px_scale is not None and reliable and count and kind in TABLE_TYPES else None)
+    v_scroll = v_scroll or thumb is not None
 
     metric: dict[str, Any] = {
         "background_support": round(support, 4),
@@ -570,6 +646,7 @@ def inspect_pixels(
         "bottom_margin_fraction": round(bottom, 4),
         **header_body,
         "edge_clipping_sides": clipped_sides,
+        "table_scroll_thumb": thumb,
         "edge_touch_fractions": edge_touch,
         "min_local_contrast_ratio": min_contrast,
         "median_local_contrast_ratio": med_contrast,
@@ -591,12 +668,16 @@ def inspect_pixels(
         }
         metric["frame_inset_px"] = frame_px
         metric["content_bbox_px"] = [min_x, min_y, max_x + 1, max_y + 1]
-        metric["rendered_insets_px"] = rendered_px
+        # A side whose corner held border-coloured pixels off the arc is
+        # unknown, never a confident inset (planner and deltas skip it).
+        metric["rendered_insets_px"] = {k: v for k, v in rendered_px.items() if k not in uncertain_sides}
+        if uncertain_sides:
+            metric["chrome_uncertain_sides"] = uncertain_sides
         if isinstance(declared_padding, Mapping):
             deltas = {
                 side: round(rendered_px[side] - float(declared_padding[side]), 2)
                 for side in ("top", "right", "bottom", "left")
-                if type(declared_padding.get(side)) in (int, float)
+                if type(declared_padding.get(side)) in (int, float) and side not in uncertain_sides
             }
             if deltas:
                 # This is foreground distance minus scaled declaration, not a

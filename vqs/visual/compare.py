@@ -703,6 +703,10 @@ def _preserved_within_tolerance(base, cand, boxes, same_rect, edited_boxes, tole
             "box": list(box)}
 
 
+# Single-frame residual inspections per page comparison (bounded CPU).
+RESIDUAL_INSPECTIONS = 12
+
+
 def _observed_quality_delta(page, base, cand, entry, base_rects, cand_rects,
                             base_report, cand_report, sx, sy, budget, observations=None,
                             tolerance=None):
@@ -713,7 +717,7 @@ def _observed_quality_delta(page, base, cand, entry, base_rects, cand_rects,
     verdict. Unknown crops are counted, not treated as cleared defects.
     """
     from ..repair.recipes import PADDING_NATIVE_TYPES
-    from .pixel_quality import _read_padding_source, inspect_pixels
+    from .pixel_quality import TABLE_TYPES, _read_padding_source, inspect_pixels
 
     if not entry["pixels_changed"] or entry["pixels_unexplained"]:
         return None
@@ -727,6 +731,50 @@ def _observed_quality_delta(page, base, cand, entry, base_rects, cand_rects,
     ids = {v for p,v in base_rects.keys() | cand_rects.keys() if p==page}
     counts = {"new":0,"cleared":0,"worsened":0,"reduced":0}
     measured = skipped = unchanged = 0
+
+    def residual(vid, box, dim):
+        """Pre-existing defects of an identical or preserved crop.
+
+        Identical pixels prove preservation, not quality. One frame is
+        inspected (both are the same), and the result is kept apart from
+        the change signals: it never counts as new, cleared or worsened.
+        """
+        try:
+            return inspect_residual(vid, box, dim)
+        except (OSError, ValueError, TypeError, KeyError, RuntimeError, ArithmeticError):
+            # Never lets a residual failure change the preservation record.
+            return {"residual": {"basis": "single_frame_candidate", "status": "unknown"}}
+
+    def inspect_residual(vid, box, dim):
+        if budget.get("residual", RESIDUAL_INSPECTIONS) <= 0 or dim[0]*dim[1] > 32*1024*1024:
+            return {}
+        doc = _read_padding_source(cand_report, page, vid)
+        kind = doc.get("visual", {}).get("visualType")
+        # Only what the continuation planner can act on: an edited (moved)
+        # padding-native visual, or any table (capacity). Unedited charts
+        # and cards would cost CPU for no possible repair.
+        if (not isinstance(kind, str) or kind.casefold() not in PADDING_NATIVE_TYPES
+                or kind.casefold() == "slicer" or doc.get("parentGroupName") or doc.get("isHidden")
+                or (vid not in edited and kind.casefold() not in TABLE_TYPES)):
+            return {}
+        budget["residual"] = budget.get("residual", RESIDUAL_INSPECTIONS) - 1
+        band = _border_band_px(doc, sx)
+        found = inspect_pixels(_crop_from_canvas(cand, box), *dim, cand[3], visual_type=kind,
+                               background_inset=3 + band, chrome_band_px=band,
+                               chrome_radius_px=_border_radius_px(doc, sx), px_scale=float(sy))
+        vector = _pixel_signal_vector(found, kind)
+        if vector is None:
+            return {"residual": {"basis": "single_frame_candidate", "status": "unknown"}}
+        metrics = found.get("metrics", {})
+        out = {"basis": "single_frame_candidate", "status": "measured",
+               "signals": [{"kind": k, "scope": sc, "value": v} for (k, sc), v in sorted(vector.items())],
+               "crop_px": list(dim), "crop_scale": [round(float(sx), 6), round(float(sy), 6)]}
+        if isinstance(metrics.get("rendered_insets_px"), dict):
+            out["insets_px"] = dict(metrics["rendered_insets_px"])
+        if metrics.get("table_scroll_thumb") is not None:
+            out["table_scroll_thumb"] = metrics["table_scroll_thumb"]
+        return {"residual": out}
+
     for vid in sorted(ids,key=lambda v:(v not in edited,v)):
         old,new = base_rects.get((page,vid)),cand_rects.get((page,vid))
         if old is None or new is None:
@@ -758,7 +806,7 @@ def _observed_quality_delta(page, base, cand, entry, base_rects, cand_rects,
                 budget["scan_pixels"] -= cost
             if _equal_crop_rows(base,cand,boxes):
                 unchanged += 1
-                record(vid,"unchanged")
+                record(vid,"unchanged",residual(vid,boxes[1],dims[1]))
                 continue
             # One changed crop pair at a time; accommodates two complete
             # 4K canvases at native resolution. Never downsample clipping.
@@ -771,7 +819,8 @@ def _observed_quality_delta(page, base, cand, entry, base_rects, cand_rects,
                                                    entry["attributed_rects"], tolerance)
                 if kept is not None:
                     unchanged += 1
-                    record(vid, "unchanged_within_tolerance", {**kept, "context": tolerance.get("context")})
+                    record(vid, "unchanged_within_tolerance", {**kept, "context": tolerance.get("context"),
+                                                               **residual(vid, boxes[1], dims[1])})
                     continue
             docs = [_read_padding_source(report,page,vid) for report in (base_report,cand_report)]
             kinds = [doc.get("visual",{}).get("visualType") for doc in docs]
@@ -839,7 +888,7 @@ def _observed_quality_delta(page, base, cand, entry, base_rects, cand_rects,
             radius = max(_border_radius_px(doc, sx) for doc in docs)
             results = [inspect_pixels(raw,w,h,frame[3],visual_type=kinds[0],
                                       background_inset=3 + band,chrome_band_px=band,
-                                      chrome_radius_px=radius)
+                                      chrome_radius_px=radius,px_scale=float(sy))
                        for raw,(w,h),frame in zip((one,two),dims,(base,cand),strict=True)]
             changes = _signal_changes(*results,visual_type=kinds[0])
             if changes is None:
@@ -861,6 +910,9 @@ def _observed_quality_delta(page, base, cand, entry, base_rects, cand_rects,
                     for side in ("top", "right", "bottom", "left")
                     if side in before_insets and side in after_insets
                 }
+            thumb = results[1].get("metrics", {}).get("table_scroll_thumb")
+            if thumb is not None:
+                extra["table_scroll_thumb_after"] = thumb
             gap = results[1].get("metrics", {}).get("title_to_body_gap_fraction")
             if type(gap) in (int, float) and math.isfinite(gap) and gap >= 0:
                 extra["title_body_gap_px_after"] = round(gap * dims[1][1])
@@ -947,7 +999,7 @@ def _compare_renders(baseline_renders: str | Path, candidate_renders: str | Path
                 or not set(pages)<=base_pages or not set(pages)<=cand_pages):
             raise ComparisonBlocked("private observation does not cover the actual changed pages")
         modes = set()
-        for manifest,is_subset in ((base_manifest,base_subset),(cand_manifest,cand_subset)):
+        for manifest,is_subset,role in ((base_manifest,base_subset,"baseline"),(cand_manifest,cand_subset,"candidate")):
             is_probe = (
                 manifest["data_readiness"].get("method") == PROBE_METHOD
                 and manifest["page_fingerprints"].get("data_snapshot_attested") is False
@@ -967,13 +1019,19 @@ def _compare_renders(baseline_renders: str | Path, candidate_renders: str | Path
             modes.add("probe" if is_probe else "snapshot")
             if is_snapshot:
                 snapshots.append((att.get("snapshot_sha256"), att.get("model")))
-            if is_subset and set(manifest["page_images"])!=set(pages):
+            # The candidate observes exactly the changed pages; a selected
+            # earlier observation may hold more (continuation subsets).
+            if is_subset and (set(manifest["page_images"])!=set(pages) if role=="candidate"
+                              else not set(pages)<=set(manifest["page_images"])):
                 raise ComparisonBlocked("private page observation inventory differs from changed pages")
         if len(modes) != 1:
             raise ComparisonBlocked("private page observations mix incompatible data modes")
         if snapshots and snapshots[0] != snapshots[1]:
             raise ComparisonBlocked("exact-snapshot page observations disagree on data snapshot")
-    b_inventory={p:v for p,v in baseline_inventory.items() if not base_subset or p in pages}
+    # A subset baseline is integrity-checked over everything it observed;
+    # only the changed pages below are compared.
+    b_inventory={p:v for p,v in baseline_inventory.items()
+                 if not base_subset or p in set(base_manifest["page_images"])}
     c_inventory={p:v for p,v in candidate_inventory.items() if not cand_subset or p in pages}
     base_files = _capture_files(baseline_renders, base_manifest, set(b_inventory), "baseline")
     cand_files = _capture_files(candidate_renders, cand_manifest, set(c_inventory), "candidate")

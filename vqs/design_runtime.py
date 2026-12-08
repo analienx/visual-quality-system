@@ -539,8 +539,13 @@ class RenderSession:
                 attempt["decision"]={"action":action,"reason":scope["reason"]}
                 return attempt
             if self.observation_pages is not None:
-                if set(self.observation_pages)!=set(scope["pages"]):
-                    raise ValueError("affected pages differ from private baseline observation")
+                # A continuation may touch a verified subset: source_scope
+                # proves every other page byte-identical. A page the
+                # selected baseline never observed has no evidence: hold.
+                if not set(scope["pages"])<=set(self.observation_pages):
+                    attempt["decision"]={"action":"hold_candidate",
+                                         "reason":"affected page outside the selected baseline observation"}
+                    return attempt
                 info,_,manifest_sha=self._checked_observation(
                     self.bundle,self.report,self.observation_pages,owned=self.owned)
             else:

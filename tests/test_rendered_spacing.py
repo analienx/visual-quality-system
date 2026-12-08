@@ -172,3 +172,76 @@ def test_compact_brief_keeps_three_most_actionable_spacing_items():
     assert [i["class"] for i in spacing] == ["edge_contact", "plot_area_margin", "plot_area_margin"]
     assert brief["rendered"]["spacing_omitted"] == 4
     assert len(json.dumps(brief["rendered"]["spacing"])) < 1024
+
+
+def _table_report(tmp_path, *, neighbour=None):
+    report = _report(tmp_path, neighbour=neighbour)
+    path = report / "definition/pages/p1/visuals/v1/visual.json"
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    doc["visual"]["visualType"] = "tableEx"
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    return report
+
+
+def _thumb(fraction, track=200):
+    return {"top": 20, "bottom": 20 + round(track * fraction) - 1, "left": 380, "width": 16,
+            "track_bottom": 20 + track - 1, "visible_fraction": fraction}
+
+
+def _residual_obs(thumb=None, signals=(), status="unchanged"):
+    return {"page": "p1", "visual": "v1", "status": status, "residual": {
+        "basis": "single_frame_candidate", "status": "measured", "insets_px": {
+            "top": 30, "right": 30, "bottom": 30, "left": 30},
+        "signals": list(signals), "crop_scale": [2.0, 2.0],
+        **({"table_scroll_thumb": thumb} if thumb else {})}}
+
+
+def test_near_fitting_table_gets_one_measured_capacity_trial(tmp_path):
+    report = _table_report(tmp_path)
+    spacing = {**_spacing(report, {}), "observations": [_residual_obs(_thumb(0.8))]}
+    plan = build_design_plan(report, _rendered_spacing=spacing)
+    # 200 px track at 80% visible hides 50 screenshot px = 25 report px, + 4 slack.
+    (trial,) = plan["render_guided_trials"]
+    assert trial["side"] == "bottom" and trial["growth_pbir"] == 29
+    assert trial["basis"] == "single_frame_residual" and trial["visible_fraction"] == 0.8
+    op = plan["plan"]["operations"][-1]
+    assert op["path"] == ["position", "height"] and (op["old"], op["value"]) == (120, 149)
+    assert [i["cls"] for i in plan["rendered_spacing"]] == ["table_capacity_overflow"]
+
+
+@pytest.mark.parametrize("case", ["intentional", "horizontal_only", "no_room", "card", "unknown_residual",
+                                  "malformed_thumb", "stale"])
+def test_capacity_trial_negative_controls(tmp_path, case):
+    report = (_report(tmp_path) if case == "card" else _table_report(
+        tmp_path, neighbour={"x": 20, "y": 145, "width": 200, "height": 40} if case == "no_room" else None))
+    obs = _residual_obs(_thumb(0.8))
+    if case == "intentional":
+        obs = _residual_obs(_thumb(0.6))
+    elif case == "horizontal_only":
+        obs = _residual_obs(None, [{"kind": "table_scrollbar_detected_review", "scope": "horizontal", "value": 1.0}])
+    elif case == "unknown_residual":
+        obs["residual"] = {"basis": "single_frame_candidate", "status": "unknown"}
+    elif case == "malformed_thumb":
+        obs["residual"]["table_scroll_thumb"] = {"top": "0", "visible_fraction": 2}
+    spacing = {**_spacing(report, {}), "observations": [obs]}
+    if case == "stale":
+        spacing["source_sha256"] = "0" * 64
+    plan = build_design_plan(report, _rendered_spacing=spacing)
+    assert not plan.get("render_guided_trials")
+    classes = [i["cls"] for i in plan.get("rendered_spacing") or ()]
+    expected = {"intentional": ["table_intentional_scroll"],
+                "horizontal_only": ["table_horizontal_overflow"],
+                "no_room": ["table_capacity_overflow"]}.get(case, [])
+    assert classes == expected
+    if case == "no_room":
+        assert any(h.get("subtype") == "render_table_capacity" for h in plan["held"])
+
+
+def test_preserved_crop_residual_insets_are_classified_once():
+    obs = _residual_obs()
+    obs["residual"]["insets_px"] = {"top": 30, "right": 0, "bottom": 30, "left": 30}
+    items = classify_rendered_spacing([obs], {("p1", "v1"): _doc()}, 2)
+    assert [(i["cls"], i["side"], i.get("basis")) for i in items] == [
+        ("edge_contact", "right", "single_frame_residual")]
+    assert classify_rendered_spacing([{**obs, "residual": {"status": "unknown"}}],
+                                     {("p1", "v1"): _doc()}, 2) == []

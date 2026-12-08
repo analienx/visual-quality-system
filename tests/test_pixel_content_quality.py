@@ -425,11 +425,27 @@ def test_border_coloured_mark_at_mid_edge_is_kept_beyond_the_band():
     assert _insets(raw, w, h, chrome_band_px=6, chrome_radius_px=12)["left"] == 6
 
 
-def test_border_coloured_mark_in_a_corner_is_stripped_only_within_the_corner_square():
-    """Inside a corner square (band 6 + radius 12 + 2 = 20 px) a joined mark could be
-    the corner arc; beyond it the same mark is content."""
+def test_border_coloured_mark_in_a_corner_makes_its_sides_uncertain():
+    """Negative control: a border-coloured mark joined to the border inside a corner
+    square (band 6 + radius 12 + 2 = 20 px) but off the arc may be content. Its two
+    sides become unknown rather than a confident (wrong) 20 px inset."""
+    from vqs.visual.pixel_quality import inspect_pixels
+
     raw, w, h = _desktop_card(content=(), gridline=(4, 170, 10))
-    assert _insets(raw, w, h, chrome_band_px=6, chrome_radius_px=12)["left"] == 20
+    metrics = inspect_pixels(raw, w, h, 3, visual_type="card", background_inset=9,
+                             chrome_band_px=6, chrome_radius_px=12)["metrics"]
+    assert metrics["chrome_uncertain_sides"] == ["left", "top"]
+    assert set(metrics["rendered_insets_px"]) == {"right", "bottom"}
+
+
+def test_real_corner_arc_stays_certain():
+    """The Desktop corner arc itself is chrome: all four sides stay measured."""
+    from vqs.visual.pixel_quality import inspect_pixels
+
+    raw, w, h = _desktop_card()
+    metrics = inspect_pixels(raw, w, h, 3, visual_type="card", background_inset=9,
+                             chrome_band_px=6, chrome_radius_px=12)["metrics"]
+    assert "chrome_uncertain_sides" not in metrics
 
 
 @pytest.mark.parametrize("bad", [-1, 2.0, None, False])

@@ -477,3 +477,30 @@ def test_baseline_copy_must_match_the_original(tmp_path):
     assert Path(good).with_suffix(".pbip").is_file()
     with pytest.raises(RevisionApplyError, match="exists"):
         stage_baseline_project(str(original), str(tmp_path / "b2"), source_digest(original))
+
+
+def test_continuation_may_observe_a_verified_subset_of_pages(tmp_path, monkeypatch):
+    _, world, session, first, second = _prepared(
+        tmp_path, monkeypatch, pages=("p1", "p2"), second={"widths": {"p1": 216, "p2": 208}})
+    one = session.compare(first, source_digest(first), source_improved=True)
+    assert one["decision"]["action"] == "prefer_candidate_for_review", one
+    two = session.compare(second, source_digest(second), source_improved=True)
+    assert "error" not in two, (two.get("error"), two.get("decision"))
+    assert two["scope"]["pages"] == ["p1"]
+    assert world.requests == ["p1", "p2", "p1"]  # only the changed page is re-captured
+    assert two["affected_page_observation"]["observed_pages"] == ["p1"]
+    assert "p2" in two["affected_page_observation"]["unobserved_pages"]
+    assert two["affected_page_observation"]["full_report_equivalence"] == "unproven"
+
+
+def test_continuation_touching_an_unobserved_page_is_held_without_screenshots(tmp_path, monkeypatch):
+    _, world, session, first, second = _prepared(
+        tmp_path, monkeypatch, second={"widths": {"p1": 208, "p3": 216}})
+    one = session.compare(first, source_digest(first), source_improved=True)
+    assert one["decision"]["action"] == "prefer_candidate_for_review", one
+    reloads = list(world.reloads)
+    two = session.compare(second, source_digest(second), source_improved=True)
+    assert two["decision"] == {"action": "hold_candidate",
+                               "reason": "affected page outside the selected baseline observation"}
+    assert world.requests == ["p1"] and world.reloads == reloads
+    assert session.report == first
