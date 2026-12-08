@@ -344,6 +344,42 @@ def test_p1_2_top_notification_banner_fails_closed(tmp_path: Path) -> None:
         locate_desktop_canvas(src, (1440, 1000))
 
 
+def _shade_top(src: Path, rows: int, factor: float, fill=None) -> Path:
+    from PIL import Image
+
+    im = Image.open(src).convert("RGB")
+    px = im.load()
+    for y in range(rows):
+        for x in range(im.width):
+            px[x, y] = fill or tuple(int(v * factor) for v in px[x, y])
+    im.save(src)
+    return src
+
+
+def test_p1_2_ribbon_shadow_on_top_rows_is_not_a_banner(tmp_path: Path) -> None:
+    """Desktop 2.159 darkens the top ~6 rows uniformly; the divider stays visible."""
+    src = _framed_scene(
+        tmp_path / "dark_shade.png", width=1100, height=700,
+        page_w=896, page_h=504,
+        outspace=(30, 34, 42), page_bg=(15, 23, 42),
+        seam_rgb=(171, 180, 192), pane_bg=(52, 68, 55), shadow=False,
+    )
+    frame = locate_desktop_canvas(_shade_top(src, 13, 0.94), (1280, 720))
+    assert frame["crop"] == [0, 98, 896, 504] and frame["host_divider_x"] == 896
+
+
+def test_p1_2_banner_matching_the_divider_colour_still_blocks(tmp_path: Path) -> None:
+    """Negative control: a full-width banner in the divider's own grey hides it."""
+    src = _framed_scene(
+        tmp_path / "grey_banner.png", width=1100, height=700,
+        page_w=896, page_h=504,
+        outspace=(30, 34, 42), page_bg=(15, 23, 42),
+        seam_rgb=(171, 180, 192), pane_bg=(52, 68, 55), shadow=False,
+    )
+    with pytest.raises(CanvasUnproven, match="banner occludes"):
+        locate_desktop_canvas(_shade_top(src, 40, 1.0, fill=(171, 180, 192)), (1280, 720))
+
+
 def test_p1_2_framed_without_sidebar_or_wrong_aspect_blocks(tmp_path: Path) -> None:
     no_seam = _framed_scene(tmp_path / "no_seam.png", include_seam=False)
     with pytest.raises(CanvasUnproven):

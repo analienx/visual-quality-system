@@ -49,6 +49,7 @@ class RenderSession:
         self.bundle=Path(baseline_bundle).resolve() if baseline_bundle is not None else None
         self.parents=[]
         self.owned=False
+        self.baseline_surface=None
         self.scale=2
         self.manifest_sha=None
         self.bundle_sha=None
@@ -70,7 +71,7 @@ class RenderSession:
                 "reloads_over_unsaved":ws["reloads_over_unsaved"],
                 "save_state":None if ws["unsaved"] is None else
                 ("run_owned_unsaved_stable" if ws["unsaved"] else "clean"),
-                "lifecycle":"owner_close_or_keep"}
+                "lifecycle":"owner_close_or_keep","baseline":self.baseline_surface}
 
     def _ws_instance(self,*,expected_sha):
         """Fresh status for the workspace PID; drift stops before any screenshot."""
@@ -401,8 +402,14 @@ class RenderSession:
             renders=self.out/"baseline-renders"
             # Capture only the exact existing clean original instance.
             # Do not open/reload/save the original.
-            captured=capture(str(self.original),str(renders),scale=self.scale,
-                    live_data=True,_snapshot_model=True,_design_pages=selected)
+            try:
+                captured=capture(str(self.original),str(renders),scale=self.scale,
+                        live_data=True,_snapshot_model=True,_design_pages=selected)
+                self.baseline_surface={"surface":"user_owned_original"}
+            except LookupError as exc:
+                # Owner decision (#216): when the original is not open or not
+                # clean, render a disposable copy in the run-owned window.
+                captured,renders=self._workspace_baseline(selected,str(exc))
             if "design_observation" in captured:
                 self.observation_pages=selected
                 self.bundle=renders
@@ -411,7 +418,7 @@ class RenderSession:
                 pack(str(self.original),str(renders),str(self.bundle),"vqs-design")
         if self.observation_pages is not None:
             info,manifest,self.manifest_sha=self._checked_observation(
-                self.bundle,self.original,self.observation_pages)
+                self.bundle,self.original,self.observation_pages,owned=self.owned)
         else:
             info,manifest,self.manifest_sha=self._checked_bundle(self.bundle,self.original,[])
         if info["source_sha256"]!=self.original_sha:
@@ -421,10 +428,11 @@ class RenderSession:
         # consistency is not independent answer or interaction parity.
         pages=info["pages"]
         self.scoped_coverage=self._scoped_evidence(
-            manifest,self.original,observed_pages=self.observation_pages)
+            manifest,self.original,owned=self.owned,observed_pages=self.observation_pages)
         self.scoped_context=manifest["page_fingerprints"]["runtime_context"] if self.scoped_coverage else None
         self.snapshot_observation=(
-            self._snapshot_observation(manifest,self.original,observed_pages=self.observation_pages)
+            self._snapshot_observation(manifest,self.original,owned=self.owned,
+                                       observed_pages=self.observation_pages)
             if self.scoped_coverage is None and self.observation_pages is not None else None
         )
         self.snapshot_context=(
@@ -434,7 +442,8 @@ class RenderSession:
         if self.scoped_coverage is None and self.snapshot_observation is None:
             if not controlled_context(manifest,manifest,pages,set(pages),
                                       reports=(self.original,self.original),
-                                      allow_fresh_measured_canvas=True):
+                                      allow_fresh_measured_canvas=True,
+                                      owned_candidate=self.owned,owned_baseline=self.owned):
                 raise ValueError("baseline lacks controlled snapshot/default-state evidence")
             from .powerbi.snapshot import METHOD, _source_model
             att=manifest["page_fingerprints"]["data_snapshot_attestation"]
@@ -443,6 +452,29 @@ class RenderSession:
         self.scale=manifest["desktop"]["scale"]
         self.bundle_sha=info.get("bundle_sha256",info.get("observation_sha256"))
         return self.bundle
+
+    def _workspace_baseline(self,selected,reason):
+        """Capture a disposable copy of the original in the run-owned window.
+
+        The same window then reloads candidates, so the baseline pixels are
+        the first witness reference and the whole run opens Desktop once.
+        """
+        from .repair.runtime import stage_baseline_project
+
+        copy=stage_baseline_project(str(self.original),str(self.out/"baseline-project"),self.original_sha)
+        record={}
+        pid,refs=self._render_workspace(Path(copy),self.original_sha,0,record)
+        renders=self.out/"baseline-renders-workspace"
+        manifest=capture(self.ws["report"],str(renders),pid=pid,scale=self.scale,
+                         owned_candidate=True,live_data=True,_snapshot_model=True,
+                         _design_pages=selected)
+        if manifest["desktop"]["save_state"]["reported_unsaved"]!=self.ws["unsaved"]:
+            raise WorkspaceDrift("workspace_unsaved_drift","save state changed during baseline capture")
+        self._witness(manifest,self.original_sha,*refs)
+        self.owned=True
+        self.baseline_surface={"surface":"run_owned_workspace","reason":reason[:200],
+                               "desktop":record.get("desktop")}
+        return manifest,renders
 
     def compare(self, candidate: Path, sha: str, *, source_improved=False):
         """One isolated capture and comparison; no unbounded retries."""

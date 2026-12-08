@@ -391,3 +391,57 @@ def test_reload_waits_for_desktop_to_show_the_report_again(tmp_path, monkeypatch
         assert result["desktop"]["witness"]["proven"] is True and "error" not in result, result
     else:
         _assert_held(world, session, first, result, "workspace_identity_changed")
+
+
+def _workspace_baseline(tmp_path, monkeypatch, *, original_state):
+    original, world, session = _setup(tmp_path, monkeypatch)
+    if original_state == "unsaved":
+        world.windows[4242]["unsaved"] = True
+    else:
+        del world.windows[4242]
+    first = _variant(tmp_path, original, "c1", widths={"p1": 208})
+    session.prepare(candidate=first, candidate_sha=source_digest(first))
+    return original, world, session, first
+
+
+@pytest.mark.parametrize("original_state", ["unsaved", "closed"])
+def test_baseline_renders_in_the_run_owned_window_and_candidates_reuse_it(tmp_path, monkeypatch, original_state):
+    original, world, session, first = _workspace_baseline(tmp_path, monkeypatch, original_state=original_state)
+    assert session.baseline_surface["surface"] == "run_owned_workspace"
+    assert session.owned is True and world.opened and len(world.opened) == 1
+    assert Path(world.opened[0]).resolve() != original.resolve()  # the original is never opened
+    assert source_digest(Path(world.opened[0])) == source_digest(original)
+    assert world.requests == ["p1"]
+    one = session.compare(first, source_digest(first), source_improved=True)
+    assert "error" not in one, one
+    assert one["desktop"]["launched"] is False
+    assert one["desktop"]["witness"]["proven"] is True
+    assert one["decision"]["action"] == "prefer_candidate_for_review", one
+    summary = session.workspace_summary()
+    assert summary["desktop_launches"] == 1 and summary["baseline"]["surface"] == "run_owned_workspace"
+
+
+def test_stale_reload_after_workspace_baseline_is_unproven(tmp_path, monkeypatch):
+    _, world, session, first = _workspace_baseline(tmp_path, monkeypatch, original_state="unsaved")
+    world.stale_reload = True
+    one = session.compare(first, source_digest(first), source_improved=True)
+    assert one["decision"] == {"action": "hold_candidate", "reason": "revision_load_unproven"}, one
+
+
+def test_clean_open_original_is_still_captured_in_place(tmp_path, monkeypatch):
+    _, world, session, _, _ = _prepared(tmp_path, monkeypatch)
+    assert session.baseline_surface == {"surface": "user_owned_original"}
+    assert session.owned is False and world.opened == []
+
+
+def test_baseline_copy_must_match_the_original(tmp_path):
+    from vqs.repair.runtime import stage_baseline_project
+
+    original = _make_pbip(tmp_path / "original", pages=PAGES)
+    with pytest.raises(RevisionApplyError, match="differs"):
+        stage_baseline_project(str(original), str(tmp_path / "b1"), "0" * 64)
+    good = stage_baseline_project(str(original), str(tmp_path / "b2"), source_digest(original))
+    assert source_digest(Path(good)) == source_digest(original)
+    assert Path(good).with_suffix(".pbip").is_file()
+    with pytest.raises(RevisionApplyError, match="exists"):
+        stage_baseline_project(str(original), str(tmp_path / "b2"), source_digest(original))

@@ -23,6 +23,9 @@ jobs:
   benchmark:
     runs-on: windows-latest
     timeout-minutes: 75
+    env:
+      # Owner accepted the Microsoft Modeling MCP EULA for this benchmark (#216).
+      PBI_MODELING_MCP_ACCEPT_EULA: "true"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -55,17 +58,11 @@ jobs:
           $exe = 'C:\Program Files\Microsoft Power BI Desktop\bin\PBIDesktop.exe'
           "Installed Power BI Desktop $((Get-Item $exe).VersionInfo.ProductVersion)"
       - name: Prepare a disposable fictional copy
-        id: populate
-        continue-on-error: true
         shell: bash
         run: |
           root="$RUNNER_TEMP/vqs-bench"
           mkdir -p "$root/contoso"
-          cp -r "examples/contoso-retail-verified/Contoso Retail.Report" \
-                "examples/contoso-retail-verified/Contoso Retail.SemanticModel" \
-                "examples/contoso-retail-verified/Contoso Retail.pbip" "$root/contoso/"
-          python scripts/populate_demo_model.py "$root/contoso" --disposable-root "$root" \
-            > "$root/populate.json"
+          cp -r examples/contoso-retail-verified/"Contoso Retail".* "$root/contoso/"
       - name: Run vqs design --desktop
         continue-on-error: true
         shell: bash

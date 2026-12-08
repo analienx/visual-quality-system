@@ -229,10 +229,18 @@ def _find_host_divider(
         # Ensure it's a thin hairline (1-4px wide), not a broad filled panel
         if x + 5 < width and _color_diff(seam_rgb, _rgb_at(raw, width, channels, x + 5, body_ys[2])) < 10:
             continue
-        top_col = [_rgb_at(raw, width, channels, x, y) for y in top_ys]
-        if _rgb_spread(top_col + body_col) <= 8:
+        def continues(y: int, x: int = x, seam_rgb: tuple[int, int, int] = seam_rgb) -> bool:
+            # Desktop shades the top rows under its ribbon (a few levels darker
+            # across the whole width); the hairline still stands out there. A
+            # banner covers it, so it no longer contrasts with its neighbours.
+            px = _rgb_at(raw, width, channels, x, y)
+            return (_color_diff(px, seam_rgb) <= 16
+                    and _color_diff(px, _rgb_at(raw, width, channels, max(0, x - 4), y)) >= 16
+                    and _color_diff(px, _rgb_at(raw, width, channels, min(width - 1, x + 4), y)) >= 16)
+
+        if all(continues(y) for y in top_ys):
             # Verify dense continuity across all_ys
-            if all(_color_diff(_rgb_at(raw, width, channels, x, y), seam_rgb) <= 8 for y in all_ys):
+            if all(_color_diff(_rgb_at(raw, width, channels, x, y), seam_rgb) <= 8 for y in body_ys):
                 score = contrast_l + contrast_r
                 # Prefer the leftmost pixel of the hairline with strongest contrast
                 if best_full is None or score > best_full[0]:

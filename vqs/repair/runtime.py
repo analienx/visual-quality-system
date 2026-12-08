@@ -360,6 +360,32 @@ def stage_render_workspace(candidate: str, workspace_root: str,
     return str(report)
 
 
+def stage_baseline_project(original: str, project_root: str,
+                           expected_sha: str) -> str:
+    """Copy the original into a disposable project exactly as a candidate is.
+
+    Reuses the candidate staging (model copy, report files, PBIP wrapper) so
+    the original is rendered in a run-owned window and never opened itself.
+    Returns the copied report path; its digest must equal ``expected_sha``.
+    """
+    from pathlib import Path
+
+    from ..pbir import source_digest as _source_digest
+    from .execute import materialize_candidate, stage_candidate_workspace, write_candidate_wrapper
+
+    root = Path(project_root)
+    if os.path.lexists(root):
+        raise RevisionApplyError(f"baseline project already exists: {root}")
+    report = root / Path(original).name
+    root.mkdir()
+    workspace = stage_candidate_workspace(original, str(report))
+    materialize_candidate(original, str(report), workspace)
+    write_candidate_wrapper(str(report), source_report=original)
+    if _source_digest(report) != expected_sha:
+        raise RevisionApplyError("baseline copy differs from the original after staging")
+    return str(report)
+
+
 def apply_report_revision(workspace_report: str, revision_report: str,
                           expected_sha: str) -> list[str]:
     """Sync only report-definition files into the workspace; verify by digest.
