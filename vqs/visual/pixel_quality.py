@@ -87,12 +87,12 @@ def _contrast_ratio(a: tuple[int, int, int], b: tuple[int, int, int]) -> float:
     return (hi + 0.05) / (lo + 0.05)
 
 
-def _background(raw: bytes, width: int, height: int, channels: int
-                ) -> tuple[tuple[int, int, int], float]:
+def _background(raw: bytes, width: int, height: int, channels: int,
+                inset: int = 3) -> tuple[tuple[int, int, int], float]:
     """Modal quantized perimeter color; report its actual sample support."""
     edge: list[tuple[int, int, int]] = []
     stride = width * channels
-    inset = min(3, (width - 1) // 2, (height - 1) // 2)
+    inset = min(inset, (width - 1) // 2, (height - 1) // 2)
     for x in range(inset, width - inset, max(1, width // 64)):
         for y in (inset, height - 1 - inset):
             edge.append(_pixel(raw, y * stride + x * channels, channels))
@@ -337,6 +337,7 @@ def inspect_pixels(
     visual_type: str | None,
     requirements: Mapping[str, float] | None = None,
     declared_border_px: int = 0,
+    background_inset: int = 3,
     declared_padding: Mapping[str, float | None] | None = None,
 ) -> dict[str, Any]:
     """Measure one EXACT target crop; no resize, OCR or inferred report intent.
@@ -368,7 +369,9 @@ def inspect_pixels(
             "status": "unknown", "reason": "uncomposited RGBA transparency",
             "metrics": {"pixel_dimensions": [width, height]}, "findings": [],
         }
-    background, support = _background(raw, width, height, channels)
+    if type(background_inset) is not int or background_inset < 0:
+        raise RegionError("background_inset must be a non-negative integer")
+    background, support = _background(raw, width, height, channels, inset=background_inset)
     reliable = support >= 0.58
     frame_px = (_thin_uniform_frame(raw, width, height, channels, background)
                 if reliable and _is_data_visual(kind) else 0)

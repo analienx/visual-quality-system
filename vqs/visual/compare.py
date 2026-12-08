@@ -514,6 +514,23 @@ def _pixel_signal_vector(result: dict[str, Any], visual_type: str | None = None)
     return signals
 
 
+# Desktop places a visual's rendered edge up to ~3 canvas px from its exact
+# scaled PBIR box (Desktop 2.159: Manufacturing +-2.05 px at scale 2.30, with no
+# positional trend; Contoso up to 2.8 px at 1657/640). Sampling only, not a gate.
+DESKTOP_PLACEMENT_PX = 3
+
+
+def _border_band_px(doc: dict, scale) -> int:
+    """Canvas pixels of a visual's declared container border plus placement slack."""
+    from .composition import _bool_literal, _num_literal, _property_slot
+
+    vco = doc.get("visual", {}).get("visualContainerObjects") if isinstance(doc.get("visual"), dict) else None
+    width = _num_literal(_property_slot(vco, "border", "width"))
+    shown = _bool_literal(_property_slot(vco, "border", "show")) is True
+    band = math.ceil(width * scale) if shown and width is not None and 0 <= width <= 20 else 0
+    return band + DESKTOP_PLACEMENT_PX
+
+
 def _signal_changes(before: dict, after: dict, visual_type: str | None = None) -> list[dict] | None:
     a,b = _pixel_signal_vector(before,visual_type),_pixel_signal_vector(after,visual_type)
     if a is None or b is None:
@@ -595,7 +612,7 @@ def _observed_quality_delta(page, base, cand, entry, base_rects, cand_rects,
         if old is None or new is None:
             if vid in edited:
                 skipped += 1
-                record(vid, "unmeasured")
+                record(vid, "unmeasured",{"reason":"missing_rect"})
             continue
         boxes = [_scaled_box(box,sx,0,limit,scale_y=sy) for box in (old,new)]
         if vid not in edited and not any(a<=x1 and b<=y1 and c>x0 and d>y0 for a,b,c,d in boxes):
@@ -604,17 +621,17 @@ def _observed_quality_delta(page, base, cand, entry, base_rects, cand_rects,
         if any(box["x"]<0 or box["y"]<0 or (box["x"]+box["width"])*sx>limit[0]
                or (box["y"]+box["height"])*sy>limit[1] for box in (old,new)):
             skipped += 1
-            record(vid, "unmeasured")
+            record(vid, "unmeasured",{"reason":"off_canvas"})
             continue
         dims = [(c-a,d-b) for a,b,c,d in boxes]
         if any(min(w,h)<24 for w,h in dims):
             skipped += 1
-            record(vid, "unmeasured")
+            record(vid, "unmeasured",{"reason":"too_small"})
             continue
         cost = sum(w*h for w,h in dims)
         if "scan_pixels" in budget and cost>budget["scan_pixels"]:
             skipped += 1
-            record(vid, "unmeasured")
+            record(vid, "unmeasured",{"reason":"scan_budget"})
             continue
         try:
             if "scan_pixels" in budget:
@@ -627,7 +644,7 @@ def _observed_quality_delta(page, base, cand, entry, base_rects, cand_rects,
             # 4K canvases at native resolution. Never downsample clipping.
             if cost>32*1024*1024:
                 skipped += 1
-                record(vid,"unmeasured")
+                record(vid,"unmeasured",{"reason":"crop_too_large"})
                 continue
             docs = [_read_padding_source(report,page,vid) for report in (base_report,cand_report)]
             kinds = [doc.get("visual",{}).get("visualType") for doc in docs]
@@ -635,21 +652,23 @@ def _observed_quality_delta(page, base, cand, entry, base_rects, cand_rects,
                     or kinds[0].casefold() not in PADDING_NATIVE_TYPES
                     or any(doc.get("parentGroupName") or doc.get("isHidden") for doc in docs)):
                 skipped += 1
-                record(vid, "unmeasured")
+                record(vid, "unmeasured",{"reason":"type_unsupported"})
                 continue
             if budget["pairs"]<=0 or cost>budget["pixels"]:
                 skipped += 1
-                record(vid,"unmeasured")
+                record(vid,"unmeasured",{"reason":"pair_budget"})
                 continue
             budget["pairs"] -= 1
             budget["pixels"] -= cost
             one,two = [_crop_from_canvas(frame,box) for frame,box in zip((base,cand),boxes,strict=True)]
-            results = [inspect_pixels(raw,w,h,frame[3],visual_type=kinds[0])
+            # Sample the background just inside the declared border band.
+            inset = 3 + max(_border_band_px(doc, sx) for doc in docs)
+            results = [inspect_pixels(raw,w,h,frame[3],visual_type=kinds[0],background_inset=inset)
                        for raw,(w,h),frame in zip((one,two),dims,(base,cand),strict=True)]
             changes = _signal_changes(*results,visual_type=kinds[0])
             if changes is None:
                 skipped += 1
-                record(vid, "unmeasured")
+                record(vid, "unmeasured",{"reason":"signals_unavailable"})
                 continue
             measured += 1
             delta = {k:sum(c["change"]==k for c in changes) for k in counts}
@@ -670,9 +689,9 @@ def _observed_quality_delta(page, base, cand, entry, base_rects, cand_rects,
             record(vid,"measured",extra)
             for key,val in delta.items():
                 counts[key] += val
-        except (OSError,ValueError,TypeError,KeyError,RuntimeError,ArithmeticError):
+        except (OSError,ValueError,TypeError,KeyError,RuntimeError,ArithmeticError) as exc:
             skipped += 1
-            record(vid,"unmeasured")
+            record(vid,"unmeasured",{"reason":"error:"+type(exc).__name__})
     if not (measured or skipped or unchanged):
         return None
     return (f"observed native-crop signals (state parity unproven): {measured} measured, "

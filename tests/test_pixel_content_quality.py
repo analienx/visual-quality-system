@@ -295,3 +295,76 @@ def test_policy_violation_exits_nonzero_in_integrated_cli(tmp_path, capsys):
     # unconditioned blank-render failure fires before any occupancy budget.
     assert any(f["kind"] == "rendered_data_visual_blank"
                for row in payload["regions"] for f in row["findings"])
+
+
+# --- background sampling inside a declared border band (Desktop 2.159 evidence) ---
+
+def _bordered_card(size=120, *, band=2, offset=2, page=(240, 245, 246), border=(216, 227, 231),
+                   fill=(255, 255, 255), right_half=None):
+    """A card crop as Desktop drew it (Manufacturing, scale 2.30): the rendered box
+    sits ``offset`` px right of and below the exact scaled box, so top/left show page
+    colour then a ``band``-px border, while the right/bottom border falls off the crop."""
+    raw = bytearray()
+    for y in range(size):
+        for x in range(size):
+            if min(x, y) < offset:
+                rgb = page
+            elif min(x, y) < offset + band:
+                rgb = border
+            else:
+                rgb = right_half if right_half and x >= size // 2 else fill
+            raw += bytes(rgb)
+    for y in range(50, 56):               # some content so the crop is not blank
+        for x in range(40, 80):
+            raw[(y * size + x) * 3:(y * size + x) * 3 + 3] = bytes((20, 20, 20))
+    return bytes(raw)
+
+
+def test_background_sampled_inside_the_border_band_is_reliable():
+    from vqs.visual.pixel_quality import inspect_pixels
+
+    raw = _bordered_card()
+    at_edge = inspect_pixels(raw, 120, 120, 3, visual_type="card")
+    assert at_edge["status"] == "unknown" and at_edge["reason"] == "no dominant stable background"
+    inside = inspect_pixels(raw, 120, 120, 3, visual_type="card", background_inset=3 + 3 + 3)
+    assert inside["status"] != "unknown" and inside["metrics"]["background_support"] >= 0.58
+
+
+def test_mixed_perimeter_inside_the_band_stays_unknown():
+    """Negative control: a deeper inset must not manufacture a background."""
+    from vqs.visual.pixel_quality import inspect_pixels
+
+    raw = _bordered_card(right_half=(30, 90, 160))
+    result = inspect_pixels(raw, 120, 120, 3, visual_type="card", background_inset=10)
+    assert result["status"] == "unknown"
+
+
+@pytest.mark.parametrize("bad", [-1, 2.0, None, True])
+def test_background_inset_must_be_a_non_negative_integer(bad):
+    from vqs.visual.pixel_quality import inspect_pixels
+
+    with pytest.raises(RegionError, match="background_inset"):
+        inspect_pixels(_bordered_card(), 120, 120, 3, visual_type="card", background_inset=bad)
+
+
+def _vco_border(show, width):
+    return {"visual": {"visualContainerObjects": {"border": [{"properties": {
+        "show": {"expr": {"Literal": {"Value": show}}},
+        "width": {"expr": {"Literal": {"Value": width}}}}}]}}}
+
+
+@pytest.mark.parametrize("doc, expected", [
+    (_vco_border("true", "1D"), 3 + 3),        # ceil(1 x 2.3) + placement slack
+    (_vco_border("false", "1D"), 3),
+    (_vco_border("true", "'wide'"), 3),
+    (_vco_border("true", "500D"), 3),
+    ({"visual": "not-an-object"}, 3),
+    ({}, 3),
+])
+def test_border_band_reads_declared_border_and_never_crashes(doc, expected):
+    from fractions import Fraction
+
+    from vqs.visual.compare import DESKTOP_PLACEMENT_PX, _border_band_px
+
+    assert DESKTOP_PLACEMENT_PX == 3
+    assert _border_band_px(doc, Fraction(23, 10)) == expected
