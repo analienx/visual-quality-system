@@ -248,7 +248,7 @@ def test_declared_margin_is_recorded_and_bounded(tmp_path, pair):
 
 
 def test_design_edge_margin_admits_one_pixel_and_nothing_further(tmp_path, pair):
-    """The design loop's declared 1 px antialias spill (Desktop 2.159 evidence)."""
+    """A declared 1 px antialias spill admits exactly one pixel (Desktop 2.159 evidence)."""
     base, cand = pair
     one_px = (948, 170, 949, 190)
     spill = _run(tmp_path / "one", base, cand, cand_marks=(one_px,), margin=1)
@@ -256,6 +256,79 @@ def test_design_edge_margin_admits_one_pixel_and_nothing_further(tmp_path, pair)
     # Negative control: two or more pixels past the edge stays unexplained.
     beyond = _run(tmp_path / "two", base, cand, cand_marks=(JUST_OUTSIDE_EDITED,), margin=1)
     assert beyond["pages"][0]["status"] == "fail"
+
+
+def test_design_edge_margin_of_two_admits_two_pixels_not_three(tmp_path, pair):
+    """Owner-approved 2 px edge margin (#216): 2 px past the edge passes, 3 px fails."""
+    base, cand = pair
+    two_px = (948, 170, 950, 190)
+    assert _run(tmp_path / "two", base, cand, cand_marks=(two_px,), margin=2)["pages"][0]["status"] == "pass"
+    three_px = (948, 170, 951, 190)
+    assert _run(tmp_path / "three", base, cand, cand_marks=(three_px,), margin=2)["pages"][0]["status"] == "fail"
+
+
+TOL = {"max_level": 2, "max_fraction": 0.005}
+
+
+def _tol_page(changes, *, size=(100, 100)):
+    """A grey page; ``changes`` maps (x, y) to a per-channel level shift."""
+    w, h = size
+    frame = {"crop": [0, 0, w, h], "source_sha256": "a" * 64, "effective_scale": "1"}
+    base = bytearray([120] * (w * h * 3))
+    cand = bytearray(base)
+    for (x, y), shift in changes.items():
+        cand[(y * w + x) * 3] = 120 + shift
+    return (frame, w, h, 3, bytes(base)), (frame, w, h, 3, bytes(cand))
+
+
+# An unedited 60x60 visual (area 3600, 0.5% = 18 px) next to an edited one.
+UNEDITED = [("map", (0, 0, 60, 60))]
+EDITED_BOX = [(70, 0, 100, 60)]
+
+
+def test_tolerance_admits_small_level_changes_inside_an_unedited_visual():
+    base, cand = _tol_page({(10 + i, 10): 1 for i in range(15)} | {(30, 30): 2})
+    entry = _compare_page("P", base, cand, EDITED_BOX, UNEDITED, TOL)
+    assert entry["status"] == "pass" and entry["pixels_unexplained"] == 0
+    assert entry["pixels_tolerated"] == 16
+    assert entry["tolerated"] == [{"visual": "map", "pixels": 16, "max_level": 2,
+                                   "fraction": round(16 / 3600, 6), "box": [10, 10, 30, 30]}]
+    assert "tolerated" in entry["reason"]
+    # Without a declared tolerance the same pixels stay unexplained.
+    strict = _compare_page("P", base, cand, EDITED_BOX)
+    assert strict["status"] == "fail" and "pixels_tolerated" not in strict
+
+
+@pytest.mark.parametrize("changes, reason", [
+    ({(10, 10): 3}, "three levels"),
+    ({(65, 10): 1}, "between visuals (page background)"),
+    ({(x, 20): 1 for x in range(19)}, "broad change above 0.5% of the visual"),
+])
+def test_tolerance_negative_controls_stay_unexplained(changes, reason):
+    base, cand = _tol_page(changes)
+    entry = _compare_page("P", base, cand, EDITED_BOX, UNEDITED, TOL)
+    assert entry["status"] == "fail", reason
+    assert entry["pixels_unexplained"] == len(changes), reason
+    assert entry["pixels_tolerated"] == 0, reason
+
+
+def test_tolerance_assigns_a_pixel_to_the_innermost_visual():
+    """A tiny visual inside a large one must not borrow the large one's budget."""
+    nested = [("big", (0, 0, 60, 60)), ("tiny", (10, 10, 20, 20))]   # tiny: 100 px, budget 0.5
+    base, cand = _tol_page({(12, 12): 1})
+    entry = _compare_page("P", base, cand, EDITED_BOX, nested, TOL)
+    assert entry["status"] == "fail" and entry["pixels_unexplained"] == 1
+
+
+@pytest.mark.parametrize("bad", [{"max_level": 2}, {"max_level": 2.0, "max_fraction": 0.005},
+                                 {"max_level": 2, "max_fraction": 1.0}, {"max_level": True, "max_fraction": 0.1},
+                                 {"max_level": 2, "max_fraction": 0.005, "extra": 1}, [2, 0.005]])
+def test_tolerance_must_be_declared_exactly(tmp_path, bad):
+    from vqs.visual.compare import _compare_renders
+
+    with pytest.raises(ComparisonBlocked, match="tolerance must declare"):
+        _compare_renders(tmp_path, tmp_path, baseline_report=tmp_path,
+                         candidate_report=tmp_path, tolerance=bad)
 
 
 @pytest.mark.parametrize("bad", [-1, 1.5, True, "2", None])

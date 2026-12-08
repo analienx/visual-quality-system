@@ -354,9 +354,18 @@ def _scaled_box(
 
 
 def _compare_page(page: str, base: tuple, cand: tuple,
-                  allowed: list[tuple[int, int, int, int]]
+                  allowed: list[tuple[int, int, int, int]],
+                  unedited: list[tuple[str, tuple[int, int, int, int]]] = (),
+                  tolerance: dict[str, Any] | None = None,
                   ) -> dict[str, Any]:
-    """Per-pixel difference of one page, attributed to allowed rectangles."""
+    """Per-pixel difference of one page, attributed to allowed rectangles.
+
+    With a declared ``tolerance`` a pixel outside every allowed rectangle is
+    *tolerated* (never "explained") only when it differs by at most
+    ``max_level`` per channel and lies inside an unedited visual's box, and
+    only while that visual's tolerated count stays within ``max_fraction`` of
+    its area; otherwise the whole tally becomes unexplained.
+    """
     (b_loc, b_w, _b_h, b_ch, b_raw) = base
     (c_loc, c_w, _c_h, c_ch, c_raw) = cand
     bx, by, cw, chh = b_loc["crop"]
@@ -369,6 +378,10 @@ def _compare_page(page: str, base: tuple, cand: tuple,
     min_x, min_y, max_x, max_y = cw, chh, -1, -1
     unexplained = 0
     u_min_x, u_min_y, u_max_x, u_max_y = cw, chh, -1, -1
+    level = tolerance["max_level"] if tolerance else -1
+    # Smallest box first: a pixel belongs to the innermost unedited visual.
+    boxes = sorted(unedited, key=lambda v: (v[1][2] - v[1][0]) * (v[1][3] - v[1][1]))
+    tally: dict[str, list[int]] = {}
     for row in range(chh):
         b_off = ((by + row) * b_w + bx) * b_ch
         c_off = ((cy + row) * c_w + cx) * c_ch
@@ -394,9 +407,32 @@ def _compare_page(page: str, base: tuple, cand: tuple,
             max_x, max_y = max(max_x, col), max(max_y, row)
             if not any(left <= col < right and top <= row < bottom
                        for left, top, right, bottom in allowed):
+                diff = max(abs(a - b) for a, b in zip(b_px, c_px))
+                owner = next((name for name, (left, top, right, bottom) in boxes
+                              if left <= col < right and top <= row < bottom),
+                             None) if diff <= level else None
+                if owner is not None:
+                    t = tally.setdefault(owner, [0, 0, cw, chh, -1, -1])
+                    t[0] += 1
+                    t[1] = max(t[1], diff)
+                    t[2:] = [min(t[2], col), min(t[3], row), max(t[4], col), max(t[5], row)]
+                    continue
                 unexplained += 1
                 u_min_x, u_min_y = min(u_min_x, col), min(u_min_y, row)
                 u_max_x, u_max_y = max(u_max_x, col), max(u_max_y, row)
+    tolerated = []
+    areas = dict(boxes)
+    for name, (count, worst, x0, y0, x1, y1) in sorted(tally.items()):
+        left, top, right, bottom = areas[name]
+        fraction = count / ((right - left) * (bottom - top))
+        item = {"visual": name, "pixels": count, "max_level": worst,
+                "fraction": round(fraction, 6), "box": [x0, y0, x1, y1]}
+        if fraction <= tolerance["max_fraction"]:
+            tolerated.append(item)
+            continue
+        unexplained += count
+        u_min_x, u_min_y = min(u_min_x, x0), min(u_min_y, y0)
+        u_max_x, u_max_y = max(u_max_x, x1), max(u_max_y, y1)
     total = cw * chh
     result: dict[str, Any] = {
         "page": page,
@@ -412,6 +448,9 @@ def _compare_page(page: str, base: tuple, cand: tuple,
         result["changed_box"] = [min_x, min_y, max_x, max_y]
     if unexplained:
         result["unexplained_box"] = [u_min_x, u_min_y, u_max_x, u_max_y]
+    if tolerance is not None:
+        result["pixels_tolerated"] = sum(t["pixels"] for t in tolerated)
+        result["tolerated"] = tolerated
     if unexplained:
         result["status"] = "fail"
         result["reason"] = (
@@ -421,6 +460,11 @@ def _compare_page(page: str, base: tuple, cand: tuple,
         result["status"] = "pass"
         result["reason"] = (
             f"{changed} changed pixel(s), all inside the edited visual(s)")
+        if result.get("pixels_tolerated"):
+            result["reason"] = (
+                f"{changed} changed pixel(s): inside the edited visual(s) except "
+                f"{result['pixels_tolerated']} tolerated in unedited visual(s) "
+                f"(at most {level} level(s), declared tolerance)")
     else:
         result["status"] = "pass"
         result["reason"] = "rendered identically"
@@ -642,7 +686,7 @@ def _compare_renders(baseline_renders: str | Path, candidate_renders: str | Path
                     candidate_report: str | Path,
                     margin: int = 0, owned_candidate=False, owned_baseline=False,
                     source_improved=False, parent_bundle_dirs=None,
-                    _observed_pages=None) -> tuple[dict,dict]:
+                    _observed_pages=None, tolerance=None) -> tuple[dict,dict]:
     """Locate pixel differences in two source-bound captures.
 
     ``margin`` dilates each edited visual's rectangle by that many canvas
@@ -659,6 +703,11 @@ def _compare_renders(baseline_renders: str | Path, candidate_renders: str | Path
     candidate_report = Path(candidate_report)
     if isinstance(margin, bool) or not isinstance(margin, int) or margin < 0:
         raise ComparisonBlocked("margin must be a non-negative integer")
+    if tolerance is not None and not (
+            isinstance(tolerance, dict) and set(tolerance) == {"max_level", "max_fraction"}
+            and type(tolerance["max_level"]) is int and 0 <= tolerance["max_level"] <= 255
+            and type(tolerance["max_fraction"]) is float and 0 <= tolerance["max_fraction"] < 1):
+        raise ComparisonBlocked("tolerance must declare an int max_level and a float max_fraction")
 
     base_subset=_observed_pages is not None and (baseline_renders/"design-observation.json").is_file()
     cand_subset=_observed_pages is not None and (candidate_renders/"design-observation.json").is_file()
@@ -792,7 +841,11 @@ def _compare_renders(baseline_renders: str | Path, candidate_renders: str | Path
                 if box is not None:
                     allowed.append(_scaled_box(
                         box, b_sx, margin, crop_limit, scale_y=b_sy))
-        entry = _compare_page(page, base, cand, allowed)
+        unedited = sorted({(visual, _scaled_box(box, b_sx, 0, crop_limit, scale_y=b_sy))
+                           for rects in (base_rects, cand_rects)
+                           for (p, visual), box in rects.items()
+                           if p == page and visual not in changed_visuals[page]})
+        entry = _compare_page(page, base, cand, allowed, unedited if tolerance else (), tolerance)
         entry["edited_visuals"] = touched
         entry["attributed_rects"] = [list(r) for r in allowed]
         if entry["pixels_changed"] and not touched:
@@ -836,6 +889,7 @@ def _compare_renders(baseline_renders: str | Path, candidate_renders: str | Path
         "pages_failed": failed,
         "data_proof": data_proof,
         "declared_margin_px": margin,
+        "declared_tolerance": tolerance,
         "pages": page_results,
         "note": ("Data parity and interaction scope are unproven: matching "
                  "row-count probes do not prove equal report answers. Page "

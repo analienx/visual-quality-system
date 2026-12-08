@@ -26,10 +26,14 @@ from .visual.compare import _compare_renders
 MAX_RENDER_CANDIDATES = 2
 
 
-# Declared attribution tolerance: on Desktop 2.159 at a fractional scale
-# (1657/640) an edited visual's border antialiases one pixel past its
-# outward-rounded rectangle. Recorded as declared_margin_px; nothing further.
-DESIGN_EDGE_MARGIN_PX=1
+# Owner-approved declared tolerances (#216, 2026-12-08), recorded in every
+# comparison. Edge: on Desktop 2.159 an edited visual's border antialiases
+# 1 px (scale 1657/640) to 2 px (scale 2.30) past its outward-rounded box.
+# Unedited visuals: Desktop re-rasterizes them by 1-2 levels after an edit
+# (Contoso Shape Map, a Manufacturing card); tolerated only up to 2 levels per
+# channel and 0.5% of that visual's area, and reported, never "explained".
+DESIGN_EDGE_MARGIN_PX=2
+DESIGN_UNEDITED_TOLERANCE={"max_level":2,"max_fraction":0.005}
 RELOAD_SETTLE_SECONDS=90
 RELOAD_SETTLE_READS=3
 RELOAD_SETTLE_POLL=1.0
@@ -552,6 +556,7 @@ class RenderSession:
                                             source_improved=source_improved,
                                             parent_bundle_dirs=ancestors,
                                             margin=DESIGN_EDGE_MARGIN_PX,
+                                            tolerance=DESIGN_UNEDITED_TOLERANCE,
                                             _observed_pages=selected)
             if (source_digest(self.original)!=self.original_sha
                     or source_digest(self.report)!=self.sha or source_digest(candidate)!=sha):

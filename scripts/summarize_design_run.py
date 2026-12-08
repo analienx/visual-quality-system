@@ -55,6 +55,17 @@ def _frames(run):
     return out
 
 
+def _comparison(result):
+    """Per-page pixel counts and the declared tolerances; no images."""
+    if not isinstance(result, dict):
+        return None
+    keys = ("page", "status", "pixels_changed", "pixels_unexplained", "unexplained_box",
+            "pixels_tolerated", "tolerated")
+    return {"declared_margin_px": result.get("declared_margin_px"),
+            "declared_tolerance": result.get("declared_tolerance"),
+            "pages": [{k: p.get(k) for k in keys} for p in result.get("pages") or [] if isinstance(p, dict)]}
+
+
 def summarize(root):
     root = Path(root)
     populate = _load(root / "populate.json")
@@ -63,7 +74,8 @@ def summarize(root):
     repair = details.get("spacing_repair", {}) if isinstance(details, dict) else {}
     loop = repair.get("render_loop") if isinstance(repair, dict) else None
     loop = loop if isinstance(loop, dict) else {}
-    attempts = [{k: a.get(k) for k in ("decision", "desktop", "desktop_fallback", "error")}
+    attempts = [{**{k: a.get(k) for k in ("decision", "desktop", "desktop_fallback", "error")},
+                 "comparison": _comparison(a.get("comparison"))}
                 for a in loop.get("attempts", []) if isinstance(a, dict)]
     return _scrub({
         "schema": "vqs.native-design-summary/1",
