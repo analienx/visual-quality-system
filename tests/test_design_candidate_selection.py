@@ -139,3 +139,36 @@ def test_installed_comparison_prefers_only_source_bound_measured_candidate(tmp_p
     path.write_text(json.dumps(manifest),encoding="utf-8")
     result=compare_renders(*dirs,baseline_report=base,candidate_report=cand)
     assert "hold_candidate" in result["note"],result
+
+
+def _textbox():
+    return {"name":"t","position":{"x":24,"y":16,"width":760,"height":56,"z":1000,"tabOrder":1000},
+            "visual":{"visualType":"textbox","objects":{"general":[{"properties":{"paragraphs":[
+                {"textRuns":[{"value":"Executive overview"}]}]}}]}}}
+
+
+def test_data_free_visual_geometry_move_is_presentation_only():
+    before=_textbox()
+    after=copy.deepcopy(before)
+    after["position"]["y"]=8
+    assert _presentation_only(before,after)
+    controls={
+        "text": lambda d: d["visual"]["objects"]["general"][0]["properties"]["paragraphs"][0]["textRuns"][0]
+                         .update(value="Overview"),
+        "z": lambda d: d["position"].update(z=1),
+        "tab_order": lambda d: d["position"].update(tabOrder=1),
+        "grouped": lambda d: d.update(parentGroupName="g"),
+        "hidden": lambda d: d.update(isHidden=True),
+        "type": lambda d: d["visual"].update(visualType="shape"),
+        "query_bound": lambda d: d["visual"].update(query={"queryState":{}}),
+        "filtered": lambda d: d.update(filterConfig={"filters":[]}),
+        "zero_width": lambda d: d["position"].update(width=0),
+        "no_position": lambda d: d.pop("position"),
+    }
+    for name,mutate in controls.items():
+        changed=copy.deepcopy(after)
+        mutate(changed)
+        if name in ("query_bound","filtered","grouped","hidden"):
+            mutate(before_copy:=copy.deepcopy(before))
+            assert not _presentation_only(before_copy,changed),name
+        assert not _presentation_only(before,changed),name

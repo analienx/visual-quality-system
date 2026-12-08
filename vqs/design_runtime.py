@@ -26,6 +26,11 @@ from .visual.compare import _compare_renders
 MAX_RENDER_CANDIDATES = 2
 
 
+RELOAD_SETTLE_SECONDS=90
+RELOAD_SETTLE_READS=3
+RELOAD_SETTLE_POLL=1.0
+
+
 class WorkspaceDrift(RuntimeError):
     """The persistent render workspace cannot prove it shows the requested revision."""
 
@@ -92,6 +97,24 @@ class RenderSession:
         if source_digest(ws["report"])!=expected_sha:
             raise WorkspaceDrift("workspace_source_drift","workspace bytes differ from the expected revision")
         return instance,version
+
+    def _ws_settled(self,*,expected_sha):
+        """Bridge acknowledges reload before Desktop applies it: the PID briefly
+        reports no report. Require consecutive matching reads; lost PID or
+        drifted bytes still stop at once."""
+        deadline=time.monotonic()+RELOAD_SETTLE_SECONDS
+        streak=0
+        while True:
+            try:
+                found=self._ws_instance(expected_sha=expected_sha)
+                streak+=1
+                if streak>=RELOAD_SETTLE_READS:
+                    return found
+            except WorkspaceDrift as exc:
+                if exc.reason!="workspace_identity_changed" or time.monotonic()>=deadline:
+                    raise
+                streak=0
+            time.sleep(RELOAD_SETTLE_POLL)
 
     def _ws_reload(self,instance):
         ws=self.ws
@@ -166,7 +189,7 @@ class RenderSession:
             kept={p:png for p,png in ws["pages"].items() if fps.get(p)==ws["fps"].get(p)}
             ws["pages"]={}
             result=self._ws_reload(instance)
-        instance,version=self._ws_instance(expected_sha=sha)
+        instance,version=self._ws_settled(expected_sha=sha)
         self._ws_record_unsaved(instance)
         ws["version"]=version
         ws["state"]="unknown"  # bound; "ready" only after a witnessed capture

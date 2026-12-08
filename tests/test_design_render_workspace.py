@@ -59,6 +59,7 @@ class _World:
         self.stale_reload = False
         self.status_override = None
         self.drift_for = None
+        self.blank_reads = 0  # status reads after a reload that show no report
 
     @staticmethod
     def _widths(report):
@@ -81,8 +82,10 @@ class _World:
     def status(self):
         if self.status_override is not None:
             return self.status_override
+        blank = self.blank_reads > 0
+        self.blank_reads -= blank
         return {"instances": [{
-            "pid": pid, "reportDir": str(w["report"]),
+            "pid": pid, "reportDir": None if blank else str(w["report"]),
             "currentFilePath": str(Path(w["report"]).with_suffix(".pbip")),
             "bridgeStatus": "connected", "hasUnsavedChanges": w["unsaved"],
             "desktopVersion": "2.160.1151.0"} for pid, w in self.windows.items()]}
@@ -144,6 +147,7 @@ def _setup(tmp_path, monkeypatch):
             return world.reload(pid)
 
     monkeypatch.setattr(capture_mod, "_bridge", world.bridge)
+    monkeypatch.setattr(design_runtime, "RELOAD_SETTLE_POLL", 0)
     monkeypatch.setattr(snapshot, "SnapshotModelingClient", Modeling)
     monkeypatch.setattr(design_runtime, "LocalBridgePort", Port)
     monkeypatch.setattr(design_runtime, "open_candidate_instance", world.open)
@@ -368,3 +372,22 @@ def test_reload_output_is_returned_when_proven(monkeypatch):
     monkeypatch.setattr(port, "_run", lambda args: (0, '{"status":"ok","pid":7,"result":{"success":true}}'),
                         raising=False)
     assert port.reload(7)["result"] == {"success": True}
+
+
+@pytest.mark.parametrize("blank,deadline,ok", [(2, 90, True), (10**6, 0, False)])
+def test_reload_waits_for_desktop_to_show_the_report_again(tmp_path, monkeypatch, blank, deadline, ok):
+    _, world, session, first, second = _prepared(tmp_path, monkeypatch)
+    session.compare(first, source_digest(first), source_improved=True)
+    monkeypatch.setattr(design_runtime, "RELOAD_SETTLE_SECONDS", deadline)
+    real_reload = world.reload
+
+    def reload(pid):
+        result = real_reload(pid)
+        world.blank_reads = blank  # Bridge says ok before Desktop finishes
+        return result
+    world.reload = reload
+    result = session.compare(second, source_digest(second), source_improved=True)
+    if ok:
+        assert result["desktop"]["witness"]["proven"] is True and "error" not in result, result
+    else:
+        _assert_held(world, session, first, result, "workspace_identity_changed")

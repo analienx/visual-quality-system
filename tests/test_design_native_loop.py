@@ -57,8 +57,11 @@ def test_snapshot_detects_content_change_at_equal_count_and_ignores_row_order(tm
     report=_make_pbip(tmp_path,pages=("p1",))
     scope=ModelingScope(source_sha256=source_digest(report))
     rows=[{"[v0]":12,"[v1]":"A"},{"[v0]":12,"[v1]":"A"},{"[v0]":20,"[v1]":"B"}]
-    port,_=_snapshot_port(monkeypatch,report,rows)
+    port,calls=_snapshot_port(monkeypatch,report,rows)
     first=port.readiness(scope)["data_snapshot_attestation"]
+    # Desktop's internal RowNumber-<GUID> column is not DAX-referenceable.
+    column_queries=[q for q in calls if "INFO.VIEW.COLUMNS" in q]
+    assert len(column_queries)==2 and all('[Type] <> "RowNumber"' in q for q in column_queries)
     rows.reverse()
     assert port.readiness(scope)["data_snapshot_attestation"]["snapshot_sha256"]==first["snapshot_sha256"]
     rows[0]["[v0]"]=21
@@ -296,6 +299,7 @@ def test_render_session_real_capture_planner_and_calibrated_comparison(tmp_path,
         return {"instance":{"pid":active["pid"]}}
     port=_BridgePort(bridge)
     monkeypatch.setattr(design_runtime,"LocalBridgePort",lambda:port)
+    monkeypatch.setattr(design_runtime,"RELOAD_SETTLE_POLL",0)
     monkeypatch.setattr(design_runtime,"open_candidate_instance",open_instance)
     monkeypatch.setattr(design_runtime,"reload_instance",lambda port,instance:instance)
     out=tmp_path/"private"
@@ -555,6 +559,7 @@ def test_ordinary_import_snapshot_uses_affected_page_observation_without_full_ca
     monkeypatch.setattr(snapshot, "SnapshotModelingClient", Modeling)
     port = _BridgePort(bridge)
     monkeypatch.setattr(design_runtime, "LocalBridgePort", lambda: port)
+    monkeypatch.setattr(design_runtime, "RELOAD_SETTLE_POLL", 0)
     monkeypatch.setattr(
         design_runtime, "open_candidate_instance",
         lambda port, source, tgt, **kw: (active.update(report=Path(tgt), pid=4243) or {"instance": {"pid": 4243}}),

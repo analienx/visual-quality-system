@@ -30,6 +30,11 @@ MAX_OBSERVATION_SECONDS = 180
 METHOD = "dax-model-table-checksums-v1"
 
 
+# Import tables carry an internal hidden RowNumber-<GUID> column that DAX
+# cannot reference; it holds no report data, so it is not part of the snapshot.
+_QUERYABLE_COLUMNS = 'FILTER(INFO.VIEW.COLUMNS(), [Type] <> "RowNumber")'
+
+
 class SnapshotLimitError(ModelingError):
     """No complete content proof within the supported local resource bound."""
 
@@ -217,7 +222,7 @@ class SnapshotModelingClient(StdioModelingClient):
         # or Direct Lake model through this local bounded import-only path.
         inventory=_records(self._execute(
             'EVALUATE ROW("n", COALESCE(COUNTROWS(INFO.VIEW.TABLES()), 0), '
-            '"c", COALESCE(COUNTROWS(INFO.VIEW.COLUMNS()), 0))',
+            '"c", COALESCE(COUNTROWS(' + _QUERYABLE_COLUMNS + '), 0))',
             scope,2),("n","c"),1)
         if (len(inventory)!=1 or any(type(v) is not int or v<0 for v in inventory[0])
                 or inventory[0][0]<1):
@@ -239,7 +244,7 @@ class SnapshotModelingClient(StdioModelingClient):
         by_table={name:{} for name in names}
         if not scoped:
             columns=_records(self._execute(
-                'EVALUATE SELECTCOLUMNS(INFO.VIEW.COLUMNS(), "t", [Table], "n", [Name], "d", [DataType])',
+                'EVALUATE SELECTCOLUMNS(' + _QUERYABLE_COLUMNS + ', "t", [Table], "n", [Name], "d", [DataType])',
                 scope,MAX_COLUMNS+1),("t","n","d"),MAX_COLUMNS)
             if len(columns)!=column_count:
                 raise ModelingError("snapshot column inventory is incomplete")

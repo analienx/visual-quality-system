@@ -70,8 +70,27 @@ def _presentation_only(before: dict, after: dict) -> bool:
     if any(d.get("parentGroupName") or d.get("isHidden") for d in (a, b)):
         return False
     kinds = [d.get("visual", {}).get("visualType") for d in (a, b)]
-    if not isinstance(kinds[0], str) or kinds[0] != kinds[1] or kinds[0].casefold() not in PADDING_NATIVE_TYPES:
+    if not isinstance(kinds[0], str) or kinds[0] != kinds[1]:
         return False
+    if kinds[0].casefold() not in PADDING_NATIVE_TYPES:
+        # The source planner also moves data-free visuals (textbox, shape,
+        # image). Only x/y/width/height may differ; a query- or filter-bound
+        # non-native visual can change what it shows when resized.
+        if any(d.get("filterConfig") or not isinstance(d.get("visual"), dict)
+               or d["visual"].get("query") or d["visual"].get("filterConfig") for d in (a, b)):
+            return False
+        p, q = (d.get("position") for d in (a, b))
+        if not isinstance(p, dict) or not isinstance(q, dict):
+            return False
+        for axis in ("x", "y", "width", "height"):
+            x, y = p.get(axis), q.get(axis)
+            if x == y:
+                continue
+            if (not all(type(v) in (int, float) and math.isfinite(v) for v in (x, y))
+                    or (axis in ("width", "height") and min(x, y) <= 0)):
+                return False
+            p[axis] = y
+        return a == b
     for axis in ("x", "y", "width", "height"):
         p, q = (d.get("position", {}) for d in (a, b))
         x, y = p.get(axis), q.get(axis)
