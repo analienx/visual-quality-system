@@ -440,14 +440,7 @@ def _compare_page(page: str, base: tuple, cand: tuple,
         for col in range(cw):
             b_px = b_line[col * b_ch:(col + 1) * b_ch]
             c_px = c_line[col * c_ch:(col + 1) * c_ch]
-            if b_ch == 1:
-                b_px = b_px * 3 + b"\xff"
-            elif b_ch == 3:
-                b_px += b"\xff"
-            if c_ch == 1:
-                c_px = c_px * 3 + b"\xff"
-            elif c_ch == 3:
-                c_px += b"\xff"
+            b_px, c_px = _rgba(b_px), _rgba(c_px)
             if b_px == c_px:
                 continue
             changed += 1
@@ -677,6 +670,11 @@ def _preservation_tolerance(base_manifest, cand_manifest, tolerance, data_proof,
                                      "snapshot_sha256": snapshot}}
 
 
+def _rgba(px: bytes) -> bytes:
+    """Grey/RGB/RGBA pixel as RGBA, missing alpha opaque (as the page diff)."""
+    return px * 3 + b"\xff" if len(px) == 1 else px + b"\xff" if len(px) == 3 else px
+
+
 def _preserved_within_tolerance(base, cand, boxes, same_rect, edited_boxes, tolerance):
     """Bounded preservation evidence for one UNEDITED visual of any type.
 
@@ -697,9 +695,8 @@ def _preserved_within_tolerance(base, cand, boxes, same_rect, edited_boxes, tole
     ch_one, ch_two = base[3], cand[3]
     area = (box[2] - box[0]) * (box[3] - box[1])
     count = worst = 0
-    for i in range(area):
-        a = one[i * ch_one:i * ch_one + min(3, ch_one)] * (3 if ch_one == 1 else 1)
-        b = two[i * ch_two:i * ch_two + min(3, ch_two)] * (3 if ch_two == 1 else 1)
+    for i in range(area if ch_one != ch_two or one != two else 0):  # identical crops: nothing to count
+        a, b = _rgba(one[i * ch_one:(i + 1) * ch_one]), _rgba(two[i * ch_two:(i + 1) * ch_two])
         if a != b:
             diff = max(abs(x - y) for x, y in zip(a, b))
             if diff > tolerance["max_level"]:

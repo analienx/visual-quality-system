@@ -37,7 +37,8 @@ def test_every_filter_matches_the_spec(channels):
 def test_cache_is_keyed_on_content_and_still_rejects_bad_filters():
     one = bytes([2]) + bytes(range(6)) + bytes([2]) + bytes(6)
     two = bytes([2]) + bytes(range(1, 7)) + bytes([2]) + bytes(6)
-    assert evidence._unfilter_scanlines(2, 3, one) is evidence._unfilter_scanlines(2, 3, one)
+    with evidence.decode_cache_scope():
+        assert evidence._unfilter_scanlines(2, 3, one) is evidence._unfilter_scanlines(2, 3, one)
     assert evidence._unfilter_scanlines(2, 3, two) == _reference(2, 3, two) != _reference(2, 3, one)
     with pytest.raises(ValueError):
         evidence._unfilter_scanlines(2, 3, bytes([5]) + bytes(6))
@@ -55,38 +56,68 @@ def _png(width, height, shade):
 
 
 def test_file_cache_hits_by_bytes_and_respects_the_byte_budget(tmp_path, monkeypatch):
-    evidence.reset_decode_cache()
     a, b = tmp_path / "a.png", tmp_path / "b.png"
     a.write_bytes(_png(8, 8, 10))
     b.write_bytes(_png(8, 8, 20))
-    first = evidence._decode_png(a)
-    raw = evidence._unfilter_scanlines(first[0], first[2], first[3])
-    assert evidence._decode_png(a) is first
-    assert evidence._unfilter_scanlines(first[0], first[2], first[3]) is raw
-    stats = evidence.decode_cache_stats()
-    assert stats["hits"] == 2 and stats["misses"] == 2 and stats["evictions"] == 0
-    # A changed file never hits, even at the same path.
-    a.write_bytes(_png(8, 8, 30))
-    assert evidence._decode_png(a)[3] != first[3]
-    # Budget enforced in bytes: one inflated frame of 8*(1+24)=200 bytes.
+    with evidence.decode_cache_scope():
+        first = evidence._decode_png(a)
+        raw = evidence._unfilter_scanlines(first[0], first[2], first[3])
+        assert evidence._decode_png(a) is first
+        assert evidence._unfilter_scanlines(first[0], first[2], first[3]) is raw
+        stats = evidence.decode_cache_stats()
+        assert stats["hits"] == 2 and stats["misses"] == 2 and stats["evictions"] == 0
+        assert stats["retained_bytes"] == 200 + 192 == stats["peak_bytes"]
+        # A changed file never hits, even at the same path.
+        a.write_bytes(_png(8, 8, 30))
+        assert evidence._decode_png(a)[3] != first[3]
+    # Budget enforced in bytes: one inflated frame of 8*(1+24)=200 bytes;
+    # peak is what was actually retained, never the transient overshoot.
     monkeypatch.setattr(evidence, "_CACHE_BUDGET_BYTES", 200)
-    evidence._decode_png(b)
-    stats = evidence.decode_cache_stats()
-    assert stats["evictions"] >= 3 and stats["retained_bytes"] <= 200 and stats["entries"] == 1
-    evidence.reset_decode_cache()
+    with evidence.decode_cache_scope():
+        frame = evidence._decode_png(a)
+        evidence._unfilter_scanlines(frame[0], frame[2], frame[3])
+        evidence._decode_png(b)
+        stats = evidence.decode_cache_stats()
+        assert stats["evictions"] == 2 and stats["retained_bytes"] == 200 == stats["peak_bytes"]
+        assert stats["entries"] == 1
+    # Admission: an entry larger than the whole budget is never held.
+    monkeypatch.setattr(evidence, "_CACHE_BUDGET_BYTES", 199)
+    with evidence.decode_cache_scope():
+        evidence._decode_png(b)
+        stats = evidence.decode_cache_stats()
+        assert stats["rejected"] == 1 and stats["entries"] == 0 and stats["peak_bytes"] == 0
+
+
+def test_cache_belongs_to_one_run_and_is_freed_even_on_error(tmp_path):
+    a = tmp_path / "a.png"
+    a.write_bytes(_png(8, 8, 10))
+    # Outside a run nothing is cached.
+    assert evidence._decode_png(a) is not evidence._decode_png(a)
     assert evidence.decode_cache_stats()["entries"] == 0
+    with pytest.raises(RuntimeError), evidence.decode_cache_scope():
+        kept = evidence._decode_png(a)
+        assert evidence._decode_png(a) is kept
+        raise RuntimeError("run failed")
+    assert evidence.decode_cache_stats()["entries"] == 0
+    # Two runs never share frames or counts, even nested.
+    with evidence.decode_cache_scope():
+        outer = evidence._decode_png(a)
+        with evidence.decode_cache_scope():
+            assert evidence._decode_png(a) is not outer
+            assert evidence.decode_cache_stats()["misses"] == 1
+        assert evidence._decode_png(a) is outer
 
 
 def test_corrupt_file_is_never_cached(tmp_path):
-    evidence.reset_decode_cache()
     bad = tmp_path / "bad.png"
     data = bytearray(_png(4, 4, 5))
     data[-20] ^= 0xFF  # corrupt a CRC-checked byte
     bad.write_bytes(bytes(data))
-    for _ in range(2):
-        with pytest.raises(ValueError):
-            evidence._decode_png(bad)
-    assert evidence.decode_cache_stats()["entries"] == 0
+    with evidence.decode_cache_scope():
+        for _ in range(2):
+            with pytest.raises(ValueError):
+                evidence._decode_png(bad)
+        assert evidence.decode_cache_stats()["entries"] == 0
 
 
 @pytest.mark.parametrize("channels", [1, 3, 4])

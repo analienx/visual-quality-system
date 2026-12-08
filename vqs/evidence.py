@@ -11,6 +11,8 @@ store. :class:`TestEvidenceStore` is an explicitly untrusted unit-test double.
 """
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import hashlib
 import json
 import re
@@ -113,9 +115,7 @@ def _decode_png(path: Path) -> tuple[int, int, int, bytes]:
         return hit
     with stage("png_inflate"):
         out = _decode_png_raw(path, raw)
-    _cache_put(("png", digest), out, len(out[3]))
-    with _CACHE_LOCK:
-        _DIGEST_BY_ID[id(out[3])] = (out[3], digest)
+    _cache_put(("png", digest), out, len(out[3]), digest)
     return out
 
 
@@ -227,62 +227,97 @@ def decode_png_pixels(path: Path) -> tuple[int, int]:
 # One run decodes each screenshot ~6 times (locate, crop, witness, compare).
 # Run-scoped cache of inflated and unfiltered frames, keyed by the exact
 # file bytes (or, for unknown input, the inflated bytes), so a changed file
-# never hits. Bounded by bytes, not entries: a frame is ~16 MB per form.
-_CACHE: OrderedDict[tuple, tuple[Any, int]] = OrderedDict()
-_CACHE_LOCK = threading.Lock()
+# never hits. Owned by one run (decode_cache_scope) and dropped when it
+# ends, error or not; outside a scope nothing is cached. Bounded by bytes:
+# a frame is ~16 MB per form.
 _CACHE_BUDGET_BYTES = 512 * 1024 * 1024
-_CACHE_STATS: dict[str, int] = {}
-# id(inflated bytes) -> (that object, file digest); valid while cached.
-_DIGEST_BY_ID: dict[int, tuple[bytes, str]] = {}
 
 
-def reset_decode_cache() -> None:
-    with _CACHE_LOCK:
-        _CACHE.clear()
-        _DIGEST_BY_ID.clear()
-        _CACHE_STATS.clear()
+class _DecodeCache:
+    def __init__(self, budget: int):
+        self.lock = threading.Lock()
+        self.entries: OrderedDict[tuple, tuple[Any, int]] = OrderedDict()
+        self.budget = budget
+        self.retained = 0
+        self.stats = {"hits": 0, "misses": 0, "evictions": 0, "rejected": 0, "peak_bytes": 0}
+        # id(inflated bytes) -> (that object, file digest); valid while cached.
+        self.digest_by_id: dict[int, tuple[bytes, str]] = {}
+
+
+_RUN_CACHE: contextvars.ContextVar[_DecodeCache | None] = contextvars.ContextVar("vqs_decode_cache", default=None)
+
+
+@contextlib.contextmanager
+def decode_cache_scope():
+    """Give the enclosed run its own decode cache; free it on exit."""
+    token = _RUN_CACHE.set(_DecodeCache(_CACHE_BUDGET_BYTES))
+    try:
+        yield
+    finally:
+        _RUN_CACHE.reset(token)
 
 
 def decode_cache_stats() -> dict[str, int]:
-    with _CACHE_LOCK:
-        return {**{k: 0 for k in ("hits", "misses", "evictions")}, **_CACHE_STATS,
-                "retained_bytes": sum(n for _v, n in _CACHE.values()),
-                "entries": len(_CACHE), "budget_bytes": _CACHE_BUDGET_BYTES}
-
-
-def _count(name: str) -> None:
-    _CACHE_STATS[name] = _CACHE_STATS.get(name, 0) + 1
+    cache = _RUN_CACHE.get()
+    if cache is None:
+        return {"hits": 0, "misses": 0, "evictions": 0, "rejected": 0, "peak_bytes": 0,
+                "retained_bytes": 0, "entries": 0, "budget_bytes": 0}
+    with cache.lock:
+        return {**cache.stats, "retained_bytes": cache.retained,
+                "entries": len(cache.entries), "budget_bytes": cache.budget}
 
 
 def _cache_get(key: tuple):
-    with _CACHE_LOCK:
-        if key in _CACHE:
-            _CACHE.move_to_end(key)
-            _count("hits")
-            return _CACHE[key][0]
-        _count("misses")
+    cache = _RUN_CACHE.get()
+    if cache is None:
+        return None
+    with cache.lock:
+        if key in cache.entries:
+            cache.entries.move_to_end(key)
+            cache.stats["hits"] += 1
+            return cache.entries[key][0]
+        cache.stats["misses"] += 1
         return None
 
 
-def _cache_put(key: tuple, value, size: int) -> None:
-    with _CACHE_LOCK:
-        _CACHE[key] = (value, size)
-        _CACHE.move_to_end(key)
-        _CACHE_STATS["peak_bytes"] = max(_CACHE_STATS.get("peak_bytes", 0),
-                                         sum(n for _v, n in _CACHE.values()))
-        while len(_CACHE) > 1 and sum(n for _v, n in _CACHE.values()) > _CACHE_BUDGET_BYTES:
-            old, (value_old, _n) = _CACHE.popitem(last=False)
-            _count("evictions")
+def _cache_put(key: tuple, value, size: int, digest: str | None = None) -> None:
+    cache = _RUN_CACHE.get()
+    if cache is None:
+        return
+    with cache.lock:
+        if size > cache.budget:  # admission: never hold more than the budget
+            cache.stats["rejected"] += 1
+            return
+        if key in cache.entries:
+            cache.retained -= cache.entries.pop(key)[1]
+        cache.entries[key] = (value, size)
+        cache.retained += size
+        if digest is not None:
+            cache.digest_by_id[id(value[3])] = (value[3], digest)
+        while cache.retained > cache.budget:
+            old, (value_old, n) = cache.entries.popitem(last=False)
+            cache.retained -= n
+            cache.stats["evictions"] += 1
             if old[0] == "png":
-                _DIGEST_BY_ID.pop(id(value_old[3]), None)
+                cache.digest_by_id.pop(id(value_old[3]), None)
+        cache.stats["peak_bytes"] = max(cache.stats["peak_bytes"], cache.retained)
+
+
+def _file_digest_of(pixels: bytes) -> str | None:
+    cache = _RUN_CACHE.get()
+    if cache is None:
+        return None
+    with cache.lock:
+        known = cache.digest_by_id.get(id(pixels))
+    # The id alone could be a reused address: the object must be the same.
+    return known[1] if known is not None and known[0] is pixels else None
 
 
 def _unfilter_scanlines(width: int, channels: int, pixels: bytes) -> bytes:
     """Reconstruct original samples; raise on unknown filter types."""
-    with _CACHE_LOCK:
-        known = _DIGEST_BY_ID.get(id(pixels))
-    if known is not None and known[0] is pixels:
-        digest = "file:" + known[1]
+    known = _file_digest_of(pixels)
+    if known is not None:
+        digest = "file:" + known
     else:
         digest = "inflated:" + hashlib.sha256(pixels).hexdigest()
     key = ("raw", digest, width, channels)

@@ -432,10 +432,16 @@ def test_border_coloured_mark_in_a_corner_makes_its_sides_uncertain():
     from vqs.visual.pixel_quality import inspect_pixels
 
     raw, w, h = _desktop_card(content=(), gridline=(4, 170, 10))
-    metrics = inspect_pixels(raw, w, h, 3, visual_type="card", background_inset=9,
-                             chrome_band_px=6, chrome_radius_px=12)["metrics"]
+    found = inspect_pixels(raw, w, h, 3, visual_type="card", background_inset=9,
+                           chrome_band_px=6, chrome_radius_px=12)
+    metrics = found["metrics"]
     assert metrics["chrome_uncertain_sides"] == ["left", "top"]
     assert set(metrics["rendered_insets_px"]) == {"right", "bottom"}
+    # Review R7: the uncertain mask proves no signal at all, so it can never
+    # report a defect, or a defect cleared (the comparison sees "unknown").
+    assert found["status"] == "unknown" and found["findings"] == []
+    from vqs.visual.compare import _pixel_signal_vector
+    assert _pixel_signal_vector(found, "card") is None
 
 
 def test_real_corner_arc_stays_certain():

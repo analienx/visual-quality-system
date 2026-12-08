@@ -711,6 +711,12 @@ def inspect_pixels(
     if not reliable:
         return {"status": "unknown", "reason": "no dominant stable background",
                 "metrics": metric, "findings": []}
+    if uncertain_sides:
+        # Ambiguous border/content pixels feed every mask-derived signal
+        # (density, edge touch, balance, contrast): none is proven either
+        # way, so no defect can be reported, or reported cleared, from it.
+        return {"status": "unknown", "reason": "border/content pixels ambiguous at a corner",
+                "metrics": metric, "findings": []}
 
     hard_blank = False
     if _is_data_visual(kind) and density <= 0.0007:

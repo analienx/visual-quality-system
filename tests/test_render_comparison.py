@@ -750,6 +750,25 @@ def test_preservation_negative_controls(case):
     assert _preserved(pixels, **kwargs) is None
 
 
+def _rgba_frame(alpha_at=None, alpha=255, w=40, h=30):
+    raw = bytearray(bytes((255,)) * (w * h * 4))
+    if alpha_at is not None:
+        raw[(alpha_at[1] * w + alpha_at[0]) * 4 + 3] = alpha
+    return ({"crop": [0, 0, w, h]}, w, h, 4, bytes(raw))
+
+
+@pytest.mark.parametrize("alpha,kept", [(255, True), (254, True), (0, False)])
+def test_preservation_compares_alpha_like_the_page_diff(alpha, kept):
+    # Review R8: a transparency change with identical RGB is a pixel change.
+    from vqs.visual.compare import _preserved_within_tolerance
+
+    box = (5, 5, 25, 25)
+    found = _preserved_within_tolerance(_rgba_frame(), _rgba_frame((6, 6), alpha), (box, box), True, [], TOL)
+    assert (found is not None) is kept
+    # An opaque RGBA frame preserves against its RGB twin (missing alpha = 255).
+    assert _preserved_within_tolerance(_frame({}), _rgba_frame(), (box, box), True, [], TOL)["tolerated_pixels"] == 0
+
+
 def test_edited_visual_never_gets_preservation_status(tmp_path):
     """An edited visual on a page whose pixels pass is measured or held, never
     'unchanged_within_tolerance'; with no inspectable source it stays unmeasured."""

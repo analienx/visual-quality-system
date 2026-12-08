@@ -11,7 +11,7 @@ from pathlib import Path
 
 from vqs import stage_timer
 from vqs.compact_result import _displayable
-from vqs.evidence import decode_cache_stats, reset_decode_cache
+from vqs.evidence import decode_cache_scope, decode_cache_stats
 from vqs.pbir import source_digest
 from vqs.pipeline import repair_candidate, verify_candidate
 from vqs.premium import audit as premium_audit
@@ -780,13 +780,18 @@ def _run_metrics(out, session, started):
             "png_cache": decode_cache_stats()}
 
 
-def probe(source, out, *, repair=False, backend="microsoft",
-          bundle_dir=None, regions_dir=None, intent_contract=None, desktop=False):
+def probe(source, out, **options):
+    """One design run; its decoded-frame cache lives and dies with it."""
+    with decode_cache_scope():
+        return _probe(source, out, **options)
+
+
+def _probe(source, out, *, repair=False, backend="microsoft",
+           bundle_dir=None, regions_dir=None, intent_contract=None, desktop=False):
     if not isinstance(repair, bool) or not isinstance(desktop,bool):
         raise TypeError("repair and desktop must be booleans")
     started = time.monotonic()
     stage_timer.reset()
-    reset_decode_cache()
     if desktop and not repair:
         raise ValueError("Desktop design requires explicit candidate repair mode")
     if regions_dir is not None and bundle_dir is None:
