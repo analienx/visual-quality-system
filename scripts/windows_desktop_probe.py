@@ -106,8 +106,8 @@ def benchmark_capture(cli, pid, project, report, work):
     import statistics
 
     from vqs.capture import _bridge_payload, _png_pixels, select_instance
-    from vqs.repair.runtime import LocalBridgePort, reload_instance
     from vqs.pbir import report_context
+    from vqs.repair.runtime import LocalBridgePort, reload_instance
 
     baseline = _snapshot(project)
     expected = [p["id"] for p in report_context(report)["pages"]]
@@ -145,7 +145,10 @@ def benchmark_capture(cli, pid, project, report, work):
         else:
             record = payload.get("screenshot", payload)
             if record.get("pageId") != page:
-                raise ValueError("selected capture did not explicitly identify page")
+                raise ValueError(
+                    f"selected capture did not explicitly identify page "
+                    f"(got {record.get('pageId')!r}, keys={sorted(record)})"
+                )
             paths = {page: destination / "selected.png"}
         for path in paths.values():
             if not path.resolve().is_relative_to(destination.resolve()) or not path.is_file():
@@ -184,6 +187,70 @@ def benchmark_capture(cli, pid, project, report, work):
         result["reload"]["capture"] = following
         result["reload"]["same_png_as_prior_single"] = (
             following["selected_sha256"] == result["trials"][-1]["single"]["selected_sha256"])
+        # Control 1: changed-revision same-PID reload proof on a single visual.
+        # Isolated so any failure never invalidates paired capture or Control 0.
+        try:
+            vis_dir = report / "definition" / "pages" / page / "visuals"
+            target_vis = None
+            old_y = new_y = None
+            for cand_path in sorted(vis_dir.glob("*/visual.json")):
+                cand_doc = json.loads(cand_path.read_text(encoding="utf-8-sig"))
+                pos = cand_doc.get("position")
+                if (isinstance(pos, dict) and type(pos.get("y")) in (int, float)
+                        and not cand_doc.get("isHidden") and not cand_doc.get("parentGroupName")):
+                    target_vis = cand_path
+                    old_y = float(pos["y"])
+                    new_y = old_y + 12.0 if old_y < 100.0 else old_y - 12.0
+                    pos["y"] = new_y
+                    cand_path.write_text(json.dumps(cand_doc, indent=2), encoding="utf-8")
+                    break
+            if target_vis is None:
+                raise ValueError("no movable visible visual found for changed-revision reload")
+            edited_baseline = _snapshot(project)
+            if edited_baseline == baseline:
+                raise ValueError("changed-revision edit did not change project digest")
+            inst_before = select_instance(str(report), pid, 15, status_payload=_status(cli, pid))
+            t0 = time.perf_counter()
+            reloaded = reload_instance(LocalBridgePort(binary=cli, timeout=120), inst_before)
+            reload_sec = round(time.perf_counter() - t0, 4)
+            after_st = _status(cli, int(reloaded["pid"]))
+            after_insts = after_st.get("instances")
+            after_inst = after_insts[0] if isinstance(after_insts, list) and after_insts else {}
+            post_dir = target_root / "post-edit-reload"
+            post_dir.mkdir()
+            t1 = time.perf_counter()
+            c2, _out2, _ = _run(
+                [cli, "screenshot", page, "--pid", str(reloaded["pid"]),
+                 "--output", str(post_dir / "selected.png"),
+                 "--scale", "2", "--wait-seconds", "35"],
+                timeout=180,
+            )
+            cap_sec = round(time.perf_counter() - t1, 4)
+            if c2 != 0 or not (post_dir / "selected.png").is_file():
+                raise ValueError(f"changed-revision screenshot failed: rc={c2}")
+            post_sha = hashlib.sha256((post_dir / "selected.png").read_bytes()).hexdigest()
+            w2, h2, uni2 = _png_pixels(post_dir / "selected.png")
+            result["changed_revision_reload"] = {
+                "status": "measured",
+                "edited_page": page,
+                "edited_visual": target_vis.parent.name,
+                "y_before": old_y,
+                "y_after": new_y,
+                "same_pid": int(reloaded["pid"]) == int(pid),
+                "hasUnsavedChanges_after": after_inst.get("hasUnsavedChanges"),
+                "source_intact_after_reload": _snapshot(project) == edited_baseline,
+                "reload_seconds": reload_sec,
+                "capture_seconds": cap_sec,
+                "dimensions": [w2, h2],
+                "blank": uni2,
+                "png_changed_vs_pre_edit": post_sha != following["selected_sha256"],
+                "selected_sha256": post_sha,
+            }
+        except Exception as exc:  # noqa: BLE001 - isolated Control 1
+            result["changed_revision_reload"] = {
+                "status": "blocked",
+                "reason": f"{type(exc).__name__}: {exc}"[:300],
+            }
     except (OSError, ValueError, TypeError, KeyError, LookupError) as exc:
         result["reason"] = f"{type(exc).__name__}: {exc}"[:300]
         if result["status"] == "measured":

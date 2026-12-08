@@ -48,6 +48,9 @@ SUPPORTED_REPORT_SCHEMAS = frozenset({
     _FABRIC_ITEM + "report/definition/report/3.1.0/schema.json",
     _FABRIC_ITEM + "report/definition/report/3.2.0/schema.json",
     PINNED_REPORT_SCHEMA,
+    # Empirically observed written by Power BI Desktop 2.160.1151.0 (26.11)
+    # on native Save (hosted probe run 47938550030, artifact 16114155595).
+    _FABRIC_ITEM + "report/definition/report/3.4.0/schema.json",
 })
 SUPPORTED_VERSION_METADATA_SCHEMAS = frozenset({VERSION_METADATA_SCHEMA})
 # Supported report content formats, as padded (major, minor, patch).
