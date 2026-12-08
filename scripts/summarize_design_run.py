@@ -66,7 +66,7 @@ def _frames(run):
 
 def _canvas_evidence(run):
     keys = ("method", "status", "raw_pixels", "crop", "source_canvas", "effective_scale",
-            "frame_orientation", "host_divider_x", "host_divider_color", "error", "reason")
+            "frame_orientation", "edge_selection", "host_divider_x", "host_divider_color", "error", "reason")
     out = {}
     for folder in ("baseline-renders-workspace", "render-1"):
         data = _load(run / folder / "canvas-evidence.json")
