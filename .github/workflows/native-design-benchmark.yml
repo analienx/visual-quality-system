@@ -23,12 +23,6 @@ jobs:
   benchmark:
     runs-on: windows-latest
     timeout-minutes: 75
-    strategy:
-      fail-fast: false
-      matrix:
-        # "default" keeps the runner's screen; the other sets it first, to test
-        # whether the 1242x1000 capture is a small-window framing problem.
-        display: ["default", "1920x1080"]
     env:
       # Owner accepted the Microsoft Modeling MCP EULA for this benchmark (#216).
       PBI_MODELING_MCP_ACCEPT_EULA: "true"
@@ -64,11 +58,10 @@ jobs:
           $exe = 'C:\Program Files\Microsoft Power BI Desktop\bin\PBIDesktop.exe'
           "Installed Power BI Desktop $((Get-Item $exe).VersionInfo.ProductVersion)"
       - name: Set display mode
-        if: matrix.display != 'default'
+        # The runner's default 1024x768 screen maximizes Desktop at 1040x736,
+        # too small for the whole canvas (run 48118041425); every page blocked.
         shell: pwsh
-        run: |
-          $w, $h = '${{ matrix.display }}'.Split('x')
-          ./scripts/set_display.ps1 -Width $w -Height $h
+        run: ./scripts/set_display.ps1 -Width 1920 -Height 1080
       - name: Prepare a disposable fictional copy
         shell: bash
         run: |
@@ -93,6 +86,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: native-design-summary-${{ matrix.display }}
+          name: native-design-summary
           path: ${{ runner.temp }}/native-design-summary.json
           if-no-files-found: warn

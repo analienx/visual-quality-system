@@ -383,7 +383,7 @@ def _locate_framed_canvas(
                 diffs = [_color_diff(p, out_rgb) for p in px]
                 return sorted(diffs)[len(diffs) // 2], sum(d >= 8 for d in diffs)
 
-            def _find_edge_down() -> int | None:
+            def _find_edge_down() -> list[int]:
                 # Find first row that differs from outspace, then advance past
                 # any monotonic drop-shadow ramp to the sharpest step into the page.
                 first_non_out = None
@@ -393,11 +393,12 @@ def _locate_framed_canvas(
                         first_non_out = y
                         break
                 if first_non_out is None:
-                    return None
+                    return []
                 # If a soft shadow precedes the page edge (e.g. 255->250->...->228->page),
                 # pick the crisp step within [first_non_out, first_non_out + 45].
                 best_y = first_non_out
                 best_step = 0
+                crisp = []
                 limit = min(height // 2, first_non_out + 48)
                 for y in range(first_non_out, limit):
                     step_diffs = [
@@ -408,12 +409,14 @@ def _locate_framed_canvas(
                         for x in x_samples
                     ]
                     med_step = sorted(step_diffs)[len(step_diffs) // 2]
+                    if med_step >= 10:
+                        crisp.append(y)
                     if med_step > best_step:
                         best_step = med_step
                         best_y = y
-                return best_y if best_step >= 10 else None
+                return [best_y] + [y for y in crisp if y != best_y] if best_step >= 10 else []
 
-            def _find_edge_up() -> int | None:
+            def _find_edge_up() -> list[int]:
                 first_non_out = None
                 for y in range(height - 11, height // 2, -1):
                     med_d, hits = _row_delta(y, bot_out)
@@ -421,9 +424,10 @@ def _locate_framed_canvas(
                         first_non_out = y
                         break
                 if first_non_out is None:
-                    return None
+                    return []
                 best_y = first_non_out + 1
                 best_step = 0
+                crisp = []
                 limit = max(height // 2, first_non_out - 48)
                 for y in range(first_non_out, limit, -1):
                     step_diffs = [
@@ -434,16 +438,15 @@ def _locate_framed_canvas(
                         for x in x_samples
                     ]
                     med_step = sorted(step_diffs)[len(step_diffs) // 2]
+                    if med_step >= 10:
+                        crisp.append(y + 1)
                     if med_step > best_step:
                         best_step = med_step
                         best_y = y + 1
-                return best_y if best_step >= 10 else None
+                return [best_y] + [y for y in crisp if y != best_y] if best_step >= 10 else []
 
-            page_top = _find_edge_down()
-            page_bottom = _find_edge_up()
-            if page_top is not None and page_bottom is not None:
+            def _framed_fit(page_top: int, page_bottom: int) -> dict[str, Any] | None:
                 page_h = page_bottom - page_top
-                page_w = seam_x
                 # Allow 1-2px gap immediately before the Filters hairline
                 for gap in (0, 1, 2):
                     cand_w = seam_x - gap
@@ -466,6 +469,29 @@ def _locate_framed_canvas(
                             "host_divider_color": list(seam_color),
                             "host_ui_excluded": True,
                         }
+                return None
+
+            tops, bottoms = _find_edge_down(), _find_edge_up()
+            if tops and bottoms:
+                fit = _framed_fit(tops[0], bottoms[0])
+                if fit is not None:
+                    return fit
+                # Page content near an edge (a slicer 8 px under the top on
+                # hosted 2.160) can out-step the frame edge. Another crisp-step
+                # pair counts only if exactly one fits the divider width, the
+                # PBIR aspect and symmetric outspace together.
+                fits = {}
+                for top in tops:
+                    for bottom in bottoms:
+                        fit = _framed_fit(top, bottom)
+                        if fit is not None:
+                            fits[tuple(fit["crop"])] = fit
+                if len(fits) > 1:
+                    raise CanvasUnproven("ambiguous framed page edges: "
+                                         f"{sorted(fits)} all fit the canvas")
+                if fits:
+                    [fit] = fits.values()
+                    return {**fit, "edge_selection": "unique_crisp_step_pair"}
     # Try pillarboxed framed canvas (left & right outspace margins beside Filters seam)
     y_samples = [
         int(height * frac)

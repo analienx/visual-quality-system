@@ -1733,3 +1733,29 @@ def test_s41_01_unsupported_full_model_port_cannot_silently_downgrade() -> None:
     assert ok["coverage"] == "full_model"
     assert ok["declared_table_count"] == 2
 
+
+
+def _dark_scene_with(path: Path, *spans: tuple[int, int, tuple[int, int, int]]) -> Path:
+    """Dark 896x504 framed page (top edge y=98) with full-width content rows."""
+    def edit(rows):
+        for start, stop, colour in spans:
+            for y in range(start, stop):
+                for x in range(int(896 * 0.95)):
+                    rows[y][3 * x:3 * x + 3] = bytes(colour)
+    return _framed_scene(path, width=1100, height=700, page_w=896, page_h=504,
+                         outspace=(30, 34, 42), page_bg=(15, 23, 42), seam_rgb=(82, 92, 108),
+                         pane_bg=(24, 28, 36), shadow=False, edit_rows=edit)
+
+
+def test_content_stepping_harder_than_the_frame_edge_still_locates(tmp_path: Path) -> None:
+    """Hosted 2.160: a slicer just under the page top out-stepped the frame edge."""
+    frame = locate_desktop_canvas(_dark_scene_with(tmp_path / "band.png", (108, 138, (120, 120, 60))),
+                                  (1280, 720))
+    assert frame["crop"] == [0, 98, 896, 504]
+    assert frame["edge_selection"] == "unique_crisp_step_pair"
+
+
+def test_two_fitting_edge_pairs_fail_closed(tmp_path: Path) -> None:
+    src = _dark_scene_with(tmp_path / "hair.png", (99, 100, (150, 150, 150)), (599, 600, (150, 150, 150)))
+    with pytest.raises(CanvasUnproven, match="ambiguous framed page edges"):
+        locate_desktop_canvas(src, (1280, 720))
