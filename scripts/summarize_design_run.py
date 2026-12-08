@@ -40,8 +40,17 @@ def _frame_numbers(png):
     seam = c._find_host_divider(raw, width, height, channels)
     xs = [int(width * f) for f in (0.05, 0.25, 0.5, 0.75, 0.95)]
     ys = [4, int(height * 0.1), int(height * 0.5), int(height * 0.9), height - 5]
+    med = lambda px: [sorted(p[k] for p in px)[len(px) // 2] for k in range(3)]
+    step = max(1, min(width, height) // 100)
+    # Coarse 1-D colour profiles (median per sampled row/column): enough to
+    # place canvas edges, never an image.
+    rows = [med([c._rgb_at(raw, width, channels, x, y) for x in range(0, width, step)])
+            for y in range(0, height, step)]
+    cols = [med([c._rgb_at(raw, width, channels, x, y) for y in range(0, height, step)])
+            for x in range(0, width, step)]
     return {"size": [width, height], "channels": channels, "divider": list(seam),
-            "samples": {f"{x},{y}": list(c._rgb_at(raw, width, channels, x, y)) for y in ys for x in xs}}
+            "samples": {f"{x},{y}": list(c._rgb_at(raw, width, channels, x, y)) for y in ys for x in xs},
+            "profile_step": step, "row_medians": rows, "col_medians": cols}
 
 
 def _frames(run):
@@ -52,6 +61,20 @@ def _frames(run):
                 out[f"{folder}/{png.stem[:24]}"] = _frame_numbers(png)
             except (OSError, ValueError, KeyError, IndexError) as exc:
                 out[f"{folder}/{png.stem[:24]}"] = {"error": type(exc).__name__}
+    return out
+
+
+def _canvas_evidence(run):
+    keys = ("method", "status", "raw_pixels", "crop", "source_canvas", "effective_scale",
+            "frame_orientation", "host_divider_x", "host_divider_color", "error", "reason")
+    out = {}
+    for folder in ("baseline-renders-workspace", "render-1"):
+        data = _load(run / folder / "canvas-evidence.json")
+        pages = data.get("pages") if isinstance(data, dict) else None
+        if isinstance(pages, dict):
+            out[folder] = {"status": data.get("status"),
+                           "pages": {p[:24]: {k: v.get(k) for k in keys if k in v}
+                                     for p, v in list(pages.items())[:4] if isinstance(v, dict)}}
     return out
 
 
@@ -88,8 +111,9 @@ def summarize(root):
                         ("status", "stop_reason", "selected_subject", "workspace", "error")},
         "attempts": attempts,
         "rendered_spacing": loop.get("rendered_spacing"),
-        "frames": _frames(root / "run"),
-    })
+        "canvas_evidence": _canvas_evidence(root / "run"),
+        "host_geometry": _load(root / "host-geometry.json"),
+    }) | {"frames": _frames(root / "run")}   # numbers only; profiles exceed the scrub's 24-item cap
 
 
 if __name__ == "__main__":

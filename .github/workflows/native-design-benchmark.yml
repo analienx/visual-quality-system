@@ -70,6 +70,10 @@ jobs:
           root="$RUNNER_TEMP/vqs-bench"
           vqs design "$root/contoso/Contoso Retail.pbip" --desktop --out "$root/run" \
             > "$root/design.json" 2> "$root/design.err" || echo "design exit $?"
+      - name: Record screen and Desktop window geometry (numbers only)
+        if: always()
+        shell: pwsh
+        run: ./scripts/host_geometry.ps1 | Out-File -Encoding utf8 "$env:RUNNER_TEMP/vqs-bench/host-geometry.json"
       - name: Summarize (JSON only)
         if: always()
         shell: bash
