@@ -614,10 +614,12 @@ class RenderSession:
                 observations=details["observations"]
                 measured=sum(o.get("status")=="measured" for o in observations)
                 unknown=sum(o.get("status")=="unmeasured" for o in observations)
+                preserved=sum(o.get("status")=="unchanged_within_tolerance" for o in observations)
                 signals={k:sum(o.get(k,0) for o in observations)
                          for k in ("cleared","reduced","new","worsened")}
                 attempt["scoped_review"]={
                     **coverage,"measured_visuals":measured,"unmeasured_visuals":unknown,
+                    "preserved_within_tolerance_visuals":preserved,
                     "unexplained_pages":len(result["pages_failed"]),
                     "observed_pages":result["pages_compared"],
                     "unobserved_pages":len(manifest["page_fingerprints"]["page_order"])-result["pages_compared"],

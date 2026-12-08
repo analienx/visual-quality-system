@@ -714,3 +714,73 @@ def test_cli_accepts_pbip_paths(tmp_path, pair, capsys):
     assert code == 2, printed
     assert printed["verdict"] == "blocked"
     assert printed["pages"][0]["status"] == "pass"
+
+
+# --- bounded preservation evidence for unedited visuals of any type -------
+
+def _frame(pixels, w=40, h=30):
+    raw = bytearray(b"\xff" * (w * h * 3))
+    for (x, y), level in pixels.items():
+        raw[(y * w + x) * 3] = 255 - level
+    return ({"crop": [0, 0, w, h]}, w, h, 3, bytes(raw))
+
+
+def _preserved(pixels, *, box=(5, 5, 25, 25), same=True, edited=()):
+    from vqs.visual.compare import _preserved_within_tolerance
+
+    return _preserved_within_tolerance(_frame({}), _frame(pixels), (box, box), same, list(edited), TOL)
+
+
+def test_unedited_visual_within_tolerance_is_preserved_with_its_count():
+    kept = _preserved({(6, 6): 2, (7, 6): 1})
+    assert kept == {"tolerated_pixels": 2, "max_level": 2, "fraction": 0.005, "box": [5, 5, 25, 25]}
+
+
+@pytest.mark.parametrize("case", ["three_levels", "broad", "moved", "near_edit"])
+def test_preservation_negative_controls(case):
+    pixels, kwargs = {(6, 6): 1}, {}
+    if case == "three_levels":
+        pixels = {(6, 6): 3}
+    elif case == "broad":                      # 3 px of 400 > 0.5 %
+        pixels = {(6, 6): 1, (7, 6): 1, (8, 6): 1}
+    elif case == "moved":
+        kwargs["same"] = False
+    else:                                      # edited box 2 px away < 3 px placement slack
+        kwargs["edited"] = [(27, 5, 35, 25)]
+    assert _preserved(pixels, **kwargs) is None
+
+
+def test_edited_visual_never_gets_preservation_status(tmp_path):
+    """An edited visual on a page whose pixels pass is measured or held, never
+    'unchanged_within_tolerance'; with no inspectable source it stays unmeasured."""
+    from vqs.visual.compare import _observed_quality_delta
+
+    base, cand = _frame({}, 60, 50), _frame({(6, 6): 1}, 60, 50)
+    rects = {("p", "v"): {"x": 5, "y": 5, "width": 30, "height": 30}}
+    entry = {"pixels_changed": 1, "pixels_unexplained": 0, "canvas_pixels": [60, 50],
+             "changed_box": [6, 6, 6, 6], "edited_visuals": ["v"], "attributed_rects": []}
+    observations = []
+    _observed_quality_delta("p", base, cand, entry, rects, rects, tmp_path / "a", tmp_path / "b",
+                            1, 1, {"pairs": 2, "pixels": float("inf")}, observations, TOL)
+    assert [(o["status"], o["reason"][:6]) for o in observations] == [("unmeasured", "error:")]
+    entry["edited_visuals"] = []
+    observations.clear()
+    _observed_quality_delta("p", base, cand, entry, rects, rects, tmp_path / "a", tmp_path / "b",
+                            1, 1, {"pairs": 2, "pixels": float("inf")}, observations, TOL)
+    assert [o["status"] for o in observations] == ["unchanged_within_tolerance"]
+
+
+def test_preserved_unedited_visual_counts_toward_coverage_but_edited_unsupported_holds():
+    from vqs.visual.candidate import select_observed_candidate
+
+    scope = {"status": "presentation_only", "visuals": [["p", "e"], ["p", "u"]]}
+    pages = [{"page": "p", "pixels_changed": 9, "pixels_unexplained": 0}]
+    preserved = {"page": "p", "visual": "u", "status": "unchanged_within_tolerance"}
+    edited_ok = {"page": "p", "visual": "e", "status": "measured"}
+    edited_unsupported = {"page": "p", "visual": "e", "status": "unmeasured", "reason": "type_unsupported"}
+    assert select_observed_candidate(scope, pages, [edited_ok, preserved], source_improved=True)[
+        "action"] == "prefer_candidate_for_review"
+    assert select_observed_candidate(scope, pages, [edited_unsupported, preserved], source_improved=True) == {
+        "action": "hold_candidate", "reason": "affected visual coverage incomplete"}
+    assert select_observed_candidate(scope, pages, [edited_ok], source_improved=True)[
+        "action"] == "hold_candidate"

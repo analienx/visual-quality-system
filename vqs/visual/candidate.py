@@ -344,7 +344,9 @@ def select_observed_candidate(scope: dict, pages: list[dict], observations: list
         if kinds:
             detail += " (" + ", ".join(kinds[:3]) + ")"
         return action("retain_baseline", "new or worsened measured visual defect"+detail)
-    measured = {(o["page"],o["visual"]) for o in observations if o["status"] in ("measured","unchanged")}
+    # unchanged_within_tolerance exists only for UNEDITED visuals (compare.py).
+    measured = {(o["page"],o["visual"]) for o in observations
+                if o["status"] in ("measured","unchanged","unchanged_within_tolerance")}
     # An edited visual on a pixel-identical page has an observed no-effect,
     # but must not be used to claim a quality improvement on another page.
     identical_pages = {p["page"] for p in pages if not p["pixels_changed"]}

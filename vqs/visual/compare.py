@@ -635,8 +635,44 @@ def _equal_crop_rows(base, cand, boxes):
     return True
 
 
+def _preserved_within_tolerance(base, cand, boxes, same_rect, edited_boxes, tolerance):
+    """Bounded preservation evidence for one UNEDITED visual of any type.
+
+    Holds only if its absolute rect is unchanged, its box keeps clear of
+    every edited box (already margin-dilated) by Desktop's placement slack,
+    every pixel of its crop differs by at most ``max_level`` and the
+    differing pixels are at most ``max_fraction`` of its area. Returns the
+    record to report, or None (the caller then measures or holds it).
+    """
+    box = boxes[1]
+    if not same_rect or boxes[0] != box:
+        return None
+    pad = DESKTOP_PLACEMENT_PX
+    if any(box[0] < r + pad and l - pad < box[2] and box[1] < b + pad and t - pad < box[3]
+           for l, t, r, b in edited_boxes):
+        return None
+    one, two = _crop_from_canvas(base, box), _crop_from_canvas(cand, box)
+    ch_one, ch_two = base[3], cand[3]
+    area = (box[2] - box[0]) * (box[3] - box[1])
+    count = worst = 0
+    for i in range(area):
+        a = one[i * ch_one:i * ch_one + min(3, ch_one)] * (3 if ch_one == 1 else 1)
+        b = two[i * ch_two:i * ch_two + min(3, ch_two)] * (3 if ch_two == 1 else 1)
+        if a != b:
+            diff = max(abs(x - y) for x, y in zip(a, b))
+            if diff > tolerance["max_level"]:
+                return None
+            count += 1
+            worst = max(worst, diff)
+    if count > tolerance["max_fraction"] * area:
+        return None
+    return {"tolerated_pixels": count, "max_level": worst, "fraction": round(count / area, 6),
+            "box": list(box)}
+
+
 def _observed_quality_delta(page, base, cand, entry, base_rects, cand_rects,
-                            base_report, cand_report, sx, sy, budget, observations=None):
+                            base_report, cand_report, sx, sy, budget, observations=None,
+                            tolerance=None):
     """Reuse decoded captures. Compare changed native crops within a hard budget.
 
     This is diagnostic only: row-count equality is not answer/interaction
@@ -697,6 +733,13 @@ def _observed_quality_delta(page, base, cand, entry, base_rects, cand_rects,
                 skipped += 1
                 record(vid,"unmeasured",{"reason":"crop_too_large"})
                 continue
+            if tolerance and vid not in edited:
+                kept = _preserved_within_tolerance(base, cand, boxes, old == new,
+                                                   entry["attributed_rects"], tolerance)
+                if kept is not None:
+                    unchanged += 1
+                    record(vid, "unchanged_within_tolerance", kept)
+                    continue
             docs = [_read_padding_source(report,page,vid) for report in (base_report,cand_report)]
             kinds = [doc.get("visual",{}).get("visualType") for doc in docs]
             if (not isinstance(kinds[0],str) or kinds[0]!=kinds[1]
@@ -936,7 +979,7 @@ def _compare_renders(baseline_renders: str | Path, candidate_renders: str | Path
                           "pixels":float("inf"),"scan_pixels":float("inf")}
         signal_note = _observed_quality_delta(page,base,cand,entry,base_rects,cand_rects,
                                                baseline_report,candidate_report,b_sx,b_sy,quality_budget,
-                                               observations)
+                                               observations,tolerance)
         if signal_note:
             entry["reason"] += "; " + signal_note
         page_results.append(entry)
