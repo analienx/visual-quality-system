@@ -308,3 +308,24 @@ def test_wp58_unrelated_budget_does_not_hide_clipping_and_body_padding():
     assert "edge_clipping_review" in kinds
     assert "unbalanced_visual_padding_review" in kinds
     assert "content_budget_violation" not in kinds
+
+
+def test_rendered_content_bbox_and_insets_measured_in_pixels():
+    ink = (20, 45, 100)
+    # 2px frame + content occupying x=[20..179], y=[12..117] inside 200x140 crop.
+    framed = _canvas(200, 140, rects=(
+        (0, 0, 200, 2, ink), (0, 138, 200, 140, ink),
+        (0, 0, 2, 140, ink), (198, 0, 200, 140, ink),
+        (20, 12, 180, 118, ink),
+    ))
+    res = inspect_pixels(framed, 200, 140, 3, visual_type="clusteredColumnChart")
+    assert res["metrics"]["frame_inset_px"] == 2
+    assert res["metrics"]["content_bbox_px"] == [20, 12, 180, 118]
+    assert res["metrics"]["rendered_insets_px"] == {
+        "top": 12, "right": 20, "bottom": 22, "left": 20,
+    }
+    # Blank canvas must not fabricate pixel content boundaries.
+    blank = _canvas(200, 140)
+    res_blank = inspect_pixels(blank, 200, 140, 3, visual_type="clusteredColumnChart")
+    assert "rendered_insets_px" not in res_blank["metrics"]
+    assert "content_bbox_px" not in res_blank["metrics"]

@@ -139,6 +139,7 @@ def test_version_unsupported_metadata_patch_blocked(tmp_path: Path) -> None:
     "https://example.invalid/definition/report/3.3.999/schema.json",
     FAIR_USE + "report/definition/report/3.3.999/schema.json",
     FAIR_USE + "report/definition/report/3.3.1/schema.json",
+    FAIR_USE + "report/definition/report/3.4.1/schema.json",
     FAIR_USE + "report/definition/report/3.3/schema.json",
     FAIR_USE + "report/definition/report/banana/schema.json",
     FAIR_USE + "report/definition/dataset/3.3.0/schema.json",
@@ -173,9 +174,9 @@ def test_dangling_index_name_ignored(tmp_path: Path) -> None:
     assert [page["id"] for page in info["pages"]] == ["P1"]
 
 
-@pytest.mark.parametrize("version", ["2.1.0", "3.1.0", "3.2.0"])
+@pytest.mark.parametrize("version", ["2.1.0", "3.1.0", "3.2.0", "3.4.0"])
 def test_published_microsoft_report_schemas_accepted(tmp_path: Path, version: str) -> None:
-    """Published official Fabric report schemas (2.1.0, 3.1.0, 3.2.0) pass."""
+    """Published and Desktop-observed Fabric report schemas (2.1.0, 3.1.0, 3.2.0, 3.4.0) pass."""
     doc = {"$schema": FAIR_USE + f"report/definition/report/{version}/schema.json",
            "layoutOptimization": "None", "themeCollection": {}}
     info = report_context(_report(tmp_path, report_doc=doc))

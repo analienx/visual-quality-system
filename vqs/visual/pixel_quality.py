@@ -470,23 +470,27 @@ def inspect_pixels(
         metric["map_plot_foreground_pixels"] = map_plot_foreground
         metric["map_plot_foreground_fraction"] = round(
             map_plot_foreground / map_plot_area, 5)
-    if isinstance(declared_padding, Mapping) and count:
+    if reliable and count:
         rendered_px = {
-            "left": min_x,
-            "right": width - 1 - max_x,
             "top": min_y,
+            "right": width - 1 - max_x,
             "bottom": height - 1 - max_y,
+            "left": min_x,
         }
-        deltas = {
-            side: round(rendered_px[side] - float(declared_padding[side]), 2)
-            for side in ("top", "right", "bottom", "left")
-            if type(declared_padding.get(side)) in (int, float)
-        }
-        if deltas:
-            # This is foreground distance minus scaled declaration, not a
-            # measurement of the renderer's actual padding property.
-            metric["declared_vs_rendered_padding_px"] = deltas
-            metric["declared_padding_px"] = {side: declared_padding[side] for side in deltas}
+        metric["frame_inset_px"] = frame_px
+        metric["content_bbox_px"] = [min_x, min_y, max_x + 1, max_y + 1]
+        metric["rendered_insets_px"] = rendered_px
+        if isinstance(declared_padding, Mapping):
+            deltas = {
+                side: round(rendered_px[side] - float(declared_padding[side]), 2)
+                for side in ("top", "right", "bottom", "left")
+                if type(declared_padding.get(side)) in (int, float)
+            }
+            if deltas:
+                # This is foreground distance minus scaled declaration, not a
+                # measurement of the renderer's actual padding property.
+                metric["declared_vs_rendered_padding_px"] = deltas
+                metric["declared_padding_px"] = {side: declared_padding[side] for side in deltas}
 
     findings: list[dict[str, Any]] = []
     if not reliable:

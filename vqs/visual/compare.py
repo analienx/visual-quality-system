@@ -608,7 +608,18 @@ def _observed_quality_delta(page, base, cand, entry, base_rects, cand_rects,
                 continue
             measured += 1
             delta = {k:sum(c["change"]==k for c in changes) for k in counts}
-            record(vid,"measured",{**delta,"signals":changes})
+            extra: dict[str, Any] = {**delta, "signals": changes}
+            before_insets = results[0].get("metrics", {}).get("rendered_insets_px")
+            after_insets = results[1].get("metrics", {}).get("rendered_insets_px")
+            if isinstance(before_insets, dict) and isinstance(after_insets, dict):
+                extra["insets_px_before"] = dict(before_insets)
+                extra["insets_px_after"] = dict(after_insets)
+                extra["insets_delta_px"] = {
+                    side: after_insets[side] - before_insets[side]
+                    for side in ("top", "right", "bottom", "left")
+                    if side in before_insets and side in after_insets
+                }
+            record(vid,"measured",extra)
             for key,val in delta.items():
                 counts[key] += val
         except (OSError,ValueError,TypeError,KeyError,RuntimeError,ArithmeticError):

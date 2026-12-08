@@ -45,8 +45,12 @@ def test_comparison_reuses_buffers_and_counts_unknown_budget(tmp_path):
     entry=_compare_page("p",base,cand,[(0,0,120,100)])
     entry["edited_visuals"]=["v"]
     budget={"pairs":1,"pixels":24000}
-    note=_observed_quality_delta("p",base,cand,entry,rects,rects,*roots,Fraction(1),Fraction(1),budget)
+    observations=[]
+    note=_observed_quality_delta("p",base,cand,entry,rects,rects,*roots,Fraction(1),Fraction(1),budget,observations)
     assert "1 measured" in note and "1 cleared" in note and "state parity unproven" in note,note
+    assert observations[0]["insets_px_before"] == {"top": 18, "right": 0, "bottom": 36, "left": 15}
+    assert observations[0]["insets_px_after"] == {"top": 18, "right": 12, "bottom": 36, "left": 15}
+    assert observations[0]["insets_delta_px"] == {"top": 0, "right": 12, "bottom": 0, "left": 0}
     assert budget=={"pairs":0,"pixels":0}
     note=_observed_quality_delta("p",base,cand,entry,rects,rects,*roots,Fraction(1),Fraction(1),budget)
     assert "1 unmeasured" in note and "0 cleared" in note,note

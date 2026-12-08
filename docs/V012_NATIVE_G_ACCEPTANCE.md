@@ -159,3 +159,19 @@ screenshots stay outside Git.
 
 Engineering evidence on a disposable fictional copy only: not G2/G4 review,
 G6 promotion or acceptance of any customer report.
+
+## Disposable-runner Desktop probe (Power BI Desktop 2.160.1151.0, 26.11)
+
+Observed on ephemeral GitHub Windows runner against a disposable copy of the
+fictional Contoso demo PBIP with Bridge CLI `1.0.0` and pinned authoring CLI
+`0.5.0` (run `47938550030`, artifact `16114155595`, ZIP SHA-256
+`642f2b569dad8baefddedf547dda574480948db8edf8304ac962b9e4c5bda540`):
+
+| Question | Observation | Consequence in code |
+| --- | --- | --- |
+| Cold open to Bridge ready | `25.60 s` (`status_wait_seconds: 22`, `hasUnsavedChanges: true`, 5 pages) | Matches 2.159 unsaved-on-open behavior |
+| Non-ASCII + mixed-case launch path | `os_command_line_has_typed_case: true`, `non_ascii_path_intact: true`, `psutil_installed: false` | Built-in CIM identity and UTF-8 handling intact on 2.160 |
+| Native UIA Save metadata | `unsaved_before: true` -> `unsaved_after: false`; `definition/version.json` stayed `versionMetadata/1.0.0` + `version: "2.0.0"`; **`definition/report.json` `$schema` upgraded `3.3.0` -> `3.4.0`** | Added canonical `report/definition/report/3.4.0/schema.json` to `SUPPORTED_REPORT_SCHEMAS` in `vqs/pbir.py` while keeping T02 unlisted-patch and foreign-host rejection strict |
+
+Engineering evidence on a disposable fictional copy only: not G2/G4 review,
+G6 promotion or acceptance of any customer report.
