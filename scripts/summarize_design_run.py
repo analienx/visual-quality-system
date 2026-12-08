@@ -31,6 +31,30 @@ def _scrub(value):
     return value
 
 
+def _frame_numbers(png):
+    """Numbers only (size, divider, sampled colours); never pixels or images."""
+    from vqs.visual import canvas as c
+
+    width, height, channels, data = c._decode_png(png)
+    raw = c._unfilter_scanlines(width, channels, data)
+    seam = c._find_host_divider(raw, width, height, channels)
+    xs = [int(width * f) for f in (0.05, 0.25, 0.5, 0.75, 0.95)]
+    ys = [4, int(height * 0.1), int(height * 0.5), int(height * 0.9), height - 5]
+    return {"size": [width, height], "channels": channels, "divider": list(seam),
+            "samples": {f"{x},{y}": list(c._rgb_at(raw, width, channels, x, y)) for y in ys for x in xs}}
+
+
+def _frames(run):
+    out = {}
+    for folder in ("baseline-renders-workspace", "render-1"):
+        for png in [p for p in sorted((run / folder).glob("*.png")) if not p.name.startswith("canvas-")][:4]:
+            try:
+                out[f"{folder}/{png.stem[:24]}"] = _frame_numbers(png)
+            except (OSError, ValueError, KeyError, IndexError) as exc:
+                out[f"{folder}/{png.stem[:24]}"] = {"error": type(exc).__name__}
+    return out
+
+
 def summarize(root):
     root = Path(root)
     populate = _load(root / "populate.json")
@@ -52,6 +76,7 @@ def summarize(root):
                         ("status", "stop_reason", "selected_subject", "workspace", "error")},
         "attempts": attempts,
         "rendered_spacing": loop.get("rendered_spacing"),
+        "frames": _frames(root / "run"),
     })
 
 
