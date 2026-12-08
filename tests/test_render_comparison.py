@@ -784,3 +784,14 @@ def test_preserved_unedited_visual_counts_toward_coverage_but_edited_unsupported
         "action": "hold_candidate", "reason": "affected visual coverage incomplete"}
     assert select_observed_candidate(scope, pages, [edited_ok], source_improved=True)[
         "action"] == "hold_candidate"
+
+
+def test_preservation_needs_one_desktop_pid():
+    from vqs.visual.compare import _preservation_tolerance
+    tol, proof = {"max_level": 2, "max_fraction": 0.005}, {"query_hash": "a" * 64}
+    same = _preservation_tolerance({"desktop": {"pid": 7}}, {"desktop": {"pid": 7}}, tol, proof, "s")
+    assert same["context"] == {"desktop_pid": 7, "query_hash": "a" * 64, "snapshot_sha256": "s"}
+    for base, cand in (({"desktop": {"pid": 7}}, {"desktop": {"pid": 8}}), ({}, {"desktop": {"pid": 7}}),
+                       ({"desktop": {"pid": True}}, {"desktop": {"pid": True}}), ({"desktop": "x"}, {})):
+        assert _preservation_tolerance(base, cand, tol, proof, None) is None
+    assert _preservation_tolerance({"desktop": {"pid": 7}}, {"desktop": {"pid": 7}}, None, proof, None) is None

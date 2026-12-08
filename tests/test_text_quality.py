@@ -93,11 +93,12 @@ def test_textbox_font_px(size, expected):
     assert _textbox_font_px({"visual": "nope"}) is None
 
 
-def _report(root, y):
+def _report(root, y, text="Revenue"):
     path = root / "definition/pages/p/visuals/t/visual.json"
     path.parent.mkdir(parents=True)
     path.write_text(json.dumps({"name": "t", "position": {"x": 0, "y": y, "width": 200, "height": 60},
-                                "visual": {"visualType": "textbox"}}), encoding="utf-8")
+                                "visual": {"visualType": "textbox", "objects": {"general": [{"properties": {
+                                    "paragraphs": [{"textRuns": [{"value": text}]}]}}]}}}), encoding="utf-8")
     return root
 
 
@@ -105,7 +106,7 @@ def _frame(raw, w, h):
     return ({"crop": [0, 0, w, h]}, w, h, 3, raw)
 
 
-def test_edited_textbox_is_measured_by_the_observer(tmp_path):
+def _observe(tmp_path, after_text="Revenue"):
     before, w, h = _crop()
     after, _, _ = _crop(x0=0)                       # the edit clipped the text
     rects = {("p", "t"): {"x": 0, "y": 0, "width": 200, "height": 60}}
@@ -113,9 +114,19 @@ def test_edited_textbox_is_measured_by_the_observer(tmp_path):
              "changed_box": [0, 20, 5, 33], "edited_visuals": ["t"], "attributed_rects": [[0, 0, w, h]]}
     observations = []
     _observed_quality_delta("p", _frame(before, w, h), _frame(after, w, h), entry, rects, rects,
-                            _report(tmp_path / "a", 0), _report(tmp_path / "b", 0), 1, 1,
+                            _report(tmp_path / "a", 0), _report(tmp_path / "b", 0, after_text), 1, 1,
                             {"pairs": 2, "pixels": float("inf")}, observations,
                             {"max_level": 2, "max_fraction": 0.005})
     [obs] = observations
+    return obs
+
+
+def test_edited_textbox_is_measured_by_the_observer(tmp_path):
+    obs = _observe(tmp_path)
     assert obs["status"] == "measured" and obs["new"] == 1
     assert obs["text"]["after"]["rendered_insets_px"]["left"] == 0
+
+
+def test_textbox_content_edit_is_never_measured_as_geometry(tmp_path):
+    obs = _observe(tmp_path, after_text="Revenue (EUR)")
+    assert (obs["status"], obs["reason"]) == ("unmeasured", "textbox_non_geometry_edit")

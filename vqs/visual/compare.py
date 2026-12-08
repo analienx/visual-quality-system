@@ -654,6 +654,20 @@ def _textbox_font_px(doc: dict) -> float | None:
     return max(sizes) if sizes else None
 
 
+def _preservation_tolerance(base_manifest, cand_manifest, tolerance, data_proof, snapshot):
+    """The tolerance plus its verified runtime binding, or None to grant no preservation.
+
+    Both captures must come from one Desktop PID; the data match (readiness
+    query hash, exact snapshot when present) is already required upstream.
+    """
+    pids = [m.get("desktop", {}).get("pid") if isinstance(m.get("desktop"), dict) else None
+            for m in (base_manifest, cand_manifest)]
+    if not tolerance or type(pids[0]) is not int or pids[0] != pids[1]:
+        return None
+    return {**tolerance, "context": {"desktop_pid": pids[0], "query_hash": data_proof["query_hash"],
+                                     "snapshot_sha256": snapshot}}
+
+
 def _preserved_within_tolerance(base, cand, boxes, same_rect, edited_boxes, tolerance):
     """Bounded preservation evidence for one UNEDITED visual of any type.
 
@@ -757,12 +771,19 @@ def _observed_quality_delta(page, base, cand, entry, base_rects, cand_rects,
                                                    entry["attributed_rects"], tolerance)
                 if kept is not None:
                     unchanged += 1
-                    record(vid, "unchanged_within_tolerance", kept)
+                    record(vid, "unchanged_within_tolerance", {**kept, "context": tolerance.get("context")})
                     continue
             docs = [_read_padding_source(report,page,vid) for report in (base_report,cand_report)]
             kinds = [doc.get("visual",{}).get("visualType") for doc in docs]
             if (kinds[0]==kinds[1]=="textbox"
                     and not any(doc.get("parentGroupName") or doc.get("isHidden") for doc in docs)):
+                # Geometry-only: text content and formatting must be untouched,
+                # else "no signal change" could pass a content edit.
+                if ({k:v for k,v in docs[0].items() if k!="position"}
+                        != {k:v for k,v in docs[1].items() if k!="position"}):
+                    skipped += 1
+                    record(vid,"unmeasured",{"reason":"textbox_non_geometry_edit"})
+                    continue
                 if budget["pairs"]<=0 or cost>budget["pixels"]:
                     skipped += 1
                     record(vid,"unmeasured",{"reason":"pair_budget"})
@@ -915,6 +936,7 @@ def _compare_renders(baseline_renders: str | Path, candidate_renders: str | Path
     scope = source_scope(baseline_report, candidate_report,
                          base_manifest["source_sha256"],cand_manifest["source_sha256"])
     pages=sorted(base_pages)
+    snapshots = []
     if _observed_pages is not None:
         from ..powerbi.design_probes import METHOD as PROBE_METHOD
         from ..powerbi.snapshot import METHOD as SNAPSHOT_METHOD
@@ -925,7 +947,6 @@ def _compare_renders(baseline_renders: str | Path, candidate_renders: str | Path
                 or not set(pages)<=base_pages or not set(pages)<=cand_pages):
             raise ComparisonBlocked("private observation does not cover the actual changed pages")
         modes = set()
-        snapshots = []
         for manifest,is_subset in ((base_manifest,base_subset),(cand_manifest,cand_subset)):
             is_probe = (
                 manifest["data_readiness"].get("method") == PROBE_METHOD
@@ -971,6 +992,8 @@ def _compare_renders(baseline_renders: str | Path, candidate_renders: str | Path
     base_rects = _rects(baseline_report)
     cand_rects = _rects(candidate_report)
 
+    preservation = _preservation_tolerance(base_manifest, cand_manifest, tolerance, data_proof,
+                                           snapshots[0][0] if snapshots else None)
     page_results = []
     observations = []
     # The diagnostic comparison never requires additional captures or crops
@@ -1036,7 +1059,7 @@ def _compare_renders(baseline_renders: str | Path, candidate_renders: str | Path
                           "pixels":float("inf"),"scan_pixels":float("inf")}
         signal_note = _observed_quality_delta(page,base,cand,entry,base_rects,cand_rects,
                                                baseline_report,candidate_report,b_sx,b_sy,quality_budget,
-                                               observations,tolerance)
+                                               observations,preservation)
         if signal_note:
             entry["reason"] += "; " + signal_note
         page_results.append(entry)
