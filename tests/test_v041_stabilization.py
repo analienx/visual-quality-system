@@ -376,6 +376,25 @@ def test_p1_2_ribbon_shadow_over_white_outspace_still_calibrates(tmp_path: Path)
     assert frame["crop"] == [0, 66, 960, 667]
 
 
+def test_p1_2_stray_outspace_coloured_row_without_top_outspace_is_refused(tmp_path: Path) -> None:
+    """Negative control: the page reaches the top; one white row at y=8 must not pose as outspace."""
+    from PIL import Image
+
+    src = _framed_scene(tmp_path / "no_top_out.png", width=1200, height=800,
+                        page_w=960, page_h=667, shadow=False)
+    im = Image.open(src).convert("RGB")
+    px = im.load()
+    for y in range(66):
+        for x in range(960):
+            px[x, y] = (255, 255, 255) if y == 8 else (240, 245, 246)
+    im.save(src)
+    try:
+        frame = locate_desktop_canvas(src, (1440, 1000))
+    except ValueError:
+        return
+    assert frame["crop"][1] not in range(4, 24)
+
+
 def test_p1_2_banner_matching_the_divider_colour_still_blocks(tmp_path: Path) -> None:
     """Negative control: a full-width banner in the divider's own grey hides it."""
     src = _framed_scene(
