@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 from fractions import Fraction
 
+import pytest
+
 from vqs.visual.compare import _compare_page, _observed_quality_delta, _signal_delta
 from vqs.visual.pixel_quality import inspect_pixels
 
@@ -98,3 +100,63 @@ def test_identical_crop_keeps_its_defects_as_residual_never_as_change(tmp_path):
     _observed_quality_delta("p",base,cand,entry,rects,rects,*roots,Fraction(1),Fraction(1),
                             {"pairs":4,"pixels":10**6,"residual":0},observations)
     assert "residual" not in next(o for o in observations if o["visual"] == "u")
+
+
+def test_moved_only_visual_with_identical_pixels_still_gets_its_residual(tmp_path):
+    # u moves 120 px right with identical pixels: preserved, and its existing
+    # clipping is still measured once from the candidate frame.
+    clipped = _frame(True)[4]
+    blank = bytes(len(clipped))
+    def page(u_left):
+        left, right = (clipped, blank) if u_left else (blank, clipped)
+        raw = b"".join(left[y*360:(y+1)*360] + right[y*360:(y+1)*360] for y in range(100))
+        return ({"crop":[0,0,240,100],"source_sha256":"a"*64,"effective_scale":"1"},240,100,3,raw)
+    base, cand = page(True), page(False)
+    before = {("p","u"):{"x":0,"y":0,"width":120,"height":100}}
+    after = {("p","u"):{"x":120,"y":0,"width":120,"height":100}}
+    roots = [tmp_path/"base", tmp_path/"candidate"]
+    for root, rects in zip(roots, (before, after), strict=True):
+        path = root/"definition/pages/p/visuals/u/visual.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({"name":"u","position":rects[("p","u")],"visual":{"visualType":"card"}}),
+                        encoding="utf-8")
+    entry = _compare_page("p", base, cand, [(0,0,240,100)])
+    entry["edited_visuals"] = ["u"]
+    observations = []
+    _observed_quality_delta("p",base,cand,entry,before,after,*roots,Fraction(1),Fraction(1),
+                            {"pairs":4,"pixels":10**6},observations)
+    (moved,) = observations
+    assert moved["status"] == "unchanged" and moved["residual"]["status"] == "measured"
+    assert moved["residual"]["insets_px"]["right"] == 0
+
+
+@pytest.mark.parametrize("kind,inspected", [("tableEx", True), ("card", False), (None, False)])
+def test_unedited_table_outside_the_change_still_gets_its_residual(tmp_path, kind, inspected):
+    # v changes on the left; u never changes. Only a table u is inspected
+    # (capacity); a card or an unreadable source is skipped, never an error.
+    def page(v_clipped):
+        left, right = _frame(v_clipped)[4], _frame(True)[4]
+        raw = b"".join(left[y*360:(y+1)*360] + right[y*360:(y+1)*360] for y in range(100))
+        return ({"crop":[0,0,240,100],"source_sha256":"a"*64,"effective_scale":"1"},240,100,3,raw)
+    base, cand = page(True), page(False)
+    rects = {("p","v"):{"x":0,"y":0,"width":120,"height":100},
+             ("p","u"):{"x":120,"y":0,"width":120,"height":100}}
+    roots = [tmp_path/"base", tmp_path/"candidate"]
+    for root in roots:
+        for (_, vid), rect in rects.items():
+            path = root/f"definition/pages/p/visuals/{vid}/visual.json"
+            path.parent.mkdir(parents=True)
+            visual_type = "card" if vid == "v" else kind
+            text = "{" if visual_type is None else json.dumps(
+                {"name":vid,"position":rect,"visual":{"visualType":visual_type}})
+            path.write_text(text, encoding="utf-8")
+    entry = _compare_page("p", base, cand, [(0,0,120,100)])
+    entry["edited_visuals"] = ["v"]
+    observations = []
+    _observed_quality_delta("p",base,cand,entry,rects,rects,*roots,Fraction(1),Fraction(1),
+                            {"pairs":4,"pixels":10**6},observations)
+    u = [o for o in observations if o["visual"] == "u"]
+    if inspected:
+        assert u[0]["status"] == "unchanged" and u[0]["residual"]["basis"] == "single_frame_candidate"
+    else:
+        assert u == []

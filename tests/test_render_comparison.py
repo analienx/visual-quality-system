@@ -768,6 +768,8 @@ def test_edited_visual_never_gets_preservation_status(tmp_path):
     _observed_quality_delta("p", base, cand, entry, rects, rects, tmp_path / "a", tmp_path / "b",
                             1, 1, {"pairs": 2, "pixels": float("inf")}, observations, TOL)
     assert [o["status"] for o in observations] == ["unchanged_within_tolerance"]
+    # Its residual source is unreadable: recorded unknown, preservation kept.
+    assert observations[0]["residual"] == {"basis": "single_frame_candidate", "status": "unknown"}
 
 
 def test_preserved_unedited_visual_counts_toward_coverage_but_edited_unsupported_holds():

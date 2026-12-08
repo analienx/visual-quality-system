@@ -784,7 +784,14 @@ def _observed_quality_delta(page, base, cand, entry, base_rects, cand_rects,
             continue
         boxes = [_scaled_box(box,sx,0,limit,scale_y=sy) for box in (old,new)]
         if vid not in edited and not any(a<=x1 and b<=y1 and c>x0 and d>y0 for a,b,c,d in boxes):
-            continue
+            # Outside the changed box pixels are identical; only a table's
+            # residual (capacity) is worth one candidate-frame inspection.
+            try:
+                kind = _read_padding_source(cand_report, page, vid).get("visual", {}).get("visualType")
+            except (OSError, ValueError, AttributeError):
+                kind = None  # unreadable: not inspected, never an error here
+            if not (isinstance(kind, str) and kind.casefold() in TABLE_TYPES):
+                continue
         # Clamped/partially off-canvas targets are not comparable crops.
         if any(box["x"]<0 or box["y"]<0 or (box["x"]+box["width"])*sx>limit[0]
                or (box["y"]+box["height"])*sy>limit[1] for box in (old,new)):
