@@ -368,6 +368,14 @@ def test_p1_2_ribbon_shadow_on_top_rows_is_not_a_banner(tmp_path: Path) -> None:
     assert frame["crop"] == [0, 98, 896, 504] and frame["host_divider_x"] == 896
 
 
+def test_p1_2_ribbon_shadow_over_white_outspace_still_calibrates(tmp_path: Path) -> None:
+    """Manufacturing-style light page: shaded top rows (255 -> ~237) are not the outspace."""
+    src = _framed_scene(tmp_path / "mfg_shade.png", width=1200, height=800,
+                        page_w=960, page_h=667, shadow=True)
+    frame = locate_desktop_canvas(_shade_top(src, 13, 0.93), (1440, 1000))
+    assert frame["crop"] == [0, 66, 960, 667]
+
+
 def test_p1_2_banner_matching_the_divider_colour_still_blocks(tmp_path: Path) -> None:
     """Negative control: a full-width banner in the divider's own grey hides it."""
     src = _framed_scene(

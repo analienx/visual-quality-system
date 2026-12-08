@@ -360,8 +360,17 @@ def _locate_framed_canvas(
         int(seam_x * frac)
         for frac in (0.12, 0.22, 0.32, 0.42, 0.52, 0.62, 0.72, 0.82, 0.88)
     ]
-    top_out_px = [_rgb_at(raw, width, channels, x, 4) for x in x_samples]
     bot_out_px = [_rgb_at(raw, width, channels, x, height - 5) for x in x_samples]
+    # Desktop shades the first rows under its ribbon (white outspace reads
+    # ~237 at y=4): sample the top outspace at the first uniform row there
+    # that matches the bottom outspace, else at y=4 as before.
+    top_y = 4
+    for y in range(4, 24):
+        row = [_rgb_at(raw, width, channels, x, y) for x in x_samples]
+        if _rgb_spread(row) <= 8 and _color_diff(_median_rgb(row), _median_rgb(bot_out_px)) <= 10:
+            top_y = y
+            break
+    top_out_px = [_rgb_at(raw, width, channels, x, top_y) for x in x_samples]
     # Try letterboxed framed canvas first (top & bottom outspace margins)
     if _rgb_spread(top_out_px) <= 8 and _rgb_spread(bot_out_px) <= 8:
         top_out = _median_rgb(top_out_px)
@@ -378,7 +387,7 @@ def _locate_framed_canvas(
                 # Find first row that differs from outspace, then advance past
                 # any monotonic drop-shadow ramp to the sharpest step into the page.
                 first_non_out = None
-                for y in range(10, height // 2):
+                for y in range(max(10, top_y + 1), height // 2):
                     med_d, hits = _row_delta(y, top_out)
                     if hits >= len(x_samples) - 1 and med_d >= 8:
                         first_non_out = y

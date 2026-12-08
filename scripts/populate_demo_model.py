@@ -4,9 +4,9 @@ Engineering setup for native design runs on a cache-less demo copy (for
 example the fictional Contoso example, whose M partitions generate their own
 data). Uses the pinned Modeling MCP ``RefreshWithXMLA`` (Full) against the
 opened Desktop's own model only when no import cache exists or the model is
-empty, then VQS's witnessed native Save and allowlisted metadata
-normalization. Finally reads the settled save state, reloading once if
-Desktop reports unsaved changes; user-owned captures refuse unsaved state. Leaves Desktop open; the
+empty, then VQS's witnessed native Save to persist the cache. Save also
+rewrites report files, so the report's own bytes are restored and Desktop
+reloads them. Records the settled save state. Leaves Desktop open; the
 caller owns closing it. Prints a JSON summary only. Never use on customer
 reports: the project must sit inside an explicit disposable root.
 """
@@ -20,7 +20,6 @@ from pathlib import Path
 
 from vqs.capture import select_instance
 from vqs.powerbi.desktop_native_save import save_and_witness
-from vqs.powerbi.desktop_saved_metadata import normalize_saved_metadata
 from vqs.powerbi.desktop_source import project_artifacts
 from vqs.powerbi.modeling import ModelingError, ModelingScope, StdioModelingClient
 from vqs.repair.runtime import LocalBridgePort, _same_path
@@ -111,26 +110,49 @@ def main(argv=None):
         print(json.dumps(summary, indent=2))
         return 2
     if refresh:
-        # Persist the refreshed cache; Desktop 2.159 Save drops "$schema" from
-        # definition.pbir and the wrapper, so restore only those declarations.
+        # Save persists the refreshed import cache. Desktop 2.159 Save also
+        # rewrites report files (drops "$schema", upgrades visualContainer to
+        # the unpublished 2.14.0 so Microsoft validation cannot run): put the
+        # report's own bytes back and keep only the saved model.
+        kept = _report_bytes(report, wrapper)
         receipt = save_and_witness(project, pid, disposable_root=root)
         summary["save"] = {k: receipt.get(k) for k in ("status", "unsaved_after") if k in receipt}
-        normalized = normalize_saved_metadata(project, disposable_root=root, apply=True)
-        summary["metadata_normalized"] = [c["path"] for c in normalized.get("changes", [])]
+        summary["report_files_restored"] = _restore(report, wrapper, kept)
+        if summary["report_files_restored"]:
+            port.reload(pid)  # apply the restored files instead of a stale-file banner
+            summary["reloaded"] = True
     settled = _settled(port, report, wrapper, args.timeout)
-    if settled is not None and settled.get("hasUnsavedChanges") is not False:
-        # A fresh open (or Desktop's external-change banner) reports unsaved;
-        # one reload, then read the settled state again.
+    if settled is not None and settled.get("hasUnsavedChanges") is not False and not summary.get("reloaded"):
+        # A fresh open reports unsaved; one reload, then read the settled state.
         port.reload(pid)
         summary["reloaded"] = True
         settled = _settled(port, report, wrapper, args.timeout)
     summary["unsaved"] = settled.get("hasUnsavedChanges") if settled else None
     summary["cache_abf"] = any(project.glob("*.SemanticModel/.pbi/cache.abf"))
-    clean = summary["unsaved"] is False and summary["cache_abf"]
-    summary["status"] = "populated_clean" if clean else "blocked_not_clean"
+    # An unsaved original is fine: vqs design renders the baseline in its own window.
+    ok = settled is not None and summary["cache_abf"]
+    summary["status"] = "populated" if ok else "blocked_not_bound" if settled is None else "blocked_no_cache"
     print(json.dumps(summary, indent=2))
-    return 0 if clean else 2
+    return 0 if ok else 2
 
+
+def _report_bytes(report, wrapper):
+    files = [wrapper, *(p for p in report.rglob("*") if p.is_file() and ".pbi" not in p.relative_to(report).parts)]
+    return {p: p.read_bytes() for p in files}
+
+
+def _restore(report, wrapper, kept):
+    """Rewrite changed files and drop added ones; returns the count touched."""
+    current = _report_bytes(report, wrapper)
+    touched = 0
+    for path in current.keys() - kept.keys():
+        path.unlink()
+        touched += 1
+    for path, data in kept.items():
+        if current.get(path) != data:
+            path.write_bytes(data)
+            touched += 1
+    return touched
 
 def _settled(port, report, wrapper, timeout):
     """Three consecutive matching reads; Desktop finishes reloads after Bridge acks."""
