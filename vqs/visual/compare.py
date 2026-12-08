@@ -527,6 +527,8 @@ def _border_band_px(doc: dict, scale) -> int:
     vco = doc.get("visual", {}).get("visualContainerObjects") if isinstance(doc.get("visual"), dict) else None
     width = _num_literal(_property_slot(vco, "border", "width"))
     shown = _bool_literal(_property_slot(vco, "border", "show")) is True
+    if shown and _property_slot(vco, "border", "width") is None:
+        width = 1.0   # Power BI's default container border width
     band = math.ceil(width * scale) if shown and width is not None and 0 <= width <= 20 else 0
     return band + DESKTOP_PLACEMENT_PX
 
@@ -661,9 +663,11 @@ def _observed_quality_delta(page, base, cand, entry, base_rects, cand_rects,
             budget["pairs"] -= 1
             budget["pixels"] -= cost
             one,two = [_crop_from_canvas(frame,box) for frame,box in zip((base,cand),boxes,strict=True)]
-            # Sample the background just inside the declared border band.
-            inset = 3 + max(_border_band_px(doc, sx) for doc in docs)
-            results = [inspect_pixels(raw,w,h,frame[3],visual_type=kinds[0],background_inset=inset)
+            # Sample the background just inside the declared border band, and
+            # measure content inside the border Desktop actually drew there.
+            band = max(_border_band_px(doc, sx) for doc in docs)
+            results = [inspect_pixels(raw,w,h,frame[3],visual_type=kinds[0],
+                                      background_inset=3 + band,chrome_band_px=band)
                        for raw,(w,h),frame in zip((one,two),dims,(base,cand),strict=True)]
             changes = _signal_changes(*results,visual_type=kinds[0])
             if changes is None:

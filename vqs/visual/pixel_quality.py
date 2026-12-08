@@ -108,6 +108,84 @@ def _background(raw: bytes, width: int, height: int, channels: int,
     return background, support / len(edge)
 
 
+def _chrome_depths(raw: bytes, width: int, height: int, channels: int,
+                   background: tuple[int, int, int], band: int) -> dict[str, int]:
+    """Per side, how deep a container border reaches within ``band`` px of the edge.
+
+    Desktop places a visual's border up to a few px from the exact crop
+    edge, and may cut it off on the far sides. A line counts as border only
+    if >=90% of its central span is non-background and uniform; content
+    (text, marks) is neither, so it is never stripped.
+    """
+    stride = width * channels
+
+    def is_border(points: list[tuple[int, int]]) -> bool:
+        pixels = [_pixel(raw, y * stride + x * channels, channels) for x, y in points]
+        ink = [p for p in pixels if max(abs(p[k] - background[k]) for k in range(3)) >= 32]
+        return (len(ink) >= 0.9 * len(pixels)
+                and all(max(ink, key=lambda p: p[k])[k] - min(ink, key=lambda p: p[k])[k] <= 24
+                        for k in range(3)))
+
+    xs = range(width // 10, width - width // 10, max(1, width // 64))
+    ys = range(height // 10, height - height // 10, max(1, height // 64))
+    lines = {"top": lambda i: [(x, i) for x in xs], "bottom": lambda i: [(x, height - 1 - i) for x in xs],
+             "left": lambda i: [(i, y) for y in ys], "right": lambda i: [(width - 1 - i, y) for y in ys]}
+    depths = {}
+    colour, contrast = None, 0
+    for side, line in lines.items():
+        limit = min(band, (width if side in ("left", "right") else height) // 6)
+        found = [i for i in range(limit) if is_border(line(i))]
+        depths[side] = max(found, default=-1) + 1
+        for i in found:   # the most saturated line is the border's own colour
+            ink = sorted(_pixel(raw, y * stride + x * channels, channels) for x, y in line(i))
+            median = ink[len(ink) // 2]
+            diff = max(abs(median[k] - background[k]) for k in range(3))
+            if diff > contrast:
+                colour, contrast = median, diff
+    return {**depths, "colour": colour}
+
+
+def _chrome_mask(raw: bytes, width: int, height: int, channels: int,
+                 background: tuple[int, int, int], band: int) -> tuple[dict[str, int], bytearray]:
+    """Border pixels to leave out of the content mask, and per-side border depth.
+
+    Seeds are pixels of the measured border colour within ``band`` px of an
+    edge; the fill follows that colour (including its anti-aliased corners,
+    which Desktop draws darker than the faint far-side lines) but never
+    further than ``band + 24`` px from the nearest edge.
+    """
+    found = _chrome_depths(raw, width, height, channels, background, band)
+    colour = found.pop("colour")
+    mask = bytearray(width * height)
+    if colour is None or colour == background:
+        return found, mask
+    stride = width * channels
+    zone = band + 24
+    axis = [colour[k] - background[k] for k in range(3)]
+    norm = sum(a * a for a in axis)
+
+    def chrome_like(x: int, y: int) -> bool:
+        # The border colour or an anti-aliased blend of it over the background.
+        rgb = _pixel(raw, y * stride + x * channels, channels)
+        d = [rgb[k] - background[k] for k in range(3)]
+        t = sum(d[k] * axis[k] for k in range(3)) / norm
+        return 0.2 <= t <= 1.15 and max(abs(d[k] - t * axis[k]) for k in range(3)) <= 16
+
+    stack = [(x, y) for y in range(height) for x in range(width)
+             if min(x, y, width - 1 - x, height - 1 - y) < band and chrome_like(x, y)]
+    for x, y in stack:
+        mask[y * width + x] = 1
+    while stack:
+        x, y = stack.pop()
+        for nx, ny in ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1),
+                       (x + 1, y + 1), (x - 1, y - 1), (x + 1, y - 1), (x - 1, y + 1)):
+            if (0 <= nx < width and 0 <= ny < height and not mask[ny * width + nx]
+                    and min(nx, ny, width - 1 - nx, height - 1 - ny) < zone and chrome_like(nx, ny)):
+                mask[ny * width + nx] = 1
+                stack.append((nx, ny))
+    return found, mask
+
+
 def _thin_uniform_frame(
     raw: bytes, width: int, height: int, channels: int,
     background: tuple[int, int, int],
@@ -181,12 +259,19 @@ def _detect_edge_clipping(
     height: int,
     *,
     border_inset: int = 0,
+    side_insets: dict[str, int] | None = None,
 ) -> tuple[list[str], dict[str, float]]:
-    """Detect foreground strokes touching the inner boundary (ignoring uniform 4-sided borders)."""
-    inset = max(0, min(border_inset, min(width, height) // 6))
+    """Detect foreground strokes touching the inner boundary (ignoring uniform 4-sided borders).
+
+    ``side_insets`` (per side) replaces ``border_inset`` where a measured
+    container border sits at a different depth on each side.
+    """
+    cap = min(width, height) // 6
+    sides = side_insets or dict.fromkeys(("top", "right", "bottom", "left"), border_inset)
+    top_i, right_i, bottom_i, left_i = (max(0, min(sides[k], cap)) for k in ("top", "right", "bottom", "left"))
     band = 2
-    x_lo, x_hi = inset, width - 1 - inset
-    y_lo, y_hi = inset, height - 1 - inset
+    x_lo, x_hi = left_i, width - 1 - right_i
+    y_lo, y_hi = top_i, height - 1 - bottom_i
     if x_hi - x_lo < 12 or y_hi - y_lo < 12:
         return [], {"top": 0.0, "right": 0.0, "bottom": 0.0, "left": 0.0}
 
@@ -338,6 +423,7 @@ def inspect_pixels(
     requirements: Mapping[str, float] | None = None,
     declared_border_px: int = 0,
     background_inset: int = 3,
+    chrome_band_px: int = 0,
     declared_padding: Mapping[str, float | None] | None = None,
 ) -> dict[str, Any]:
     """Measure one EXACT target crop; no resize, OCR or inferred report intent.
@@ -371,10 +457,17 @@ def inspect_pixels(
         }
     if type(background_inset) is not int or background_inset < 0:
         raise RegionError("background_inset must be a non-negative integer")
+    if type(chrome_band_px) is not int or chrome_band_px < 0:
+        raise RegionError("chrome_band_px must be a non-negative integer")
     background, support = _background(raw, width, height, channels, inset=background_inset)
     reliable = support >= 0.58
     frame_px = (_thin_uniform_frame(raw, width, height, channels, background)
                 if reliable and _is_data_visual(kind) else 0)
+    chrome, chrome_px = (_chrome_mask(raw, width, height, channels, background, chrome_band_px)
+                         if reliable and chrome_band_px
+                         else ({"top": 0, "bottom": 0, "left": 0, "right": 0}, None))
+    x_lo, x_hi = max(frame_px, chrome["left"]), width - max(frame_px, chrome["right"])
+    y_lo, y_hi = max(frame_px, chrome["top"]), height - max(frame_px, chrome["bottom"])
     count = 0
     interior_count = 0
     plot_x0, plot_x1 = width * 12 // 100, width * 88 // 100
@@ -389,12 +482,14 @@ def inspect_pixels(
     fg_coords: list[tuple[int, int]] = []
     stride = width * channels
     if reliable:
-        for y in range(frame_px, height - frame_px):
+        for y in range(y_lo, y_hi):
             base = y * stride
             row_offset = y * width
-            for x in range(frame_px, width - frame_px):
+            for x in range(x_lo, x_hi):
                 rgb = _pixel(raw, base + x * channels, channels)
                 if max(abs(rgb[k] - background[k]) for k in range(3)) < 32:
+                    continue
+                if chrome_px is not None and chrome_px[row_offset + x]:
                     continue
                 count += 1
                 fg_mask[row_offset + x] = 1
@@ -436,7 +531,9 @@ def inspect_pixels(
         "body_right_margin_fraction": None,
     }
     clipped_sides, edge_touch = (
-        _detect_edge_clipping(fg_mask, width, height, border_inset=max(declared_border_px, frame_px))
+        _detect_edge_clipping(fg_mask, width, height, border_inset=max(declared_border_px, frame_px),
+                              side_insets=({k: max(declared_border_px, frame_px, v) for k, v in chrome.items()}
+                                           if chrome_band_px else None))
         if reliable and count else ([], {"top": 0.0, "right": 0.0, "bottom": 0.0, "left": 0.0})
     )
     min_contrast, med_contrast, low_contrast_frac = (

@@ -368,3 +368,76 @@ def test_border_band_reads_declared_border_and_never_crashes(doc, expected):
 
     assert DESKTOP_PLACEMENT_PX == 3
     assert _border_band_px(doc, Fraction(23, 10)) == expected
+
+
+def _desktop_card(*, content=((60, 40, 140, 80),), gridline=None, w=200, h=120):
+    """A card as Desktop 2.159 drew it: 2 px page colour then a solid 2 px border on
+    top/left, a faint anti-aliased border on right/bottom that darkens at the rounded
+    corners, and an arc joining them. ``content`` boxes are dark ink."""
+    page, border, faint, fill = (240, 245, 246), (216, 227, 231), (225, 233, 236), (255, 255, 255)
+    px = [[fill] * w for _ in range(h)]
+    for y in range(h):
+        for x in range(w):
+            if min(x, y) < 2:
+                px[y][x] = page
+            elif min(x, y) < 4:
+                px[y][x] = border
+            elif x == w - 1 or y == h - 1:
+                near_corner = (x == w - 1 and (y < 16 or y > h - 16)) or (y == h - 1 and (x < 16 or x > w - 16))
+                px[y][x] = border if near_corner else faint
+    for k in range(14):                                   # bottom-right corner arc
+        px[h - 1 - k][w - 15 + k] = border
+    if gridline:
+        x0, x1, y = gridline
+        for x in range(x0, x1):
+            px[y][x] = border
+    for x0, y0, x1, y1 in content:
+        for y in range(y0, y1):
+            for x in range(x0, x1):
+                px[y][x] = (20, 20, 20)
+    return bytes(v for row in px for p in row for v in p), w, h
+
+
+def _insets(raw, w, h, **kw):
+    from vqs.visual.pixel_quality import inspect_pixels
+
+    result = inspect_pixels(raw, w, h, 3, visual_type="card", background_inset=9, **kw)
+    return result["metrics"].get("rendered_insets_px")
+
+
+def test_desktop_border_is_chrome_not_content():
+    raw, w, h = _desktop_card()
+    assert _insets(raw, w, h)["left"] < 4                 # without a band the border reads as content
+    assert _insets(raw, w, h, chrome_band_px=6) == {"top": 40, "right": 60, "bottom": 40, "left": 60}
+
+
+def test_content_touching_the_edge_is_still_edge_contact():
+    """Negative control: dark ink at the edge is not a border blend and is never stripped."""
+    raw, w, h = _desktop_card(content=((0, 40, 140, 80),))
+    assert _insets(raw, w, h, chrome_band_px=6)["left"] == 0
+
+
+def test_border_coloured_content_outside_the_corner_zone_is_kept():
+    """Negative control: a border-coloured gridline joined to the border is stripped only
+    within the corner zone (band + 24 = 30 px from the edge); the rest is content."""
+    raw, w, h = _desktop_card(gridline=(4, 170, 60))
+    assert _insets(raw, w, h, chrome_band_px=6)["left"] == 30
+
+
+@pytest.mark.parametrize("bad", [-1, 1.5, None, True])
+def test_chrome_band_must_be_a_non_negative_integer(bad):
+    from vqs.visual.pixel_quality import inspect_pixels
+
+    raw, w, h = _desktop_card()
+    with pytest.raises(RegionError, match="chrome_band_px"):
+        inspect_pixels(raw, w, h, 3, visual_type="card", chrome_band_px=bad)
+
+
+def test_border_band_uses_the_default_width_when_shown_without_one():
+    from fractions import Fraction
+
+    from vqs.visual.compare import _border_band_px
+
+    doc = {"visual": {"visualContainerObjects": {"border": [{"properties": {
+        "show": {"expr": {"Literal": {"Value": "true"}}}}}]}}}
+    assert _border_band_px(doc, Fraction(1657, 640)) == 3 + 3     # ceil(1 x 2.59) + slack
