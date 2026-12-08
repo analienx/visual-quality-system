@@ -34,6 +34,9 @@ MAX_RENDER_CANDIDATES = 2
 # channel and 0.5% of that visual's area, and reported, never "explained".
 DESIGN_EDGE_MARGIN_PX=2
 DESIGN_UNEDITED_TOLERANCE={"max_level":2,"max_fraction":0.005}
+# A reload is proven only by this many pixels changing by more than the
+# tolerated level inside the edited visuals (one 3x3 glyph-sized patch).
+WITNESS_MIN_PIXELS=9
 RELOAD_SETTLE_SECONDS=90
 RELOAD_SETTLE_READS=3
 RELOAD_SETTLE_POLL=1.0
@@ -68,7 +71,7 @@ class RenderSession:
         self.snapshot_context=None
         # One disposable Desktop window reused across candidates. A render
         # surface only: evidence binds to the immutable candidate directory.
-        self.ws={"state":"unopened","report":None,"pid":None,"loaded_sha":None,
+        self.ws={"state":"unopened","report":None,"pid":None,"loaded_sha":None,"loaded_report":None,
                  "unsaved":None,"clean_seen":False,"version":None,"pages":{},"fps":{},
                  "launches":0,"launch_seconds":[],"reloads":0,"reload_seconds":[],"reloads_over_unsaved":0}
 
@@ -209,26 +212,49 @@ class RenderSession:
                             "reload":{"seconds":ws["reload_seconds"][-1],"result":result}}
         return ws["pid"],(refs,kept,fps)
 
-    def _witness(self,manifest,sha,refs,kept,fps):
-        """Prove the reload changed pixels; same PID alone proves nothing.
+    def _witness(self,manifest,sha,refs,kept,fps,*,report,renders):
+        """Prove the reload shows the edit; same PID alone proves nothing.
 
-        ``refs`` holds this window's last proven pixels of pages whose source
-        changed. Any such page freshly captured with different bytes proves
-        the reload; all identical (or none captured) is unproven.
+        ``refs`` holds this window's last proven frames (image, sha256,
+        calibration) of pages whose source changed. A page proves the reload
+        only if, against that frame, at least WITNESS_MIN_PIXELS pixels inside
+        the visuals edited since the loaded revision change by more than the
+        tolerated rasterization level. Changed bytes alone could be a stale
+        frame plus tolerated noise; an unmeasurable canvas is unproven.
         """
-        new={page:manifest["files"][manifest["page_images"][page]]
+        from .visual.compare import ComparisonBlocked, _page_inventory, edit_attributed_pixels
+        new={page:(str(Path(renders)/manifest["page_images"][page]),
+                   manifest["files"][manifest["page_images"][page]],manifest.get("calibration"))
              for page,entry in manifest["page_provenance"].items()
              if entry.get("origin")=="fresh_capture"}
         witness=None
         if refs is not None:
             compared=[p for p in refs if p in new]
-            differing=[p for p in compared if new[p]!=refs[p]]
-            witness={"basis":"same_pid_pixel_change","changed_pages_with_reference":len(compared),
-                     "differing_pages":len(differing),"proven":bool(differing)}
+            differing=[p for p in compared if new[p][1]!=refs[p][1]]
             if not differing:
                 raise WorkspaceDrift("revision_load_unproven",
                                      "no changed page shows new pixels in the reused window")
-        self.ws.update(state="ready",loaded_sha=sha,fps=fps,pages={**kept,**new})
+            canvas=_page_inventory(Path(report),"reloaded")
+            attributed={}
+            for page in differing:
+                try:
+                    attributed[page]=edit_attributed_pixels(
+                        refs[page],new[page],canvas[page],self.ws["loaded_report"],report,page,
+                        level=DESIGN_UNEDITED_TOLERANCE["max_level"],margin=DESIGN_EDGE_MARGIN_PX,
+                        enough=WITNESS_MIN_PIXELS)
+                except (ComparisonBlocked,KeyError) as exc:
+                    raise WorkspaceDrift("revision_load_unproven",
+                                         f"witness frame not measurable: {exc}"[:300]) from exc
+            proven=[p for p,n in attributed.items() if n>=WITNESS_MIN_PIXELS]
+            witness={"basis":"same_pid_edit_attributed_change","changed_pages_with_reference":len(compared),
+                     "differing_pages":len(differing),"attributed_pages":len(proven),
+                     "min_pixels":WITNESS_MIN_PIXELS,"level_above":DESIGN_UNEDITED_TOLERANCE["max_level"],
+                     "proven":bool(proven)}
+            if not proven:
+                raise WorkspaceDrift("revision_effect_unattributed",
+                                     "changed pixels are not attributable to the edited visuals: "
+                                     "a stale reload, or an edit with no measurable rendered effect")
+        self.ws.update(state="ready",loaded_sha=sha,loaded_report=str(report),fps=fps,pages={**kept,**new})
         return witness
 
     def _checked_bundle(self, bundle, report, parents):
@@ -481,7 +507,7 @@ class RenderSession:
                          _design_pages=selected)
         if manifest["desktop"]["save_state"]["reported_unsaved"]!=self.ws["unsaved"]:
             raise WorkspaceDrift("workspace_unsaved_drift","save state changed during baseline capture")
-        self._witness(manifest,self.original_sha,*refs)
+        self._witness(manifest,self.original_sha,*refs,report=copy,renders=renders)
         self.owned=True
         self.baseline_surface={"surface":"run_owned_workspace","reason":reason[:200],
                                "desktop":record.get("desktop")}
@@ -534,7 +560,7 @@ class RenderSession:
                                 if snapshot_subset else {}))
             if manifest["desktop"]["save_state"]["reported_unsaved"]!=self.ws["unsaved"]:
                 raise WorkspaceDrift("workspace_unsaved_drift","save state changed during capture")
-            witness=self._witness(manifest,sha,*refs)
+            witness=self._witness(manifest,sha,*refs,report=candidate,renders=renders)
             if witness is not None:
                 attempt["desktop"]["witness"]=witness
             attempt["capture"]={"strategy":manifest.get("capture_strategy"),

@@ -60,6 +60,7 @@ class _World:
         self.status_override = None
         self.drift_for = None
         self.blank_reads = 0  # status reads after a reload that show no report
+        self.noise = None  # (levels subtracted, first x) applied to every later frame
 
     @staticmethod
     def _widths(report):
@@ -77,6 +78,12 @@ class _World:
                 if y < 55 or y >= 75:
                     idx = (y * 640 + x) * 3
                     samples[idx:idx + 3] = b"\x20\x50\x90"
+        if self.noise:
+            # Rasterization noise: every pixel from x0 rightwards, all rows.
+            delta, x0 = self.noise
+            for y in range(480):
+                for idx in range((y * 640 + x0) * 3, (y + 1) * 640 * 3):
+                    samples[idx] = max(0, samples[idx] - delta)
         return _encode_crop(bytes(samples), 640, 480, 3)
 
     def status(self):
@@ -175,8 +182,9 @@ def test_two_candidates_reuse_one_window_with_witnessed_reload(tmp_path, monkeyp
     assert one["desktop"]["launched"] is True and "witness" not in one["desktop"]
     two = session.compare(second, source_digest(second), source_improved=True)
     assert two["desktop"]["launched"] is False
-    assert two["desktop"]["witness"] == {"basis": "same_pid_pixel_change", "changed_pages_with_reference": 1,
-                                         "differing_pages": 1, "proven": True}
+    assert two["desktop"]["witness"] == {
+        "basis": "same_pid_edit_attributed_change", "changed_pages_with_reference": 1,
+        "differing_pages": 1, "attributed_pages": 1, "min_pixels": 9, "level_above": 2, "proven": True}
     assert two["decision"]["reason"] not in ("revision_load_unproven", "workspace_lost")
     assert "error" not in two, two
     assert len(world.opened) == 1 and world.reloads == [4243, 4243]
@@ -262,6 +270,27 @@ def test_stale_reload_is_held_unproven_and_keeps_last_verified(tmp_path, monkeyp
     _assert_held(world, session, first, result, "revision_load_unproven", screenshots=False)
     assert world.requests == ["p1", "p1"]
     assert session.ws["state"] == "unknown" and session.ws["pages"] == {}
+
+
+@pytest.mark.parametrize("noise", [(2, 0), (40, 300)], ids=["tolerated_everywhere", "strong_outside_edit"])
+def test_stale_reload_with_noise_is_not_a_witness(tmp_path, monkeypatch, noise):
+    """Changed bytes from tolerated noise, or from strong changes outside the
+    edited visual, never prove that Desktop loaded the edited revision."""
+    _, world, session, first, second = _prepared(tmp_path, monkeypatch)
+    session.compare(first, source_digest(first), source_improved=True)
+    world.stale_reload, world.noise = True, noise
+    result = session.compare(second, source_digest(second), source_improved=True)
+    _assert_held(world, session, first, result, "revision_effect_unattributed", screenshots=False)
+    assert session.ws["state"] == "unknown" and session.ws["pages"] == {}
+
+
+def test_real_reload_with_noise_elsewhere_is_still_proven(tmp_path, monkeypatch):
+    _, world, session, first, second = _prepared(tmp_path, monkeypatch)
+    session.compare(first, source_digest(first), source_improved=True)
+    world.noise = (2, 300)
+    result = session.compare(second, source_digest(second), source_improved=True)
+    assert result["desktop"]["witness"]["proven"] is True
+    assert result["desktop"]["witness"]["attributed_pages"] == 1
 
 
 def test_one_changed_page_with_new_pixels_proves_the_reload(tmp_path, monkeypatch):

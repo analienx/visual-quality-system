@@ -353,6 +353,45 @@ def _scaled_box(
             min(limit[0], max(0, right)), min(limit[1], max(0, bottom)))
 
 
+def edit_attributed_pixels(before: tuple, after: tuple, canvas: tuple[int, int],
+                           before_report: Path, after_report: Path, page: str, *,
+                           level: int, margin: int, enough: int) -> int:
+    """Pixels changing by more than ``level`` inside the visuals edited between
+    two revisions (old and new boxes plus ``margin``), counted up to ``enough``.
+
+    ``before``/``after`` are (image, sha256, calibration) of the same page in
+    the same window. Raises ComparisonBlocked when either canvas is not
+    measurable or the two scales differ: an unproven witness, never a pass.
+    """
+    frames = [_canvas_window(Path(img), canvas, f"{label}/{page}", sha, cal)
+              for label, (img, sha, cal) in (("previous", before), ("reloaded", after))]
+    try:
+        scales = [verify_canvas_scale(f[0]["crop"][2], f[0]["crop"][3], *canvas)[:2] for f in frames]
+    except CanvasUnproven as exc:
+        raise ComparisonBlocked(f"{page}: {exc}") from exc
+    if scales[0] != scales[1] or frames[0][0]["crop"][2:] != frames[1][0]["crop"][2:]:
+        raise ComparisonBlocked(f"{page}: witness frames differ in canvas scale")
+    sx, sy = scales[0]
+    limit = tuple(frames[0][0]["crop"][2:])
+    edited = _changed_visuals(Path(before_report), Path(after_report), [page])[page]
+    rects = [r[(page, v)] for r in (_rects(Path(before_report)), _rects(Path(after_report)))
+             for v in sorted(edited) if (page, v) in r]
+    count = 0
+    (b_loc, b_w, _, b_ch, b_raw), (a_loc, a_w, _, a_ch, a_raw) = frames
+    for left, top, right, bottom in {_scaled_box(r, sx, margin, limit, scale_y=sy) for r in rects}:
+        for row in range(top, bottom):
+            for col in range(left, right):
+                b_off = ((b_loc["crop"][1] + row) * b_w + b_loc["crop"][0] + col) * b_ch
+                a_off = ((a_loc["crop"][1] + row) * a_w + a_loc["crop"][0] + col) * a_ch
+                one = b_raw[b_off:b_off + min(3, b_ch)] * (3 if b_ch == 1 else 1)
+                two = a_raw[a_off:a_off + min(3, a_ch)] * (3 if a_ch == 1 else 1)
+                if max(abs(x - y) for x, y in zip(one, two)) > level:
+                    count += 1
+                    if count >= enough:
+                        return count
+    return count
+
+
 def _compare_page(page: str, base: tuple, cand: tuple,
                   allowed: list[tuple[int, int, int, int]],
                   unedited: list[tuple[str, tuple[int, int, int, int]]] = (),
