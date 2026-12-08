@@ -4,10 +4,10 @@ name: Native design benchmark (fictional Contoso)
 # disposable copy of the fictional contoso-retail-verified example. Uploads a
 # JSON summary only (no screenshots, no report files). Never report
 # acceptance or G2/G4/G6 evidence. It holds a Windows runner for up to 75
-# minutes: dispatch it, or push a change to this file on a wp67 work branch.
+# minutes: dispatch it, or push a change to this file on its work branch.
 on:
   push:
-    branches: ["work/wp67-*"]
+    branches: ["work/wp67-persistent-render"]
     paths: [".github/workflows/native-design-benchmark.yml"]
   workflow_dispatch:
     inputs:

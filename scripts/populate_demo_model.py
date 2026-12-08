@@ -3,10 +3,10 @@
 Engineering setup for native design runs on a cache-less demo copy (for
 example the fictional Contoso example, whose M partitions generate their own
 data). Uses the pinned Modeling MCP ``RefreshWithXMLA`` (Full) against the
-opened Desktop's own model, then VQS's witnessed native Save, so the original
-is clean (user-owned captures refuse unsaved state) and an import cache
-exists on disk for later candidate copies, then VQS's allowlisted saved
-metadata normalization. Leaves Desktop open; the
+opened Desktop's own model only when no import cache exists or the model is
+empty, then VQS's witnessed native Save and allowlisted metadata
+normalization. Finally reads the settled save state, reloading once if
+Desktop reports unsaved changes; user-owned captures refuse unsaved state. Leaves Desktop open; the
 caller owns closing it. Prints a JSON summary only. Never use on customer
 reports: the project must sit inside an explicit disposable root.
 """
@@ -88,17 +88,21 @@ def main(argv=None):
     pid = int(instance["pid"])
     summary.update(pid=pid, open_seconds=round(time.monotonic() - started, 2),
                    desktop_version=instance.get("desktopVersion"))
+    had_cache = any(project.glob("*.SemanticModel/.pbi/cache.abf"))
     client = StdioModelingClient(target_pid=pid, timeout=args.timeout)
     try:
         client.connect()
         summary["rows_before"] = _row_total(client)
-        refresh_started = time.monotonic()
-        try:
-            client._call("model_operations", {"operation": "RefreshWithXMLA", "refreshType": "Full"})
-        except ModelingError as exc:
-            # An empty acknowledgement is not proof either way; rows decide.
-            summary["refresh_reply"] = str(exc)[:200]
-        summary["refresh_seconds"] = round(time.monotonic() - refresh_started, 2)
+        refresh = not had_cache or not summary["rows_before"]
+        summary["refreshed"] = refresh
+        if refresh:
+            refresh_started = time.monotonic()
+            try:
+                client._call("model_operations", {"operation": "RefreshWithXMLA", "refreshType": "Full"})
+            except ModelingError as exc:
+                # An empty acknowledgement is not proof either way; rows decide.
+                summary["refresh_reply"] = str(exc)[:200]
+            summary["refresh_seconds"] = round(time.monotonic() - refresh_started, 2)
         summary["rows_after"] = _row_total(client)
     finally:
         client.close()
@@ -106,32 +110,41 @@ def main(argv=None):
         summary["status"] = "blocked_not_populated"
         print(json.dumps(summary, indent=2))
         return 2
-    receipt = save_and_witness(project, pid, disposable_root=root)
-    # Desktop 2.159 Save drops "$schema" from definition.pbir and the wrapper;
-    # restore only those allowlisted declarations so Microsoft validation passes.
-    normalized = normalize_saved_metadata(project, disposable_root=root, apply=True)
-    summary["metadata_normalized"] = [c["path"] for c in normalized.get("changes", [])]
-    if summary["metadata_normalized"]:
-        # Desktop flags the rewrite as an external change (a banner over the
-        # canvas); reload so it applies it, then wait for a settled clean state.
+    if refresh:
+        # Persist the refreshed cache; Desktop 2.159 Save drops "$schema" from
+        # definition.pbir and the wrapper, so restore only those declarations.
+        receipt = save_and_witness(project, pid, disposable_root=root)
+        summary["save"] = {k: receipt.get(k) for k in ("status", "unsaved_after") if k in receipt}
+        normalized = normalize_saved_metadata(project, disposable_root=root, apply=True)
+        summary["metadata_normalized"] = [c["path"] for c in normalized.get("changes", [])]
+    settled = _settled(port, report, wrapper, args.timeout)
+    if settled is not None and settled.get("hasUnsavedChanges") is not False:
+        # A fresh open (or Desktop's external-change banner) reports unsaved;
+        # one reload, then read the settled state again.
         port.reload(pid)
-        deadline = time.monotonic() + args.timeout
-        settled = None
-        while settled is None and time.monotonic() < deadline:
-            time.sleep(2)
-            settled = _attach(port, report, wrapper)
-        summary["unsaved_after_reload"] = settled.get("hasUnsavedChanges") if settled else None
-        if settled is None or settled.get("hasUnsavedChanges") is not False:
-            summary["status"] = "blocked_not_clean_after_reload"
-            print(json.dumps(summary, indent=2))
-            return 2
-    summary["save"] = {k: receipt.get(k) for k in ("status", "unsaved_after", "source_changed")
-                       if k in receipt}
+        summary["reloaded"] = True
+        settled = _settled(port, report, wrapper, args.timeout)
+    summary["unsaved"] = settled.get("hasUnsavedChanges") if settled else None
     summary["cache_abf"] = any(project.glob("*.SemanticModel/.pbi/cache.abf"))
-    summary["status"] = "populated_saved" if summary["cache_abf"] else "blocked_no_cache"
+    clean = summary["unsaved"] is False and summary["cache_abf"]
+    summary["status"] = "populated_clean" if clean else "blocked_not_clean"
     print(json.dumps(summary, indent=2))
-    return 0 if summary["cache_abf"] else 2
+    return 0 if clean else 2
 
+
+def _settled(port, report, wrapper, timeout):
+    """Three consecutive matching reads; Desktop finishes reloads after Bridge acks."""
+    deadline = time.monotonic() + timeout
+    streak, last = 0, None
+    while time.monotonic() < deadline:
+        time.sleep(1)
+        found = _attach(port, report, wrapper)
+        same = found is not None and last is not None and             found.get("hasUnsavedChanges") == last.get("hasUnsavedChanges")
+        streak = streak + 1 if same else (1 if found is not None else 0)
+        last = found
+        if streak >= 3:
+            return found
+    return None
 
 if __name__ == "__main__":
     sys.exit(main())
