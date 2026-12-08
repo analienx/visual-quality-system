@@ -542,6 +542,8 @@ def _pixel_signal_vector(result: dict[str, Any], visual_type: str | None = None)
                     continue
                 if value>limit:
                     signals[kind,axis] = value
+        elif kind in ("text_line_bands", "text_low_contrast_review"):
+            signals[kind, ""] = float(f["value"])
         elif kind == "low_rendered_contrast_review":
             signals[kind, ""] = float(metrics["low_contrast_fraction"])
         elif kind == "table_trailing_dead_space_review":
@@ -633,6 +635,23 @@ def _equal_crop_rows(base, cand, boxes):
         if views[0][one:one+width]!=views[1][two:two+width]:
             return False
     return True
+
+
+def _textbox_font_px(doc: dict) -> float | None:
+    """Largest declared run font size of a textbox, in report px (pt x 4/3)."""
+    sizes = []
+    try:
+        for general in doc["visual"]["objects"]["general"]:
+            for paragraph in general["properties"]["paragraphs"]:
+                for run in paragraph.get("textRuns", []):
+                    raw = str(run.get("textStyle", {}).get("fontSize", "")).strip().casefold()
+                    factor = 4 / 3 if raw.endswith("pt") else 1
+                    value = float(raw.removesuffix("pt").removesuffix("px"))
+                    if math.isfinite(value) and 0 < value <= 400:
+                        sizes.append(value * factor)
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return None
+    return max(sizes) if sizes else None
 
 
 def _preserved_within_tolerance(base, cand, boxes, same_rect, edited_boxes, tolerance):
@@ -742,6 +761,44 @@ def _observed_quality_delta(page, base, cand, entry, base_rects, cand_rects,
                     continue
             docs = [_read_padding_source(report,page,vid) for report in (base_report,cand_report)]
             kinds = [doc.get("visual",{}).get("visualType") for doc in docs]
+            if (kinds[0]==kinds[1]=="textbox"
+                    and not any(doc.get("parentGroupName") or doc.get("isHidden") for doc in docs)):
+                if budget["pairs"]<=0 or cost>budget["pixels"]:
+                    skipped += 1
+                    record(vid,"unmeasured",{"reason":"pair_budget"})
+                    continue
+                budget["pairs"] -= 1
+                budget["pixels"] -= cost
+                from .text_quality import inspect_text, translation_match
+                one,two = [_crop_from_canvas(frame,box) for frame,box in zip((base,cand),boxes,strict=True)]
+                inset = 3 + max(_border_band_px(doc, sx) for doc in docs)
+                fonts = [_textbox_font_px(doc) for doc in docs]
+                results = [inspect_text(raw,w,h,frame[3],font_px=None if f is None else f*float(sy),
+                                        background_inset=inset)
+                           for raw,(w,h),frame,f in zip((one,two),dims,(base,cand),fonts,strict=True)]
+                changes = _signal_changes(*results,visual_type="textbox")
+                if changes is None:
+                    skipped += 1
+                    record(vid,"unmeasured",{"reason":"signals_unavailable"})
+                    continue
+                measured += 1
+                delta = {k:sum(c["change"]==k for c in changes) for k in counts}
+                metric_keys = ("rendered_insets_px","line_bands","alignment","contrast_ratio","ink_bbox")
+                text = {"before":{k:results[0]["metrics"][k] for k in metric_keys},
+                        "after":{k:results[1]["metrics"][k] for k in metric_keys}}
+                # Supporting evidence only: same text pixels at the moved box.
+                if (dims[0]==dims[1] and base[3]==cand[3] and max(abs(a-b) for a,b in zip(
+                        results[0]["metrics"]["background"],results[1]["metrics"]["background"]))<=8):
+                    text["translation"] = translation_match(
+                        one,two,*dims[0],base[3],reach=DESKTOP_PLACEMENT_PX,
+                        level=tolerance["max_level"] if tolerance else 0)
+                record(vid,"measured",{**delta,"signals":changes,"text":text,
+                                       "insets_px_before":results[0]["metrics"]["rendered_insets_px"],
+                                       "insets_px_after":results[1]["metrics"]["rendered_insets_px"],
+                                       "crop_scale":[round(float(sx),6),round(float(sy),6)]})
+                for key,val in delta.items():
+                    counts[key] += val
+                continue
             if (not isinstance(kinds[0],str) or kinds[0]!=kinds[1]
                     or kinds[0].casefold() not in PADDING_NATIVE_TYPES
                     or any(doc.get("parentGroupName") or doc.get("isHidden") for doc in docs)):
