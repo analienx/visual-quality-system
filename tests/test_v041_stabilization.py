@@ -249,6 +249,7 @@ def _framed_scene(
     banner_height: int = 0,
     pillarboxed: bool = False,
     include_seam: bool = True,
+    edit_rows=None,
 ) -> Path:
     seam_x = page_w if not pillarboxed else width - 180
     rows: list[bytearray] = []
@@ -294,6 +295,8 @@ def _framed_scene(
                 for x in range(width):
                     row[3 * x:3 * x + 3] = bytes([253, 246, 243])
             rows.append(row)
+    if edit_rows is not None:
+        edit_rows(rows)
     return _write_rgb_png(path, width, height, rows)
 
 
@@ -344,16 +347,13 @@ def test_p1_2_top_notification_banner_fails_closed(tmp_path: Path) -> None:
         locate_desktop_canvas(src, (1440, 1000))
 
 
-def _shade_top(src: Path, rows: int, factor: float, fill=None) -> Path:
-    from PIL import Image
-
-    im = Image.open(src).convert("RGB")
-    px = im.load()
-    for y in range(rows):
-        for x in range(im.width):
-            px[x, y] = fill or tuple(int(v * factor) for v in px[x, y])
-    im.save(src)
-    return src
+def _shade_top(n: int, factor: float, fill=None):
+    """Row editor for _framed_scene: shade (or fill) the first ``n`` rows, as Desktop's ribbon does."""
+    def edit(rows: list[bytearray]) -> None:
+        for y in range(n):
+            rows[y] = bytearray(bytes(fill) * (len(rows[y]) // 3) if fill
+                                else bytes(int(v * factor) for v in rows[y]))
+    return edit
 
 
 def test_p1_2_ribbon_shadow_on_top_rows_is_not_a_banner(tmp_path: Path) -> None:
@@ -362,32 +362,29 @@ def test_p1_2_ribbon_shadow_on_top_rows_is_not_a_banner(tmp_path: Path) -> None:
         tmp_path / "dark_shade.png", width=1100, height=700,
         page_w=896, page_h=504,
         outspace=(30, 34, 42), page_bg=(15, 23, 42),
-        seam_rgb=(171, 180, 192), pane_bg=(52, 68, 55), shadow=False,
+        seam_rgb=(171, 180, 192), pane_bg=(52, 68, 55), shadow=False, edit_rows=_shade_top(13, 0.94),
     )
-    frame = locate_desktop_canvas(_shade_top(src, 13, 0.94), (1280, 720))
+    frame = locate_desktop_canvas(src, (1280, 720))
     assert frame["crop"] == [0, 98, 896, 504] and frame["host_divider_x"] == 896
 
 
 def test_p1_2_ribbon_shadow_over_white_outspace_still_calibrates(tmp_path: Path) -> None:
     """Manufacturing-style light page: shaded top rows (255 -> ~237) are not the outspace."""
     src = _framed_scene(tmp_path / "mfg_shade.png", width=1200, height=800,
-                        page_w=960, page_h=667, shadow=True)
-    frame = locate_desktop_canvas(_shade_top(src, 13, 0.93), (1440, 1000))
+                        page_w=960, page_h=667, shadow=True,
+                        edit_rows=_shade_top(13, 0.93))
+    frame = locate_desktop_canvas(src, (1440, 1000))
     assert frame["crop"] == [0, 66, 960, 667]
 
 
 def test_p1_2_stray_outspace_coloured_row_without_top_outspace_is_refused(tmp_path: Path) -> None:
     """Negative control: the page reaches the top; one white row at y=8 must not pose as outspace."""
-    from PIL import Image
+    def no_top_outspace(rows: list[bytearray]) -> None:
+        for y in range(66):
+            rows[y][:960 * 3] = bytes((255, 255, 255) if y == 8 else (240, 245, 246)) * 960
 
     src = _framed_scene(tmp_path / "no_top_out.png", width=1200, height=800,
-                        page_w=960, page_h=667, shadow=False)
-    im = Image.open(src).convert("RGB")
-    px = im.load()
-    for y in range(66):
-        for x in range(960):
-            px[x, y] = (255, 255, 255) if y == 8 else (240, 245, 246)
-    im.save(src)
+                        page_w=960, page_h=667, shadow=False, edit_rows=no_top_outspace)
     try:
         frame = locate_desktop_canvas(src, (1440, 1000))
     except ValueError:
@@ -402,9 +399,10 @@ def test_p1_2_banner_matching_the_divider_colour_still_blocks(tmp_path: Path) ->
         page_w=896, page_h=504,
         outspace=(30, 34, 42), page_bg=(15, 23, 42),
         seam_rgb=(171, 180, 192), pane_bg=(52, 68, 55), shadow=False,
+        edit_rows=_shade_top(40, 1.0, fill=(171, 180, 192)),
     )
     with pytest.raises(CanvasUnproven, match="banner occludes"):
-        locate_desktop_canvas(_shade_top(src, 40, 1.0, fill=(171, 180, 192)), (1280, 720))
+        locate_desktop_canvas(src, (1280, 720))
 
 
 def test_p1_2_framed_without_sidebar_or_wrong_aspect_blocks(tmp_path: Path) -> None:
