@@ -558,3 +558,17 @@ def test_trial_target_decides_through_the_full_comparison(tmp_path, monkeypatch,
     assert result["target_outcomes"][0]["improved"] is (action == "prefer_candidate_for_review")
     assert f"Design next action: {action};" in result["comparison"]["note"]
     assert session.report == (second if action == "prefer_candidate_for_review" else first)
+
+
+def test_a_changed_page_without_window_pixels_forces_a_fresh_open(tmp_path, monkeypatch):
+    # Re-review F1: round 1 captured only p1 in the workspace; the next
+    # revision changes p1 AND p2. p2 has no same-window reference, so its
+    # reload cannot be witnessed: pay a recorded fresh open, never reuse.
+    original, world, session, first, _ = _prepared(tmp_path, monkeypatch)
+    session.compare(first, source_digest(first), source_improved=True)
+    both = _variant(tmp_path, original, "c3", widths={"p1": 216, "p2": 216})
+    attempt = {"number": 9}
+    world.stale_reload = True  # a reload would leave p2 stale; it must not be trusted
+    session._render_workspace(both, source_digest(both), 9, attempt)
+    assert attempt["desktop_fallback"] == "no_pixel_reference"
+    assert len(world.opened) == 2 and session.ws["pid"] == 4244  # new window, old one never reused

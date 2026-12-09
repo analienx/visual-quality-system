@@ -251,7 +251,8 @@ def compact_feedback(evidence, digest):
         spacing = [i for i in runtime.get("rendered_spacing", []) if isinstance(i, dict)]
         if spacing:
             # Most actionable first: contact, ineffective padding, then margins.
-            order = ["edge_contact", "renderer_padding_not_effective", "padding_tight",
+            order = ["edge_contact", "table_capacity_overflow", "table_horizontal_overflow",
+                     "renderer_padding_not_effective", "padding_tight", "table_capacity_advisory",
                      "title_body_gap", "plot_area_margin", "renderer_or_content_margin"]
             spacing.sort(key=lambda i: order.index(i["cls"]) if i.get("cls") in order else len(order))
             summary["rendered"]["spacing"] = [

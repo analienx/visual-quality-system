@@ -544,7 +544,7 @@ def _pixel_signal_vector(result: dict[str, Any], visual_type: str | None = None)
                     continue
                 if value>limit:
                     signals[kind,axis] = value
-        elif kind in ("text_line_bands", "text_low_contrast_review"):
+        elif kind == "text_low_contrast_review":
             signals[kind, ""] = float(f["value"])
         elif kind == "low_rendered_contrast_review":
             signals[kind, ""] = float(metrics["low_contrast_fraction"])

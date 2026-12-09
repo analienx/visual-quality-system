@@ -170,9 +170,9 @@ class RenderSession:
         if ws["state"]!="unopened":
             changed=[p for p in fps if fps[p]!=ws["fps"].get(p)]
             refs={p:ws["pages"][p] for p in changed if p in ws["pages"]}
-            if not refs:
-                # No same-window pixels of a changed page: a reload could not
-                # be witnessed, so pay one recorded fresh open instead.
+            if len(refs)!=len(changed):
+                # A changed page without same-window pixels: its reload could
+                # not be witnessed, so pay one recorded fresh open instead.
                 attempt["desktop_fallback"]="no_pixel_reference"
                 ws["state"]="unopened"
         if ws["state"]=="unopened":

@@ -1773,3 +1773,26 @@ def test_second_fitting_pair_blocks_even_when_the_strongest_pair_fits(monkeypatc
     monkeypatch.setattr(canvas_mod, "_find_host_divider", lambda *a: (400, (120, 120, 120), False))
     with pytest.raises(CanvasUnproven, match="ambiguous framed page edges"):
         canvas_mod._locate_framed_canvas(raw, 500, 500, 3, (400, 320), "a" * 64)
+
+
+@pytest.mark.parametrize("bands,expected", [(True, None), (False, [74, 0, 320, 400])])
+def test_pillarboxed_second_fitting_pair_blocks(monkeypatch, bands, expected) -> None:
+    """Re-review F4 on #215: the pillarboxed branch evaluates every crisp
+    column step like the letterboxed one. (70, 390) and (74, 394) both fit
+    a 320x400 canvas with symmetric outspace: fail closed. Without the
+    4 px bands the single pair still locates (positive control)."""
+    from vqs.visual import canvas as canvas_mod
+
+    def level(x):
+        if bands and (70 <= x < 74 or 390 <= x < 394):
+            return 180 if x < 74 else 60
+        return 40 if 74 <= x < 394 else 200
+    row = b"".join(bytes([level(x)]) * 3 for x in range(500))
+    raw = row * 400
+    monkeypatch.setattr(canvas_mod, "_find_host_divider", lambda *a: (460, (120, 120, 120), False))
+    if expected is None:
+        with pytest.raises(CanvasUnproven, match="ambiguous framed page edges"):
+            canvas_mod._locate_framed_canvas(raw, 500, 400, 3, (320, 400), "a" * 64)
+    else:
+        found = canvas_mod._locate_framed_canvas(raw, 500, 400, 3, (320, 400), "a" * 64)
+        assert found["crop"] == expected and found["frame_orientation"] == "pillarboxed"

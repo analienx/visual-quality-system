@@ -34,7 +34,7 @@ def test_single_line_is_measured():
     m = result["metrics"]
     assert m["line_bands"] == [[20, 33]] and m["alignment"] == "left"
     assert m["rendered_insets_px"]["left"] == 6 and m["contrast_ratio"] == contrast_ratio(INK, BG) > 4.5
-    assert [f["kind"] for f in result["findings"]] == ["text_line_bands"]
+    assert result["findings"] == []
 
 
 def test_clipped_ink_is_a_new_signal():
@@ -43,9 +43,29 @@ def test_clipped_ink_is_a_new_signal():
     assert [(c["kind"], c["scope"], c["change"]) for c in changes] == [("edge_clipping_review", "left", "new")]
 
 
-def test_an_extra_line_band_is_worsened_wrapping():
-    changes = _signal_changes(_inspect(*_crop()), _inspect(*_crop(((10, 24), (32, 46)))), visual_type="textbox")
-    assert [(c["kind"], c["change"]) for c in changes] == [("text_line_bands", "worsened")]
+def test_line_count_is_metadata_never_a_selector_signal():
+    # Re-review F3b: 1 -> 2 lines with ample whitespace is wrapping, not a
+    # regression, and 2 -> 1 is not a quality win; bands stay as metrics.
+    one, two = _inspect(*_crop()), _inspect(*_crop(((10, 24), (32, 46))))
+    assert len(two["metrics"]["line_bands"]) == 2
+    assert _signal_changes(one, two, visual_type="textbox") == []
+    assert _signal_changes(two, one, visual_type="textbox") == []
+
+
+@pytest.mark.parametrize("offset", [0, 1, 2])
+def test_bordered_textbox_is_unknown_never_four_sided_clipping(offset):
+    # Re-review F3a: a 2 px grey frame (at or just inside the crop edge)
+    # around two centred lines is not text touching every edge.
+    raw, w, h = _crop(((14, 24), (34, 44)), x0=40, x1=160)
+    px = bytearray(raw)
+    for y in range(h):
+        for x in range(w):
+            if (offset <= x < offset + 2 or w - offset - 2 <= x < w - offset
+                    or offset <= y < offset + 2 or h - offset - 2 <= y < h - offset):
+                px[(y * w + x) * 3:(y * w + x) * 3 + 3] = bytes((150, 150, 150))
+    result = _inspect(bytes(px), w, h)
+    assert result["status"] == "unknown" and result["findings"] == []
+    assert _signal_changes(result, _inspect(raw, w, h), visual_type="textbox") is None
 
 
 def test_a_gap_shorter_than_the_line_gap_does_not_split_a_line():

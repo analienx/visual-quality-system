@@ -172,6 +172,13 @@ def test_compact_brief_keeps_three_most_actionable_spacing_items():
     assert [i["class"] for i in spacing] == ["edge_contact", "plot_area_margin", "plot_area_margin"]
     assert brief["rendered"]["spacing_omitted"] == 4
     assert len(json.dumps(brief["rendered"]["spacing"])) < 1024
+    # Re-review F2: advisory-only table capacity is the point of surfacing;
+    # it outranks margin holds instead of being cut off behind them.
+    evidence["spacing_repair"]["render_loop"]["rendered_spacing"] = items[:6] + [
+        {"page": "p1", "visual": "t1", "side": "bottom", "px": 50, "cls": "table_capacity_overflow",
+         "action": "advisory_review"}]
+    brief = design.compact_feedback(evidence, "b" * 64)
+    assert brief["rendered"]["spacing"][0]["class"] == "table_capacity_overflow"
 
 
 def _table_report(tmp_path, *, neighbour=None):

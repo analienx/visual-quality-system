@@ -520,44 +520,52 @@ def _locate_framed_canvas(
                     first_r = x
                     break
             if first_l is not None and first_r is not None:
-                best_l, step_l = first_l, 0
-                for x in range(first_l, min(seam_x // 2, first_l + 48)):
-                    sd = [_color_diff(_rgb_at(raw, width, channels, x, y),
-                                      _rgb_at(raw, width, channels, x - 1, y))
-                          for y in y_samples]
-                    ms = sorted(sd)[len(sd) // 2]
-                    if ms > step_l:
-                        step_l, best_l = ms, x
-                best_r, step_r = first_r + 1, 0
-                for x in range(first_r, max(seam_x // 2, first_r - 48), -1):
-                    sd = [_color_diff(_rgb_at(raw, width, channels, x, y),
-                                      _rgb_at(raw, width, channels, x + 1, y))
-                          for y in y_samples]
-                    ms = sorted(sd)[len(sd) // 2]
-                    if ms > step_r:
-                        step_r, best_r = ms, x + 1
-                if step_l >= 10 and step_r >= 10:
-                    page_w = best_r - best_l
-                    page_h = height
-                    ok, scale_x, scale_y, scale_model = _uniform_scale_ok(
-                        page_w, page_h, canvas)
-                    if (ok and best_l >= 12 and seam_x - best_r >= 12
-                            and page_w >= 300
-                            and abs(best_l - (seam_x - best_r)) <= 8):
-                        return {
-                            "method": "desktop-framed-canvas-boundary-v1",
-                            "status": "measured",
-                            "raw_pixels": [width, height],
-                            "source_sha256": source_sha,
-                            "crop": [best_l, 0, page_w, page_h],
-                            "source_canvas": list(canvas),
-                            "effective_scale": format_effective_scale(scale_x, scale_y),
-                            "scale_model": scale_model,
-                            "frame_orientation": "pillarboxed",
-                            "host_divider_x": seam_x,
-                            "host_divider_color": list(seam_color),
-                            "host_ui_excluded": True,
-                        }
+                # Every crisp step (strongest first) is a candidate edge, as
+                # in the letterboxed branch; a second fitting pair blocks.
+                def _crisp(xs, neighbour):
+                    steps = []
+                    for x in xs:
+                        sd = [_color_diff(_rgb_at(raw, width, channels, x, y),
+                                          _rgb_at(raw, width, channels, x + neighbour, y))
+                              for y in y_samples]
+                        steps.append((sorted(sd)[len(sd) // 2], x))
+                    best = max(steps, default=(0, None))
+                    if best[0] < 10:
+                        return []
+                    return [best[1]] + [x for step, x in steps if step >= 10 and x != best[1]]
+
+                lefts = _crisp(range(first_l, min(seam_x // 2, first_l + 48)), -1)
+                rights = [x + 1 for x in _crisp(range(first_r, max(seam_x // 2, first_r - 48), -1), 1)]
+                fits = {}
+                for best_l in lefts:
+                    for best_r in rights:
+                        page_w, page_h = best_r - best_l, height
+                        ok, scale_x, scale_y, scale_model = _uniform_scale_ok(page_w, page_h, canvas)
+                        if (ok and best_l >= 12 and seam_x - best_r >= 12
+                                and page_w >= 300
+                                and abs(best_l - (seam_x - best_r)) <= 8):
+                            fits[(best_l, 0, page_w, page_h)] = {
+                                "method": "desktop-framed-canvas-boundary-v1",
+                                "status": "measured",
+                                "raw_pixels": [width, height],
+                                "source_sha256": source_sha,
+                                "crop": [best_l, 0, page_w, page_h],
+                                "source_canvas": list(canvas),
+                                "effective_scale": format_effective_scale(scale_x, scale_y),
+                                "scale_model": scale_model,
+                                "frame_orientation": "pillarboxed",
+                                "host_divider_x": seam_x,
+                                "host_divider_color": list(seam_color),
+                                "host_ui_excluded": True,
+                            }
+                if len(fits) > 1:
+                    raise CanvasUnproven("ambiguous framed page edges: "
+                                         f"{sorted(fits)} all fit the canvas")
+                if fits:
+                    [fit] = fits.values()
+                    if lefts and rights and fit["crop"][0] == lefts[0] and fit["crop"][0] + fit["crop"][2] == rights[0]:
+                        return fit
+                    return {**fit, "edge_selection": "unique_crisp_step_pair"}
     return None
 
 

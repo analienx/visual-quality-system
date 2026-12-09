@@ -38,7 +38,7 @@ def inspect_text(raw: bytes, width: int, height: int, channels: int, *,
         return {"status": "unknown", "reason": "no dominant stable background",
                 "metrics": {"background_support": round(support, 3)}, "findings": []}
     stride = width * channels
-    rows = [0] * height
+    rows, cols = [0] * height, [0] * width
     min_x, min_y, max_x, max_y = width, height, -1, -1
     edge = {"top": 0, "right": 0, "bottom": 0, "left": 0}
     ink, strongest = [], 0
@@ -49,6 +49,7 @@ def inspect_text(raw: bytes, width: int, height: int, channels: int, *,
             if diff < INK_DIFF:
                 continue
             rows[y] += 1
+            cols[x] += 1
             min_x, min_y, max_x, max_y = min(min_x, x), min(min_y, y), max(max_x, x), max(max_y, y)
             edge["top"] += y == 0
             edge["bottom"] += y == height - 1
@@ -58,6 +59,14 @@ def inspect_text(raw: bytes, width: int, height: int, channels: int, *,
             strongest = max(strongest, diff)
     if max_x < 0:
         return {"status": "unknown", "reason": "no rendered text ink",
+                "metrics": {"background_support": round(support, 3)}, "findings": []}
+    # Text never runs the full length of a crop edge; a border or frame does
+    # (within 3 px of it), and would read as four-sided clipping and fuse
+    # every line band.
+    near = (*range(min(3, height)), *range(max(0, height - 3), height))
+    near_x = (*range(min(3, width)), *range(max(0, width - 3), width))
+    if any(rows[y] >= 0.9 * width for y in near) or any(cols[x] >= 0.9 * height for x in near_x):
+        return {"status": "unknown", "reason": "border or frame line at the crop edge",
                 "metrics": {"background_support": round(support, 3)}, "findings": []}
     # Line bands: ink rows, a gap shorter than ~0.3 em does not split a line.
     gap = max(2, round(0.3 * font_px)) if font_px and font_px > 0 else 2
@@ -86,7 +95,6 @@ def inspect_text(raw: bytes, width: int, height: int, channels: int, *,
         findings.append({"kind": "edge_clipping_review", "sides": clipped})
     if ratio < MIN_CONTRAST:
         findings.append({"kind": "text_low_contrast_review", "value": round(MIN_CONTRAST - ratio, 3)})
-    findings.append({"kind": "text_line_bands", "value": float(len(bands))})
     return {"status": "measured",
             "metrics": {"background": list(background), "background_support": round(support, 3),
                         "ink_bbox": [min_x, min_y, max_x + 1, max_y + 1],
