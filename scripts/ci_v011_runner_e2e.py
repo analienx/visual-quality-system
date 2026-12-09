@@ -557,8 +557,8 @@ def main() -> int:
             "stateless discover missing")
     tools_list = modern_results[1]["result"]["tools"]
     tool_names = {tool["name"] for tool in tools_list}
-    require(len(tools_list) == 12
-            and {"vqs_visual_qa", "vqs_design"}.issubset(tool_names)
+    require(len(tools_list) == 13
+            and {"vqs_visual_qa", "vqs_design", "vqs_xray"}.issubset(tool_names)
             and all("outputSchema" in tool for tool in tools_list),
             "modern tool schemas missing")
     presets = modern_results[2]["result"]["structuredContent"]
@@ -593,7 +593,7 @@ def main() -> int:
     ], private, env)
     require(legacy_results[0]["result"]["protocolVersion"] == "2024-11-05",
             "legacy handshake changed")
-    require(len(legacy_results[1]["result"]["tools"]) == 12,
+    require(len(legacy_results[1]["result"]["tools"]) == 13,
             "legacy tool listing regressed")
     old = legacy_results[2]["result"]
     require("structuredContent" not in old
