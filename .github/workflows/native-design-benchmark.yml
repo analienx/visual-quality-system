@@ -14,7 +14,7 @@ on:
       desktop_version:
         description: Exact winget version of Power BI Desktop to install
         required: true
-        default: "2.160.1151.0"
+        default: "2.160.1233.0"
 
 permissions:
   contents: read
@@ -46,7 +46,7 @@ jobs:
       - name: Install Power BI Desktop (silent, version-pinned)
         shell: pwsh
         env:
-          DESKTOP_VERSION: ${{ inputs.desktop_version || '2.160.1151.0' }}
+          DESKTOP_VERSION: ${{ inputs.desktop_version || '2.160.1233.0' }}
         run: |
           $ErrorActionPreference = 'Stop'
           if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {

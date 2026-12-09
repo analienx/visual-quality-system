@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="docs/media/showcase/vqs-brand.svg" width="100%" alt="Visual Quality System v0.4.1 — Power BI source checks, intelligent visual QA and candidate repair">
+  <img src="docs/media/showcase/vqs-brand.svg" width="100%" alt="Visual Quality System v0.5.0 — Power BI source checks, intelligent visual QA and candidate repair">
   <h2>Fix the report. Verify the fix.</h2>
   <p><strong>Give your AI agent a Power BI project. Inspect the source, audit spacing and pixels, repair a copy and verify what changed.</strong></p>
   <p>Local CLI/MCP · Intelligent visual QA &amp; spacing repair · Reversible candidate repairs · Owner-controlled adoption</p>
@@ -9,7 +9,7 @@
     <a href="docs/AGENT_AUTOFIX_ARCHITECTURE.md">How it works</a> ·
     <a href="#real-power-bi-showcase">Real report gallery</a> ·
     <a href="docs/CLI.md">CLI</a> ·
-    <a href="docs/RELEASE_NOTES_v0.4.1.md">Latest release</a> ·
+    <a href="docs/RELEASE_NOTES_v0.5.0.md">Latest release</a> ·
     <a href="docs/OWNER_DECISIONS_AND_PR_GATE.md">Decisions &amp; adoption</a> ·
     <a href="docs/README.md">All docs</a>
   </p>
@@ -17,21 +17,22 @@
     <a href="https://github.com/analienx/visual-quality-system/actions/workflows/ci.yml"><img src="https://github.com/analienx/visual-quality-system/actions/workflows/ci.yml/badge.svg" alt="GitHub CI status"></a>
     <img src="https://img.shields.io/badge/Python-3.11%2B-3270B7" alt="Python 3.11 and newer">
     <img src="https://img.shields.io/badge/License-Apache--2.0-18977A" alt="Apache 2.0">
-    <a href="https://github.com/analienx/visual-quality-system/releases/tag/v0.4.1"><img src="https://img.shields.io/badge/Released-v0.4.1-18977A" alt="v0.4.1 released on 4 December 2026"></a>
+    <a href="https://github.com/analienx/visual-quality-system/releases/tag/v0.5.0"><img src="https://img.shields.io/badge/Released-v0.5.0-18977A" alt="v0.5.0 released on 9 December 2026"></a>
   </p>
 </div>
 
-## Latest release · v0.4.1
+## Latest release · v0.5.0
 
-**Published 4 December 2026** · Python 3.11+ · Local CLI/MCP (11 MCP tools)
+**Published 9 December 2026** · Python 3.11+ · Local CLI/MCP (12 MCP tools)
 
-[**Download v0.4.1 and verify checksums**](https://github.com/analienx/visual-quality-system/releases/tag/v0.4.1) · [Release notes &amp; limits](docs/RELEASE_NOTES_v0.4.1.md) · [All releases](docs/RELEASES.md)
+[**Download v0.5.0 and verify checksums**](https://github.com/analienx/visual-quality-system/releases/tag/v0.5.0) · [Release notes &amp; limits](docs/RELEASE_NOTES_v0.5.0.md) · [All releases](docs/RELEASES.md)
 
 VQS turns source-provable Power BI defects into **reversible repair candidates** without modifying the original report:
 
+- **Agent-first design (`vqs design` / `vqs_design`):** Compact story and quality findings, coordinated candidate repairs and opt-in incremental Desktop review.
 - **Intelligent visual QA (`vqs visual-qa` / `vqs_visual_qa`):** Layout, pixel, occlusion, and targeted visual checks gated by trusted capture proofs.
 - **Spacing &amp; design-system audit (`vqs spacing-audit`):** Detects margin, alignment, gutter, and sizing drift and builds verified repairs on a separate candidate.
-- **Native Desktop &amp; model stabilization (new in v0.4.1):** Multi-table data-readiness verification, colored/dark/tall canvas calibration, PBIR `visualGroup` support, per-operation repair isolation, and nested Power Query analysis.
+- **Native Desktop &amp; model stabilization (v0.4.1):** Multi-table data-readiness verification, colored/dark/tall canvas calibration, PBIR `visualGroup` support, per-operation repair isolation, and nested Power Query analysis.
 - **PR regression gating (`vqs gate`):** Flags newly introduced layout and source regressions in CI with SARIF output and owner-controlled adoption.
 
 The original report is never silently modified, and **no report-level G2/G4/G6 acceptance is claimed**.
@@ -41,7 +42,7 @@ The original report is never silently modified, and **no report-level G2/G4/G6 a
 Download the wheel from the release above, verify its checksum, then run:
 
 ```bash
-python -m pip install ./visual_quality_system-0.4.1-py3-none-any.whl
+python -m pip install ./visual_quality_system-0.5.0-py3-none-any.whl
 vqs triage "path/to/Sales.pbip"
 vqs spacing-audit "path/to/Sales.pbip"
 ```
@@ -64,26 +65,26 @@ vqs decisions template --run-id sales-1 --out answers.json
 vqs fix "path/to/Sales.pbip" --run-id sales-2 --decisions answers.json
 ```
 
-**Development preview (unreleased):** `vqs design REPORT --out NEW_PRIVATE_DIR`
+**New in v0.5.0:** `vqs design REPORT --out NEW_PRIVATE_DIR`
 combines compact story and quality feedback with supported disposable
 geometry/padding repairs. Use `--propose` for a plan only, or
 `--bundle` with existing verified image evidence. MCP: `vqs_design`.
 See [agent quickstart](docs/AI_AGENT_QUICKSTART.md) and
-[design command](docs/CLI.md#design-unreleased-additive-interface).
-No automatic capture or adoption. The v0.4.1 release retains its existing interfaces.
+[design command](docs/CLI.md#design).
+Use `--desktop` for opt-in affected-page rendering and bounded candidate review. No automatic adoption; legacy interfaces remain available.
 
-An agent can use the same engine through the `vqs-mcp` entrypoint (11 tools, including `vqs_visual_qa` and `vqs_theme`). In CI, `vqs gate HEAD.pbip --baseline BASE.pbip --sarif vqs.sarif` flags *new* source findings, not every pre-existing issue.
+An agent can use the same engine through the `vqs-mcp` entrypoint (12 tools, including `vqs_visual_qa` and `vqs_theme`). In CI, `vqs gate HEAD.pbip --baseline BASE.pbip --sarif vqs.sarif` flags *new* source findings, not every pre-existing issue.
 
 [**5-minute agent quickstart**](docs/AI_AGENT_QUICKSTART.md) · [User guide](docs/USER_GUIDE.md) · [Capabilities and limits](docs/CAPABILITIES.md) · [CLI reference](docs/CLI.md)
 
 Before choosing a design option or adopting a candidate, read [owner decisions, waivers and adoption](docs/OWNER_DECISIONS_AND_PR_GATE.md). On Windows, use **PowerShell**, not Command Prompt, for the generated adoption command. Only the owner can authorize adoption.
 
-**Supported boundary:** v0.4.1 delivers **source-level** triage, spacing/design-system auditing, PR gating, safe candidate repair, and the fail-closed intelligent visual QA engine. It does not self-certify live Desktop rendering, interactions, live DAX parity, G2/G4/G6 signoff, or Word/DOCX; live two-report native Desktop certification remains a separate explicit gate. A blocked result is not a successful repair. [Read the exact limits](docs/RELEASE_NOTES_v0.4.1.md#limits--read-this-before-relying-on-the-release).
+**Supported boundary:** v0.5.0 delivers **source-level** triage, spacing/design-system auditing, PR gating, safe candidate repair, and the fail-closed intelligent visual QA engine. It does not self-certify live Desktop rendering, interactions, live DAX parity, G2/G4/G6 signoff, or Word/DOCX; live two-report native Desktop certification remains a separate explicit gate. A blocked result is not a successful repair. [Read the exact limits](docs/RELEASE_NOTES_v0.5.0.md#limits--read-this-before-relying-on-the-release).
 
 | What you need | Where to go |
 | :--- | :--- |
-| **Use the released CLI/MCP** | [Install and repair a copy](docs/USER_GUIDE.md#start-with-the-published-release) · [Download and verify the artifacts](https://github.com/analienx/visual-quality-system/releases/tag/v0.4.1) |
-| **What changed in v0.4.1** | [Native readiness, canvas calibration, PBIR visual groups & repair isolation](docs/RELEASE_NOTES_v0.4.1.md#what-is-new) |
+| **Use the released CLI/MCP** | [Install and repair a copy](docs/USER_GUIDE.md#start-with-the-published-release) · [Download and verify the artifacts](https://github.com/analienx/visual-quality-system/releases/tag/v0.5.0) |
+| **What changed in v0.5.0** | [Agent-first design, incremental rendering and coordinated repair](docs/RELEASE_NOTES_v0.5.0.md#what-is-new) |
 | **See what comes next** | [Remaining acceptance track & native demos](roadmap/README.md#v03-acceptance-track) |
 
 ## How VQS works
