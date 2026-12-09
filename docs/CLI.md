@@ -272,10 +272,10 @@ The runner image and package index remain external inputs; a locked mirror or
 verified release wheel is needed if your environment requires stronger supply
 chain reproducibility.
 
-The gate and composite GitHub Action ship in v0.3.0 and continue in v0.4.1. VQS is not currently published
+The gate and composite GitHub Action ship in v0.3.0 and continue in v0.5.0. VQS is not currently published
 as a PyPI distribution. Select and review the source commit yourself, or use a
 [published release artifact](https://github.com/analienx/visual-quality-system/releases/tag/v0.5.0)
-after verifying its [SHA-256 digest](https://github.com/analienx/visual-quality-system/releases/download/v0.4.1/SHA256SUMS)
+after verifying its [SHA-256 digest](https://github.com/analienx/visual-quality-system/releases/download/v0.5.0/SHA256SUMS)
 and supported capabilities.
 
 The job deliberately uses `pull_request`, read-only repository permissions,

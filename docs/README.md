@@ -1,6 +1,6 @@
 # VQS documentation
 
-Choose a path based on what you want to do. The **latest release (v0.4.1)** was published on **4 December 2026**: intelligent visual QA, spacing & design-system auditing, native Desktop readiness and canvas calibration, PBIR visual groups, sealed receipts and PR regression gating through CLI/MCP. [Release notes](RELEASE_NOTES_v0.4.1.md) · [Release history](RELEASES.md) · [Download](https://github.com/analienx/visual-quality-system/releases/tag/v0.4.1) · [SHA-256 checksums](https://github.com/analienx/visual-quality-system/releases/download/v0.4.1/SHA256SUMS)
+Choose a path based on what you want to do. The **latest release (v0.5.0)** was published on **9 December 2026**: agent-first story and quality assessment, coordinated candidate repair, opt-in affected-page Desktop rendering and compact CLI/MCP feedback, alongside existing visual QA and regression gates. [Release notes](RELEASE_NOTES_v0.5.0.md) · [Release history](RELEASES.md) · [Download](https://github.com/analienx/visual-quality-system/releases/tag/v0.5.0) · [SHA-256 checksums](https://github.com/analienx/visual-quality-system/releases/download/v0.5.0/SHA256SUMS)
 
 <a id="start-here"></a>
 <a id="the-everyday-loop"></a>

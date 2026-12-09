@@ -16,11 +16,14 @@ import sys
 import tarfile
 import tempfile
 import time
+import tomllib
 import venv
 import zipfile
 from pathlib import Path
 
-EXPECTED_VERSION = "0.4.1"
+EXPECTED_VERSION = tomllib.loads(
+    (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(encoding="utf-8")
+)["project"]["version"]
 
 
 def require(condition: bool, message: str) -> None:
