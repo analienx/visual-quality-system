@@ -18,13 +18,13 @@ VQS reviews visual storytelling and report quality, repairs supported defects on
 - **Repair:** apply supported changes to a copy and verify the source and rendered differences.
 - **Review:** return compact, actionable findings for the agent, with detailed evidence kept locally.
 
-## Why not just use a powerful AI model?
+## Why VQS?
 
-A capable model can design and repair a Power BI report. The hard part is knowing whether its changes actually worked.
+Even a strong AI agent can inspect screenshots and repair a Power BI report. But doing so from scratch means repeatedly reading report files, measuring layouts, developing repair logic, rendering pages and checking regressions.
 
-VQS gives the agent **measurements instead of guesses**: precise geometry and pixel checks, validated PBIR edits, before/after evidence and regression guards. It handles repetitive inspection and rendering locally, so the agent can spend its reasoning budget on business meaning and design decisions rather than repeatedly reading report files and screenshots.
+VQS is the Power BI equivalent of a **linter, layout optimizer and visual regression engine**. It provides exact measurements, reusable repair algorithms, incremental rendering and repeatable checks, with compact feedback for your agent.
 
-Use any agent you like. VQS is its quality and repair toolkit, not another AI model.
+**Let AI handle design decisions. Let VQS handle measurement, repair and verification.** The goal is fewer redundant screenshots, lower token consumption and more consistent results — without restricting your choice of model.
 
 ## Quickstart
 
