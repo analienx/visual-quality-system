@@ -481,11 +481,22 @@ def run_trial(
     return summary
 
 
-def _make_adapter(name: str, mock_mode: str) -> AgentAdapter:
+def _make_adapter(
+    name: str,
+    mock_mode: str,
+    *,
+    arm_a_bin_dir: str | None = None,
+    arm_b_bin_dir: str | None = None,
+    arm_b_python: str | None = None,
+) -> AgentAdapter:
     if name == "mock":
         return MockAgentAdapter(mode=mock_mode)
     if name == "claude_code":
-        return ClaudeCodeAdapter()
+        return ClaudeCodeAdapter(
+            arm_a_bin_dir=Path(arm_a_bin_dir) if arm_a_bin_dir else None,
+            arm_b_bin_dir=Path(arm_b_bin_dir) if arm_b_bin_dir else None,
+            arm_b_python=Path(arm_b_python) if arm_b_python else None,
+        )
     if name == "codex_cli":
         return CodexCliAdapter()
     raise BenchmarkDataError(f"unknown adapter: {name}")
@@ -509,6 +520,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--protocol", default=str(BENCHMARK_ROOT / "protocol.json"))
     parser.add_argument("--adapter", choices=["mock", "claude_code", "codex_cli"], default="mock")
     parser.add_argument("--mock-mode", default="normal")
+    parser.add_argument("--arm-a-bin-dir", default=None, help="Isolated bin/Scripts dir without VQS for Arm A.")
+    parser.add_argument("--arm-b-bin-dir", default=None, help="Isolated bin/Scripts dir with VQS v0.5.0 for Arm B.")
+    parser.add_argument("--arm-b-python", default=None, help="Python executable with VQS v0.5.0 for Arm B MCP.")
     parser.add_argument("--capture", choices=["none", "mock", "desktop_bridge"], default="none")
     parser.add_argument("--desktop-pid", type=int, default=None)
     parser.add_argument("--model", default=None)
@@ -531,7 +545,13 @@ def main(argv: list[str] | None = None) -> int:
         corpus_path=Path(args.corpus),
         protocol_path=Path(args.protocol),
         out_dir=Path(args.out),
-        adapter=_make_adapter(args.adapter, args.mock_mode),
+        adapter=_make_adapter(
+            args.adapter,
+            args.mock_mode,
+            arm_a_bin_dir=args.arm_a_bin_dir,
+            arm_b_bin_dir=args.arm_b_bin_dir,
+            arm_b_python=args.arm_b_python,
+        ),
         capture_adapter=_make_capture_adapter(args.capture, args.desktop_pid),
         task_ids=args.tasks,
         seed=args.seed,

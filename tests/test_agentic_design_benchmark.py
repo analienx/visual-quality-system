@@ -125,20 +125,20 @@ def test_malformed_json_and_path_sanitization_fail_closed(tmp_path: Path) -> Non
 
 def test_claude_and_codex_adapters_isolate_arm_a_and_parse_usage(tmp_path: Path) -> None:
     claude = ClaudeCodeAdapter()
-    cmd_a = claude.build_command(arm="A", model="claude-sonnet", reasoning_effort="high", max_cost_usd=4.0)
-    cmd_b = claude.build_command(arm="B", model="claude-sonnet", reasoning_effort="high", max_cost_usd=4.0)
-    assert "--bare" in cmd_a and "--strict-mcp-config" in cmd_a
+    cmd_a = claude.build_command(arm="A", model="claude-opus-5-5", reasoning_effort="xhigh", max_cost_usd=4.0)
+    cmd_b = claude.build_command(arm="B", model="claude-opus-5-5", reasoning_effort="xhigh", max_cost_usd=4.0)
+    assert "--strict-mcp-config" in cmd_a and "--setting-sources" in cmd_a and "--disable-slash-commands" in cmd_a
     assert "vqs" not in " ".join(cmd_a).lower()
     assert "vqs.mcp" in " ".join(cmd_b)
 
     stream = "\n".join(
         [
-            json.dumps({"type": "system", "model": "claude-sonnet-4"}),
+            json.dumps({"type": "system", "model": "claude-opus-5-5", "apiKeySource": "none"}),
             json.dumps(
                 {
                     "type": "assistant",
                     "message": {
-                        "model": "claude-sonnet-4",
+                        "model": "claude-opus-5-5",
                         "content": [{"type": "tool_use", "name": "mcp__vqs__vqs_design", "input": {}}],
                     },
                 }
@@ -148,9 +148,13 @@ def test_claude_and_codex_adapters_isolate_arm_a_and_parse_usage(tmp_path: Path)
                     "type": "result",
                     "result": "Done",
                     "total_cost_usd": 0.42,
+                    "num_turns": 3,
+                    "subagent_stats": {"spawned": 0},
+                    "modelUsage": {"claude-opus-5-5": {"canonicalModel": "claude-opus-5-5", "costBasis": "list", "thinkingTokens": 120}},
                     "usage": {
                         "input_tokens": 1000,
                         "output_tokens": 500,
+                        "output_tokens_details": {"thinking_tokens": 120},
                         "cache_read_input_tokens": 200,
                         "cache_creation_input_tokens": 50,
                     },
@@ -159,12 +163,14 @@ def test_claude_and_codex_adapters_isolate_arm_a_and_parse_usage(tmp_path: Path)
         ]
     )
     parsed_c = parse_claude_stream_json(stream)
-    assert parsed_c["model_id"] == "claude-sonnet-4"
+    assert parsed_c["model_id"] == "claude-opus-5-5"
     assert parsed_c["vqs_calls"] == 1
     assert parsed_c["input_tokens"] == 1250
     assert parsed_c["output_tokens"] == 500
+    assert parsed_c["reasoning_tokens"] == 120
     assert parsed_c["total_tokens"] == 1750
     assert parsed_c["cost_usd"] == 0.42
+    assert parsed_c["provenance"] == "provider_exact_subscription_list_cost"
 
     codex = CodexCliAdapter()
     xcmd_a = codex.build_command(arm="A", workspace_dir=tmp_path, model="gpt-5", reasoning_effort="high")
