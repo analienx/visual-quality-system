@@ -295,3 +295,201 @@ def test_policy_violation_exits_nonzero_in_integrated_cli(tmp_path, capsys):
     # unconditioned blank-render failure fires before any occupancy budget.
     assert any(f["kind"] == "rendered_data_visual_blank"
                for row in payload["regions"] for f in row["findings"])
+
+
+# --- background sampling inside a declared border band (Desktop 2.159 evidence) ---
+
+def _bordered_card(size=120, *, band=2, offset=2, page=(240, 245, 246), border=(216, 227, 231),
+                   fill=(255, 255, 255), right_half=None):
+    """A card crop as Desktop drew it (Manufacturing, scale 2.30): the rendered box
+    sits ``offset`` px right of and below the exact scaled box, so top/left show page
+    colour then a ``band``-px border, while the right/bottom border falls off the crop."""
+    raw = bytearray()
+    for y in range(size):
+        for x in range(size):
+            if min(x, y) < offset:
+                rgb = page
+            elif min(x, y) < offset + band:
+                rgb = border
+            else:
+                rgb = right_half if right_half and x >= size // 2 else fill
+            raw += bytes(rgb)
+    for y in range(50, 56):               # some content so the crop is not blank
+        for x in range(40, 80):
+            raw[(y * size + x) * 3:(y * size + x) * 3 + 3] = bytes((20, 20, 20))
+    return bytes(raw)
+
+
+def test_background_sampled_inside_the_border_band_is_reliable():
+    from vqs.visual.pixel_quality import inspect_pixels
+
+    raw = _bordered_card()
+    at_edge = inspect_pixels(raw, 120, 120, 3, visual_type="card")
+    assert at_edge["status"] == "unknown" and at_edge["reason"] == "no dominant stable background"
+    inside = inspect_pixels(raw, 120, 120, 3, visual_type="card", background_inset=3 + 3 + 3)
+    assert inside["status"] != "unknown" and inside["metrics"]["background_support"] >= 0.58
+
+
+def test_mixed_perimeter_inside_the_band_stays_unknown():
+    """Negative control: a deeper inset must not manufacture a background."""
+    from vqs.visual.pixel_quality import inspect_pixels
+
+    raw = _bordered_card(right_half=(30, 90, 160))
+    result = inspect_pixels(raw, 120, 120, 3, visual_type="card", background_inset=10)
+    assert result["status"] == "unknown"
+
+
+@pytest.mark.parametrize("bad", [-1, 2.0, None, True])
+def test_background_inset_must_be_a_non_negative_integer(bad):
+    from vqs.visual.pixel_quality import inspect_pixels
+
+    with pytest.raises(RegionError, match="background_inset"):
+        inspect_pixels(_bordered_card(), 120, 120, 3, visual_type="card", background_inset=bad)
+
+
+def _vco_border(show, width):
+    return {"visual": {"visualContainerObjects": {"border": [{"properties": {
+        "show": {"expr": {"Literal": {"Value": show}}},
+        "width": {"expr": {"Literal": {"Value": width}}}}}]}}}
+
+
+@pytest.mark.parametrize("doc, expected", [
+    (_vco_border("true", "1D"), 3 + 3),        # ceil(1 x 2.3) + placement slack
+    (_vco_border("false", "1D"), 3),
+    (_vco_border("true", "'wide'"), 3),
+    (_vco_border("true", "500D"), 3),
+    ({"visual": "not-an-object"}, 3),
+    ({}, 3),
+])
+def test_border_band_reads_declared_border_and_never_crashes(doc, expected):
+    from fractions import Fraction
+
+    from vqs.visual.compare import DESKTOP_PLACEMENT_PX, _border_band_px
+
+    assert DESKTOP_PLACEMENT_PX == 3
+    assert _border_band_px(doc, Fraction(23, 10)) == expected
+
+
+def _desktop_card(*, content=((60, 40, 140, 80),), gridline=None, w=200, h=120):
+    """A card as Desktop 2.159 drew it: 2 px page colour then a solid 2 px border on
+    top/left, a faint anti-aliased border on right/bottom that darkens at the rounded
+    corners, and an arc joining them. ``content`` boxes are dark ink."""
+    page, border, faint, fill = (240, 245, 246), (216, 227, 231), (225, 233, 236), (255, 255, 255)
+    px = [[fill] * w for _ in range(h)]
+    for y in range(h):
+        for x in range(w):
+            if min(x, y) < 2:
+                px[y][x] = page
+            elif min(x, y) < 4:
+                px[y][x] = border
+            elif x == w - 1 or y == h - 1:
+                near_corner = (x == w - 1 and (y < 16 or y > h - 16)) or (y == h - 1 and (x < 16 or x > w - 16))
+                px[y][x] = border if near_corner else faint
+    for k in range(14):                                   # bottom-right corner arc
+        px[h - 1 - k][w - 15 + k] = border
+    if gridline:
+        x0, x1, y = gridline
+        for x in range(x0, x1):
+            px[y][x] = border
+    for x0, y0, x1, y1 in content:
+        for y in range(y0, y1):
+            for x in range(x0, x1):
+                px[y][x] = (20, 20, 20)
+    return bytes(v for row in px for p in row for v in p), w, h
+
+
+def _insets(raw, w, h, **kw):
+    from vqs.visual.pixel_quality import inspect_pixels
+
+    result = inspect_pixels(raw, w, h, 3, visual_type="card", background_inset=9, **kw)
+    return result["metrics"].get("rendered_insets_px")
+
+
+def test_desktop_border_is_chrome_not_content():
+    raw, w, h = _desktop_card()
+    assert _insets(raw, w, h)["left"] < 4                 # without a band the border reads as content
+    assert _insets(raw, w, h, chrome_band_px=6, chrome_radius_px=12) == {
+        "top": 40, "right": 60, "bottom": 40, "left": 60}
+
+
+def test_content_touching_the_edge_is_still_edge_contact():
+    """Negative control: dark ink at the edge is not a border blend and is never stripped."""
+    raw, w, h = _desktop_card(content=((0, 40, 140, 80),))
+    assert _insets(raw, w, h, chrome_band_px=6, chrome_radius_px=12)["left"] == 0
+
+
+def test_border_coloured_mark_at_mid_edge_is_kept_beyond_the_band():
+    """Negative control: a border-coloured chart mark joined to the border at mid-edge
+    is stripped only within the band (6 px); the rest stays content."""
+    raw, w, h = _desktop_card(gridline=(4, 170, 60))
+    assert _insets(raw, w, h, chrome_band_px=6, chrome_radius_px=12)["left"] == 6
+
+
+def test_border_coloured_mark_in_a_corner_makes_its_sides_uncertain():
+    """Negative control: a border-coloured mark joined to the border inside a corner
+    square (band 6 + radius 12 + 2 = 20 px) but off the arc may be content. Its two
+    sides become unknown rather than a confident (wrong) 20 px inset."""
+    from vqs.visual.pixel_quality import inspect_pixels
+
+    raw, w, h = _desktop_card(content=(), gridline=(4, 170, 10))
+    found = inspect_pixels(raw, w, h, 3, visual_type="card", background_inset=9,
+                           chrome_band_px=6, chrome_radius_px=12)
+    metrics = found["metrics"]
+    assert metrics["chrome_uncertain_sides"] == ["left", "top"]
+    assert set(metrics["rendered_insets_px"]) == {"right", "bottom"}
+    # Review R7: the uncertain mask proves no signal at all, so it can never
+    # report a defect, or a defect cleared (the comparison sees "unknown").
+    assert found["status"] == "unknown" and found["findings"] == []
+    from vqs.visual.compare import _pixel_signal_vector
+    assert _pixel_signal_vector(found, "card") is None
+
+
+def test_real_corner_arc_stays_certain():
+    """The Desktop corner arc itself is chrome: all four sides stay measured."""
+    from vqs.visual.pixel_quality import inspect_pixels
+
+    raw, w, h = _desktop_card()
+    metrics = inspect_pixels(raw, w, h, 3, visual_type="card", background_inset=9,
+                             chrome_band_px=6, chrome_radius_px=12)["metrics"]
+    assert "chrome_uncertain_sides" not in metrics
+
+
+@pytest.mark.parametrize("bad", [-1, 2.0, None, False])
+def test_chrome_radius_must_be_a_non_negative_integer(bad):
+    from vqs.visual.pixel_quality import inspect_pixels
+
+    raw, w, h = _desktop_card()
+    with pytest.raises(RegionError, match="chrome_radius_px"):
+        inspect_pixels(raw, w, h, 3, visual_type="card", chrome_radius_px=bad)
+
+
+@pytest.mark.parametrize("border,expected", [
+    ({"show": "true", "radius": "8D"}, 21), ({"show": "false", "radius": "8D"}, 0),
+    ({"show": "true"}, 0), ({"show": "true", "radius": "500D"}, 0), ({"show": "true", "radius": "'x'"}, 0)])
+def test_border_radius_px(border, expected):
+    from fractions import Fraction
+
+    from vqs.visual.compare import _border_radius_px
+
+    props = {k: {"expr": {"Literal": {"Value": v}}} for k, v in border.items()}
+    doc = {"visual": {"visualContainerObjects": {"border": [{"properties": props}]}}}
+    assert _border_radius_px(doc, Fraction(1657, 640)) == expected
+
+
+@pytest.mark.parametrize("bad", [-1, 1.5, None, True])
+def test_chrome_band_must_be_a_non_negative_integer(bad):
+    from vqs.visual.pixel_quality import inspect_pixels
+
+    raw, w, h = _desktop_card()
+    with pytest.raises(RegionError, match="chrome_band_px"):
+        inspect_pixels(raw, w, h, 3, visual_type="card", chrome_band_px=bad)
+
+
+def test_border_band_uses_the_default_width_when_shown_without_one():
+    from fractions import Fraction
+
+    from vqs.visual.compare import _border_band_px
+
+    doc = {"visual": {"visualContainerObjects": {"border": [{"properties": {
+        "show": {"expr": {"Literal": {"Value": "true"}}}}}]}}}
+    assert _border_band_px(doc, Fraction(1657, 640)) == 3 + 3     # ceil(1 x 2.59) + slack

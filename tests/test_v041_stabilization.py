@@ -249,6 +249,7 @@ def _framed_scene(
     banner_height: int = 0,
     pillarboxed: bool = False,
     include_seam: bool = True,
+    edit_rows=None,
 ) -> Path:
     seam_x = page_w if not pillarboxed else width - 180
     rows: list[bytearray] = []
@@ -294,6 +295,8 @@ def _framed_scene(
                 for x in range(width):
                     row[3 * x:3 * x + 3] = bytes([253, 246, 243])
             rows.append(row)
+    if edit_rows is not None:
+        edit_rows(rows)
     return _write_rgb_png(path, width, height, rows)
 
 
@@ -342,6 +345,64 @@ def test_p1_2_top_notification_banner_fails_closed(tmp_path: Path) -> None:
                         page_w=960, page_h=667, banner_height=100)
     with pytest.raises(CanvasUnproven, match="banner occludes"):
         locate_desktop_canvas(src, (1440, 1000))
+
+
+def _shade_top(n: int, factor: float, fill=None):
+    """Row editor for _framed_scene: shade (or fill) the first ``n`` rows, as Desktop's ribbon does."""
+    def edit(rows: list[bytearray]) -> None:
+        for y in range(n):
+            rows[y] = bytearray(bytes(fill) * (len(rows[y]) // 3) if fill
+                                else bytes(int(v * factor) for v in rows[y]))
+    return edit
+
+
+def test_p1_2_ribbon_shadow_on_top_rows_is_not_a_banner(tmp_path: Path) -> None:
+    """Desktop 2.159 darkens the top ~6 rows uniformly; the divider stays visible."""
+    src = _framed_scene(
+        tmp_path / "dark_shade.png", width=1100, height=700,
+        page_w=896, page_h=504,
+        outspace=(30, 34, 42), page_bg=(15, 23, 42),
+        seam_rgb=(171, 180, 192), pane_bg=(52, 68, 55), shadow=False, edit_rows=_shade_top(13, 0.94),
+    )
+    frame = locate_desktop_canvas(src, (1280, 720))
+    assert frame["crop"] == [0, 98, 896, 504] and frame["host_divider_x"] == 896
+
+
+def test_p1_2_ribbon_shadow_over_white_outspace_still_calibrates(tmp_path: Path) -> None:
+    """Manufacturing-style light page: shaded top rows (255 -> ~237) are not the outspace."""
+    src = _framed_scene(tmp_path / "mfg_shade.png", width=1200, height=800,
+                        page_w=960, page_h=667, shadow=True,
+                        edit_rows=_shade_top(13, 0.93))
+    frame = locate_desktop_canvas(src, (1440, 1000))
+    assert frame["crop"] == [0, 66, 960, 667]
+
+
+def test_p1_2_stray_outspace_coloured_row_without_top_outspace_is_refused(tmp_path: Path) -> None:
+    """Negative control: the page reaches the top; one white row at y=8 must not pose as outspace."""
+    def no_top_outspace(rows: list[bytearray]) -> None:
+        for y in range(66):
+            rows[y][:960 * 3] = bytes((255, 255, 255) if y == 8 else (240, 245, 246)) * 960
+
+    src = _framed_scene(tmp_path / "no_top_out.png", width=1200, height=800,
+                        page_w=960, page_h=667, shadow=False, edit_rows=no_top_outspace)
+    try:
+        frame = locate_desktop_canvas(src, (1440, 1000))
+    except ValueError:
+        return
+    assert frame["crop"][1] not in range(4, 24)
+
+
+def test_p1_2_banner_matching_the_divider_colour_still_blocks(tmp_path: Path) -> None:
+    """Negative control: a full-width banner in the divider's own grey hides it."""
+    src = _framed_scene(
+        tmp_path / "grey_banner.png", width=1100, height=700,
+        page_w=896, page_h=504,
+        outspace=(30, 34, 42), page_bg=(15, 23, 42),
+        seam_rgb=(171, 180, 192), pane_bg=(52, 68, 55), shadow=False,
+        edit_rows=_shade_top(40, 1.0, fill=(171, 180, 192)),
+    )
+    with pytest.raises(CanvasUnproven, match="banner occludes"):
+        locate_desktop_canvas(src, (1280, 720))
 
 
 def test_p1_2_framed_without_sidebar_or_wrong_aspect_blocks(tmp_path: Path) -> None:
@@ -1672,3 +1733,66 @@ def test_s41_01_unsupported_full_model_port_cannot_silently_downgrade() -> None:
     assert ok["coverage"] == "full_model"
     assert ok["declared_table_count"] == 2
 
+
+
+def _dark_scene_with(path: Path, *spans: tuple[int, int, tuple[int, int, int]]) -> Path:
+    """Dark 896x504 framed page (top edge y=98) with full-width content rows."""
+    def edit(rows):
+        for start, stop, colour in spans:
+            for y in range(start, stop):
+                for x in range(int(896 * 0.95)):
+                    rows[y][3 * x:3 * x + 3] = bytes(colour)
+    return _framed_scene(path, width=1100, height=700, page_w=896, page_h=504,
+                         outspace=(30, 34, 42), page_bg=(15, 23, 42), seam_rgb=(82, 92, 108),
+                         pane_bg=(24, 28, 36), shadow=False, edit_rows=edit)
+
+
+def test_content_stepping_harder_than_the_frame_edge_still_locates(tmp_path: Path) -> None:
+    """Hosted 2.160: a slicer just under the page top out-stepped the frame edge."""
+    frame = locate_desktop_canvas(_dark_scene_with(tmp_path / "band.png", (108, 138, (120, 120, 60))),
+                                  (1280, 720))
+    assert frame["crop"] == [0, 98, 896, 504]
+    assert frame["edge_selection"] == "unique_crisp_step_pair"
+
+
+def test_two_fitting_edge_pairs_fail_closed(tmp_path: Path) -> None:
+    src = _dark_scene_with(tmp_path / "hair.png", (99, 100, (150, 150, 150)), (599, 600, (150, 150, 150)))
+    with pytest.raises(CanvasUnproven, match="ambiguous framed page edges"):
+        locate_desktop_canvas(src, (1280, 720))
+
+
+def test_second_fitting_pair_blocks_even_when_the_strongest_pair_fits(monkeypatch) -> None:
+    """Review R3 on #215 (exact probe): rows 90..413 differ from outspace;
+    (90, 410) and (94, 414) both fit a 400x320 canvas with symmetric
+    outspace. The strongest pair fitting is not proof: fail closed."""
+    from vqs.visual import canvas as canvas_mod
+
+    def level(y):
+        return 180 if 90 <= y < 94 else 40 if 94 <= y < 410 else 60 if 410 <= y < 414 else 200
+    raw = b"".join(bytes([level(y)]) * (500 * 3) for y in range(500))
+    monkeypatch.setattr(canvas_mod, "_find_host_divider", lambda *a: (400, (120, 120, 120), False))
+    with pytest.raises(CanvasUnproven, match="ambiguous framed page edges"):
+        canvas_mod._locate_framed_canvas(raw, 500, 500, 3, (400, 320), "a" * 64)
+
+
+@pytest.mark.parametrize("bands,expected", [(True, None), (False, [74, 0, 320, 400])])
+def test_pillarboxed_second_fitting_pair_blocks(monkeypatch, bands, expected) -> None:
+    """Re-review F4 on #215: the pillarboxed branch evaluates every crisp
+    column step like the letterboxed one. (70, 390) and (74, 394) both fit
+    a 320x400 canvas with symmetric outspace: fail closed. Without the
+    4 px bands the single pair still locates (positive control)."""
+    from vqs.visual import canvas as canvas_mod
+
+    def level(x):
+        if bands and (70 <= x < 74 or 390 <= x < 394):
+            return 180 if x < 74 else 60
+        return 40 if 74 <= x < 394 else 200
+    row = b"".join(bytes([level(x)]) * 3 for x in range(500))
+    raw = row * 400
+    monkeypatch.setattr(canvas_mod, "_find_host_divider", lambda *a: (460, (120, 120, 120), False))
+    if expected is None:
+        with pytest.raises(CanvasUnproven, match="ambiguous framed page edges"):
+            canvas_mod._locate_framed_canvas(raw, 500, 400, 3, (320, 400), "a" * 64)
+    else:
+        found = canvas_mod._locate_framed_canvas(raw, 500, 400, 3, (320, 400), "a" * 64)
+        assert found["crop"] == expected and found["frame_orientation"] == "pillarboxed"

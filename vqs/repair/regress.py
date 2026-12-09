@@ -22,6 +22,9 @@ from .recipes import (
     LEAF_OPS,
     RecipeError,
     affected_pages,
+    padding_content_safe,
+    padding_literal,
+    padding_values,
     validate_format_path,
     validate_leaf_path,
 )
@@ -113,6 +116,13 @@ def _declared_values(original: Path, candidate: Path,
                 # inventory and diff loops above; stay silent here.
                 break
             actual = _node_at(doc, path)
+            if edit.get("op") == "container.padding.set":
+                values = padding_values(doc)
+                if (values is None or padding_literal(edit[key]) is None
+                        or (side == "candidate" and not padding_content_safe(doc.get("position"), values))):
+                    problems.append({"rule": "padding_declaration_unverifiable", "file": target,
+                                     "side": side})
+                    continue
             if (edit.get("op") in ("card.category_label.hide",
                                       "textbox.padding.compact",
                                       "format.declare_explicit")

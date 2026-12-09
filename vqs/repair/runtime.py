@@ -100,11 +100,22 @@ class LocalBridgePort(BridgePort):
             raise BridgeUnavailable(
                 f"Bridge open rejected for {report}: {output[:300]}")
 
-    def reload(self, pid: int) -> None:
+    def reload(self, pid: int) -> dict[str, Any]:
         code, output = self._run(["reload", "--pid", str(pid)])
         if code != 0:
             raise BridgeUnavailable(
                 f"Bridge reload rejected for PID {pid}: {output[:300]}")
+        # Bridge 1.0.0 prints {"status":"ok","pid":N,"result":{"success":true}}.
+        try:
+            payload = json.loads(output)
+        except ValueError as exc:
+            raise BridgeUnavailable(f"Bridge reload output is not JSON: {exc}") from exc
+        if (not isinstance(payload, dict) or payload.get("status") != "ok"
+                or str(payload.get("pid")) != str(pid)
+                or not isinstance(payload.get("result"), dict)
+                or payload["result"].get("success") is not True):
+            raise BridgeUnavailable(f"Bridge reload result unproven for PID {pid}: {output[:300]}")
+        return payload
 
 
 def _same_path(left: str, right: str) -> bool:
@@ -290,11 +301,126 @@ def reload_instance(port: BridgePort, instance: dict[str, Any]
     instance) so reload behavior cannot drift between callers.
     """
     try:
-        port.reload(int(instance["pid"]))
+        result = port.reload(int(instance["pid"]))
     except (BridgeUnavailable, OSError) as exc:
         raise BridgeUnavailable(
             f"candidate reload refused: {exc}") from exc
+    if isinstance(result, dict):
+        instance["_reload"] = result
     return instance
+
+
+class RevisionApplyError(OSError):
+    """The render workspace does not hold the requested revision bytes."""
+
+
+def _report_files(report) -> dict[str, Any]:
+    from pathlib import Path
+
+    from ..capture_plan import is_link_or_junction
+
+    root = Path(report)
+    files = {}
+    for path in root.rglob("*"):
+        rel = path.relative_to(root)
+        if rel.parts[0] == ".pbi":
+            continue
+        if is_link_or_junction(path):
+            raise RevisionApplyError(f"linked path in report tree: {rel.as_posix()}")
+        if path.is_file():
+            files[rel.as_posix()] = path
+    return files
+
+
+def stage_render_workspace(candidate: str, workspace_root: str,
+                           expected_sha: str) -> str:
+    """Copy a verified candidate project into the one mutable render workspace.
+
+    The candidate project (report, staged model copy with cache.abf, PBIP
+    wrapper) is copied whole except the report's ephemeral ``.pbi``. The
+    workspace is a render surface only; evidence stays bound to the
+    immutable candidate by content digest, which is location independent.
+    """
+    from pathlib import Path
+
+    from ..capture_plan import is_link_or_junction
+    from ..pbir import source_digest as _source_digest
+
+    candidate_path = Path(candidate).resolve()
+    root = Path(workspace_root)
+    if os.path.lexists(root):
+        raise RevisionApplyError(f"render workspace already exists: {root}")
+    if any(is_link_or_junction(p) for p in candidate_path.parent.rglob("*")):
+        raise RevisionApplyError("candidate project contains a linked path")
+    shutil.copytree(candidate_path.parent, root, ignore=lambda d, names: (
+        [".pbi"] if Path(d).resolve() == candidate_path else []))
+    report = root / candidate_path.name
+    if _source_digest(report) != expected_sha:
+        raise RevisionApplyError("render workspace differs from the candidate after staging")
+    return str(report)
+
+
+def stage_baseline_project(original: str, project_root: str,
+                           expected_sha: str) -> str:
+    """Copy the original into a disposable project exactly as a candidate is.
+
+    Reuses the candidate staging (model copy, report files, PBIP wrapper) so
+    the original is rendered in a run-owned window and never opened itself.
+    Returns the copied report path; its digest must equal ``expected_sha``.
+    """
+    from pathlib import Path
+
+    from ..pbir import source_digest as _source_digest
+    from .execute import materialize_candidate, stage_candidate_workspace, write_candidate_wrapper
+
+    root = Path(project_root)
+    if os.path.lexists(root):
+        raise RevisionApplyError(f"baseline project already exists: {root}")
+    report = root / Path(original).name
+    root.mkdir()
+    workspace = stage_candidate_workspace(original, str(report))
+    materialize_candidate(original, str(report), workspace)
+    write_candidate_wrapper(str(report), source_report=original)
+    if _source_digest(report) != expected_sha:
+        raise RevisionApplyError("baseline copy differs from the original after staging")
+    return str(report)
+
+
+def apply_report_revision(workspace_report: str, revision_report: str,
+                          expected_sha: str) -> list[str]:
+    """Sync only report-definition files into the workspace; verify by digest.
+
+    Writes changed/new files, deletes removed ones, never touches ``.pbi``
+    or the model. The final source digest covers the model too, so equality
+    also proves the model copy is unchanged.
+    """
+    from ..pbir import source_digest as _source_digest
+
+    target = _report_files(workspace_report)
+    wanted = _report_files(revision_report)
+    changed = []
+    for rel, path in wanted.items():
+        data = path.read_bytes()
+        current = target.get(rel)
+        if current is not None and current.read_bytes() == data:
+            continue
+        destination = os.path.join(workspace_report, *rel.split("/"))
+        os.makedirs(os.path.dirname(destination), exist_ok=True)
+        with open(destination, "wb") as handle:
+            handle.write(data)
+        changed.append(rel)
+    for rel, path in target.items():
+        if rel not in wanted:
+            path.unlink()
+            changed.append(rel)
+            parent = path.parent
+            # Desktop rejects a PBIR folder without its definition file.
+            while not _same_path(str(parent), workspace_report) and not any(parent.iterdir()):
+                parent.rmdir()
+                parent = parent.parent
+    if _source_digest(workspace_report) != expected_sha:
+        raise RevisionApplyError("render workspace digest differs from the requested revision")
+    return sorted(changed)
 
 
 def bind_and_reload(port: BridgePort, original: str, candidate: str,

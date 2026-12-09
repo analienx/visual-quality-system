@@ -28,6 +28,13 @@ SERVER_NAME = "vqs-mcp"
 
 def _dispatch(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     """Run one validated tool call through the shared engine."""
+    from vqs.evidence import decode_cache_scope
+
+    with decode_cache_scope():  # one tool call is one run
+        return _dispatch_call(name, arguments)
+
+
+def _dispatch_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     from vqs import pipeline
     from vqs.config import default_config, load_config
 
@@ -173,6 +180,15 @@ def _dispatch(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             except ValueError as exc:
                 return pipeline.blocked_envelope("vqs.run", [str(exc)])
         return run_workflow(config=config, **run_params)
+    if name == "vqs_design":
+        from vqs.design import run_design
+
+        return run_design(arguments["report_dir"], arguments["out"],
+                          propose=arguments.get("propose", False),
+                          bundle_dir=arguments.get("bundle_dir"),
+                          regions_dir=arguments.get("regions_dir"),
+                          intent_contract=arguments.get("intent_contract"),
+                          desktop=arguments.get("desktop", False))
     if name == "vqs_visual_qa":
         from vqs.source_paths import resolve_project_input
 
@@ -223,6 +239,16 @@ def _compact_result(envelope: dict[str, Any], arguments: dict[str, Any]) -> dict
         compact["evidence"] = ("Full sealed review evidence remains in run_dir; "
                                "no human acceptance is implied")
         return compact
+    if envelope.get("tool") == "vqs.visual_qa":
+        plan = envelope.get("spacing_repair_plan")
+        if (isinstance(plan, dict) and isinstance(plan.get("audit"), dict)
+                and isinstance(envelope.get("spacing_audit"), dict)):
+            trimmed = dict(envelope)
+            trimmed["spacing_repair_plan"] = {
+                **plan, "audit": None, "audit_ref": "spacing_audit",
+            }
+            return trimmed
+        return envelope
     # Inspect, proposal, repair, verification and themes are explicitly
     # requested tools. Do not silently strip required plans/edits/measurements.
     # Only the high-level coordinator and reviewer have a compact default.
@@ -385,8 +411,12 @@ def handle_message(message: Any,
                         "error": {"code": -32603, "message": f"Internal error: {exc}"}}
             envelope = {"tool": "vqs.run"}
         output = _compact_result(envelope, arguments) if compact else envelope
+        # The design brief's byte budget is defined on the compact UTF-8
+        # wire representation. Preserve the legacy serialization elsewhere.
+        wire = (json.dumps(output, ensure_ascii=False, separators=(",", ":"))
+                if spec["name"] == "vqs_design" else json.dumps(output, ensure_ascii=False))
         result: dict[str, Any] = {"content": [
-            {"type": "text", "text": json.dumps(output, ensure_ascii=False)}]}
+            {"type": "text", "text": wire}]}
         if compact:
             result["structuredContent"] = output
         if modern:

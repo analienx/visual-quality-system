@@ -159,3 +159,31 @@ screenshots stay outside Git.
 
 Engineering evidence on a disposable fictional copy only: not G2/G4 review,
 G6 promotion or acceptance of any customer report.
+
+## Disposable-runner Desktop probe (Power BI Desktop 2.160.1151.0, 26.11)
+
+Observed on ephemeral GitHub Windows runner against a disposable copy of the
+fictional Contoso demo PBIP with Bridge CLI `1.0.0` and pinned authoring CLI
+`0.5.0` (run `47938550030`, artifact `16114155595`, ZIP SHA-256
+`642f2b569dad8baefddedf547dda574480948db8edf8304ac962b9e4c5bda540`):
+
+| Question | Observation | Consequence in code |
+| --- | --- | --- |
+| Cold open to Bridge ready | `25.60 s` (`status_wait_seconds: 22`, `hasUnsavedChanges: true`, 5 pages) | Matches 2.159 unsaved-on-open behavior |
+| Non-ASCII + mixed-case launch path | `os_command_line_has_typed_case: true`, `non_ascii_path_intact: true`, `psutil_installed: false` | Built-in CIM identity and UTF-8 handling intact on 2.160 |
+| Native UIA Save metadata | `unsaved_before: true` -> `unsaved_after: false`; `definition/version.json` stayed `versionMetadata/1.0.0` + `version: "2.0.0"`; **`definition/report.json` `$schema` upgraded `3.3.0` -> `3.4.0`** | Added canonical `report/definition/report/3.4.0/schema.json` to `SUPPORTED_REPORT_SCHEMAS` in `vqs/pbir.py` while keeping T02 unlisted-patch and foreign-host rejection strict |
+
+Follow-up paired capture + reload probe on Power BI Desktop `2.160.1151.0 (26.11)`
+with `report/3.4.0/schema.json` enabled (run `48002982849`, artifact `16142911726`,
+ZIP SHA-256 `c478fbbf43b2e55d5d2547d76ebd7b3a30eefd0e87af3859df057f077cce153e`,
+commit `e178cb9b2a4f8cd193a2514d299a15f075884313`):
+
+| Question | Observation | Consequence |
+| --- | --- | --- |
+| Cold open to Bridge ready | `33.31 s` (`status_wait_seconds: 30`, 5 pages) | Launching a new Desktop per repair round is the dominant cost |
+| Warm 5-page `screenshot-all` vs 1-page `screenshot` (3 counterbalanced pairs) | Median `13.09 s` vs `3.29 s` (**`3.973x` faster**, `-74.8%` capture time); **`3/3` byte-identical PNG SHA-256** (`1242x1000`) | Affected-page single-page capture matches full-page output byte-for-byte with ~4x speedup on 5-page Contoso |
+| Control 0: no-op same-PID `reload_instance` | `4.21 s` reload + `3.41 s` single-page capture; `same_pid`, clean source, **exact SHA-256 identical PNG** | Clean reload is deterministic on `2.160.1151.0` |
+| Control 1: changed-revision same-PID `reload_instance` (`Executive_overview` visual `y: 216 -> 204`) | **`1.89 s` reload + `3.61 s` capture (`5.50 s` total vs `46.40 s` cold launch + full capture = `8.4x` faster)**; `same_pid: true`, `hasUnsavedChanges_after: false`, `source_intact_after_reload: true`, `blank: false`, `png_changed_vs_pre_edit: true` | Unlocks P2-2 persistent disposable candidate workspace (still requires per-round `source_sha256` and data-snapshot verification; PID equality is never data parity) |
+
+Engineering evidence on a disposable fictional copy only: not G2/G4 review,
+G6 promotion or acceptance of any customer report.

@@ -14,7 +14,15 @@ from pathlib import Path
 from typing import Any
 
 from ...repair.execute import RepairError, tree_digest
-from ...repair.recipes import FORMAT_OPS, LEAF_OPS, RecipeError, bind_operation
+from ...repair.recipes import (
+    FORMAT_OPS,
+    LEAF_OPS,
+    PADDING_NATIVE_TYPES,
+    RecipeError,
+    bind_operation,
+    padding_literal,
+)
+from ...visual.composition import _default_literal_slot, _title_typography
 from . import metadata
 
 CONTRACT = "vqs.metadata-repair-gate/1"
@@ -149,7 +157,32 @@ def _evaluate_operation(
         and isinstance(bound.get("old"), str)
         and bound.get("old") in BOOL_LITERALS
     )
-    supported = precision or size or bool_prop
+    padding = (
+        kind == "container.padding.set" and object_name == "padding"
+        and prop["data"].get("_source") == "visualContainerObjects"
+        and field_type == "numeric"
+        and padding_literal(bound.get("old")) is not None
+        and padding_literal(new_value) is not None
+    )
+    # The leaf recipe already checks the exact old scalar and 6D..96D
+    # replacement. Admit only the native default container-title path,
+    # never an arbitrary typography property or selector-based declaration.
+    title_size = False
+    if (kind == "typography.size"
+            and path == ["visual", "visualContainerObjects", "title", 0, "properties",
+                         "fontSize", "expr", "Literal", "Value"]
+            and visual_type.casefold() in PADDING_NATIVE_TYPES
+            and prop["data"].get("_source") == "visualContainerObjects"
+            and field_type in SIZE_TYPES["fontSize"]):
+        vco = visual_info.get("visualContainerObjects")
+        old = bound.get("old")
+        title_size = (_default_literal_slot(vco, "title", "fontSize") is not None
+                      and _title_typography(vco)[0] is True
+                      and isinstance(old, str) and re.fullmatch(r"[1-9][0-9]?D", old) is not None
+                      and 6 <= int(old[:-1]) <= 96 and op.get("old") == old
+                      and isinstance(new_value, str) and re.fullmatch(r"[1-9][0-9]?D", new_value) is not None
+                      and 6 <= int(new_value[:-1]) <= 96)
+    supported = precision or size or bool_prop or padding or title_size
     if not supported:
         return None, f"Microsoft {field_type!r} property encoding not proven"
     return {

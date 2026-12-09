@@ -902,6 +902,98 @@ def _load_verified_baseline(
     }, None
 
 
+def _literal_textbox(doc):
+    """Recognize only a closed, data-independent native text surface."""
+    if not isinstance(doc, dict) or set(doc)-{"$schema","name","position","visual"}:
+        return False
+    position=doc.get("position")
+    if (not isinstance(position,dict) or set(position)-{"x","y","width","height","z","tabOrder"}
+            or any(type(position.get(k)) not in (int,float) for k in ("x","y","width","height"))):
+        return False
+    v=doc.get("visual")
+    if not isinstance(v,dict) or v.get("visualType")!="textbox" or set(v)-{
+            "visualType","objects","visualContainerObjects","drillFilterOtherVisuals"}:
+        return False
+    objects=v.get("objects",{})
+    if not isinstance(objects,dict) or set(objects)!={"general"}:
+        return False
+    general=objects["general"]
+    if not isinstance(general,list) or len(general)!=1 or not isinstance(general[0],dict) or set(general[0])!={"properties"}:
+        return False
+    props=general[0]["properties"]
+    if not isinstance(props,dict) or set(props)!={"paragraphs"} or not isinstance(props["paragraphs"],list):
+        return False
+    for paragraph in props["paragraphs"]:
+        if (not isinstance(paragraph,dict) or set(paragraph)-{"textRuns","horizontalTextAlignment"}
+                or not isinstance(paragraph.get("textRuns"),list)):
+            return False
+        if "horizontalTextAlignment" in paragraph and not isinstance(paragraph["horizontalTextAlignment"],str):
+            return False
+        for run in paragraph["textRuns"]:
+            if (not isinstance(run,dict) or set(run)-{"value","textStyle"}
+                    or not isinstance(run.get("value"),str)):
+                return False
+            style=run.get("textStyle",{})
+            if (not isinstance(style,dict) or set(style)-{"fontFamily","fontSize","color","fontWeight","fontStyle","textDecoration"}
+                    or not all(isinstance(value,str) for value in style.values())):
+                return False
+    vco=v.get("visualContainerObjects",{})
+    if not isinstance(vco,dict) or set(vco)-{"title","background","border","padding"}:
+        return False
+
+    def literal(slot):
+        if not isinstance(slot,dict):
+            return False
+        if set(slot)=={"solid"}:
+            solid=slot["solid"]
+            if not isinstance(solid,dict) or set(solid)!={"color"}:
+                return False
+            slot=solid["color"]
+            if not isinstance(slot,dict):
+                return False
+        if set(slot)!={"expr"} or not isinstance(slot["expr"],dict) or set(slot["expr"])!={"Literal"}:
+            return False
+        leaf=slot["expr"]["Literal"]
+        return isinstance(leaf,dict) and set(leaf)=={"Value"} and isinstance(leaf["Value"],str)
+
+    return all(isinstance(group,list) and len(group)==1 and isinstance(group[0],dict)
+               and set(group[0])=={"properties"} and isinstance(group[0]["properties"],dict)
+               and all(literal(slot) for slot in group[0]["properties"].values())
+               for group in vco.values())
+
+
+def _table_snapshot_reusable_pages(report: str | Path) -> set[str]:
+    """Table content does not establish a data visual's runtime state.
+
+    Only plain pages of closed literal text surfaces (or empty pages)
+    qualify under row-content-only evidence. Unknown visuals, dynamic
+    expressions, controls and saved interactions require fresh pixels.
+    Stronger independent snapshot methods retain their existing contract.
+    """
+    from .pbir import read_report_files
+
+    try:
+        found = read_report_files(report)
+        if found["issues"] or found["bookmarks"] or found["bookmark_groups"]:
+            return set()
+        if not isinstance(found["report"], dict):
+            return set()
+        if set(found["report"]) - {"$schema", "themeCollection", "layoutOptimization"}:
+            return set()
+        occupied = {page for (page,_),doc in found["visuals"].items() if not _literal_textbox(doc)}
+        known = {f"definition/pages/{page}/visuals/{visual}/visual.json"
+                 for page,visual in found["visuals"]}
+        for rel in found["files"]:
+            parts = Path(rel).parts
+            if len(parts) >= 5 and parts[:2] == ("definition", "pages") and parts[3] == "visuals" and rel not in known:
+                occupied.add(parts[2])
+        return {page for page, doc in found["pages"].items()
+                if page not in occupied and set(doc) <= {
+                    "$schema", "name", "displayName", "width", "height", "displayOption"}}
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return set()
+
+
 def plan_capture(
     report: str | Path,
     *,
@@ -967,6 +1059,14 @@ def plan_capture(
     current_viewport = raw_cur_vp.strip() if isinstance(raw_cur_vp, str) and raw_cur_vp.strip() else None
     raw_base_vp = baseline.get("viewport") if baseline else None
     baseline_viewport = raw_base_vp.strip() if isinstance(raw_base_vp, str) and raw_base_vp.strip() else None
+
+    # Row snapshots attest table content only. Do not silently elevate
+    # that method to visual-state equivalence, including old bundles made
+    # by the first version of the local producer.
+    row_only = any(isinstance(v, dict) and v.get("method") == "dax-model-table-checksums-v1"
+                   for v in (current.get("data_snapshot_attestation"),
+                             baseline.get("data_snapshot_attestation") if baseline else None))
+    reusable_independent = _table_snapshot_reusable_pages(report) if row_only and baseline else set()
 
     for page_id in current["page_order"]:
         fp = current["pages"][page_id]
@@ -1047,6 +1147,12 @@ def plan_capture(
                 "reason": "page_source_changed",
                 "page_fingerprint": fp,
             }
+            pages_to_capture.append(page_id)
+            continue
+        if row_only and page_id not in reusable_independent:
+            decisions[page_id] = {"action": "capture_required",
+                                  "reason": "visual_runtime_dependencies_unproven",
+                                  "page_fingerprint": fp}
             pages_to_capture.append(page_id)
             continue
         image_name = baseline["page_images"].get(page_id)
@@ -1157,19 +1263,67 @@ def validate_page_provenance(
 
     verified_parents: dict[str, dict[str, Any]] = {}
     if parent_bundle_dirs is not None:
-        remaining = [Path(p) for p in parent_bundle_dirs]
-        for parent_dir in remaining:
-            other_dirs = [p for p in remaining if p != parent_dir]
+        # Index only integrity-verified bundles. Then follow the actual
+        # parent digests, not every other directory as a recursive parent.
+        # A supplied root must never be asked to verify its descendants.
+        indexed = {}
+        for directory in parent_bundle_dirs:
             loaded, err = _load_verified_baseline(
-                parent_dir,
-                parent_bundle_dirs=other_dirs if other_dirs else None,
-                require_verified_lineage=True,
-            )
-            if loaded is not None:
-                verified_parents[loaded["bundle_sha256"]] = loaded
-            else:
-                problems.append(f"parent bundle verification failed ({parent_dir}): {err}")
+                directory, require_verified_lineage=False)
+            if loaded is None:
+                problems.append(f"parent bundle verification failed ({directory}): {err}")
+                continue
+            identity = loaded["bundle_sha256"]
+            indexed[identity] = loaded
+        active: set[str] = set()
+        failed: set[str] = set()
 
+        def resolve(identity):
+            if identity in verified_parents:
+                return True
+            if identity in active or identity == bundle_sha256 or identity in failed:
+                return False
+            parent = indexed.get(identity)
+            if parent is None:
+                return False
+            active.add(identity)
+            try:
+                root = Path(parent["bundle_dir"])
+                raw = json.loads((root / "capture-manifest.json").read_text(encoding="utf-8-sig"))
+                entries = raw.get("page_provenance", {})
+                for page, item in entries.items():
+                    if item.get("origin") != "carried_verified":
+                        continue
+                    upstream = item.get("carried_from_bundle_sha256")
+                    if not resolve(upstream):
+                        failed.add(identity)
+                        return False
+                    prior = verified_parents[upstream]
+                    image = prior["page_images"].get(page)
+                    if (prior["source_sha256"] != item.get("original_source_sha256")
+                            or prior["pages"].get(page) != item.get("carried_from_page_fingerprint")
+                            or prior["data_snapshot_sha256"] != item.get("data_snapshot_sha256")
+                            or prior["files"].get(image) != item.get("sha256")):
+                        failed.add(identity)
+                        return False
+                # Integrity must still match after reading dependency edges.
+                check, _ = _load_verified_baseline(root, require_verified_lineage=False)
+                if check is None or check["bundle_sha256"] != identity:
+                    failed.add(identity)
+                    return False
+                verified_parents[identity] = parent
+                return True
+            except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+                failed.add(identity)
+                return False
+            finally:
+                active.discard(identity)
+
+        for item in provenance.values():
+            if isinstance(item, Mapping) and item.get("origin") == "carried_verified":
+                identity = item.get("carried_from_bundle_sha256")
+                if _is_hex64(identity) and not resolve(identity):
+                    problems.append(f"parent bundle verification failed: {identity}")
     for page_id, entry in provenance.items():
         if not isinstance(page_id, str) or page_id not in expected_set:
             problems.append(f"unexpected page_provenance entry: {page_id!r}")

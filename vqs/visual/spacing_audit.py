@@ -175,6 +175,16 @@ def _finding(
     }
 
 
+def _contiguous_gutter_chains(gaps: list[tuple[str, str, float]]) -> list[list[tuple[str, str, float]]]:
+    """Never join measured gaps across a skipped or overlapping neighbor."""
+    chains: list[list[tuple[str, str, float]]] = []
+    for gap in gaps:
+        if not chains or chains[-1][-1][1] != gap[0]:
+            chains.append([])
+        chains[-1].append(gap)
+    return chains
+
+
 def _check_outer_layout(
     page_id: str,
     canvas_w: float,
@@ -341,7 +351,9 @@ def _check_outer_layout(
             band.sort(key=lambda it: it["rect"]["x"])
             gaps: list[tuple[str, str, float]] = []
             for left_it, right_it in pairwise(band):
-                if _boxes_overlap(left_it["rect"], right_it["rect"]):
+                if (_boxes_overlap(left_it["rect"], right_it["rect"])
+                        or _overlap_1d(left_it["rect"]["y"], left_it["rect"]["bottom"],
+                                       right_it["rect"]["y"], right_it["rect"]["bottom"]) <= 0):
                     continue
                 gap = float(right_it["rect"]["x"] - left_it["rect"]["right"])
                 if gap < 0:
@@ -363,26 +375,29 @@ def _check_outer_layout(
                         measured={"axis": "horizontal", "gap_px": round(gap, 2), "min_gutter_px": min_gutter},
                         remediation_hint="Increase horizontal gutter between neighboring visuals.",
                     ))
-            if len(gaps) >= 2:
-                vals = [g[2] for g in gaps]
+            for chain in _contiguous_gutter_chains(gaps):
+                if len(chain) < 2:
+                    continue
+                chain_ids = [chain[0][0], *(g[1] for g in chain)]
+                vals = [g[2] for g in chain]
                 spread = max(vals) - min(vals)
                 row_gutter_records.append({
                     "group": group_name,
-                    "visuals": [it["visual"] for it in band],
+                    "visuals": chain_ids,
                     "gaps_px": [round(v, 2) for v in vals],
                 })
                 if spread > max_gutter_var + 1e-6:
                     subtype = "visual_group_gutter_inconsistency" if group_name else "gutter_inconsistency"
                     findings.append(_finding(
                         page_id=page_id,
-                        visual_id=band[0]["visual"],
-                        related_visuals=[it["visual"] for it in band[1:]],
+                        visual_id=chain_ids[0],
+                        related_visuals=chain_ids[1:],
                         category="outer_layout",
                         subtype=subtype,
                         severity=gutter_var_sev,
                         evidence_basis=gutter_var_basis,
                         detail=(
-                            f"Row gutters vary by {spread:.1f}px across {len(band)} visuals "
+                            f"Row gutters vary by {spread:.1f}px across {len(chain_ids)} visuals "
                             f"({[round(v, 1) for v in vals]})."
                         ),
                         measured={
@@ -466,7 +481,9 @@ def _check_outer_layout(
             cband.sort(key=lambda it: it["rect"]["y"])
             vgaps: list[tuple[str, str, float]] = []
             for top_it, bot_it in pairwise(cband):
-                if _boxes_overlap(top_it["rect"], bot_it["rect"]):
+                if (_boxes_overlap(top_it["rect"], bot_it["rect"])
+                        or _overlap_1d(top_it["rect"]["x"], top_it["rect"]["right"],
+                                       bot_it["rect"]["x"], bot_it["rect"]["right"]) <= 0):
                     continue
                 gap = float(bot_it["rect"]["y"] - top_it["rect"]["bottom"])
                 if gap < 0:
@@ -488,26 +505,29 @@ def _check_outer_layout(
                         measured={"axis": "vertical", "gap_px": round(gap, 2), "min_gutter_px": min_gutter},
                         remediation_hint="Increase vertical gutter between stacked visuals.",
                     ))
-            if len(vgaps) >= 2:
-                vals = [g[2] for g in vgaps]
+            for chain in _contiguous_gutter_chains(vgaps):
+                if len(chain) < 2:
+                    continue
+                chain_ids = [chain[0][0], *(g[1] for g in chain)]
+                vals = [g[2] for g in chain]
                 spread = max(vals) - min(vals)
                 col_gutter_records.append({
                     "group": group_name,
-                    "visuals": [it["visual"] for it in cband],
+                    "visuals": chain_ids,
                     "gaps_px": [round(v, 2) for v in vals],
                 })
                 if spread > max_gutter_var + 1e-6:
                     subtype = "visual_group_gutter_inconsistency" if group_name else "gutter_inconsistency"
                     findings.append(_finding(
                         page_id=page_id,
-                        visual_id=cband[0]["visual"],
-                        related_visuals=[it["visual"] for it in cband[1:]],
+                        visual_id=chain_ids[0],
+                        related_visuals=chain_ids[1:],
                         category="outer_layout",
                         subtype=subtype,
                         severity=gutter_var_sev,
                         evidence_basis=gutter_var_basis,
                         detail=(
-                            f"Column vertical gutters vary by {spread:.1f}px across {len(cband)} visuals "
+                            f"Column vertical gutters vary by {spread:.1f}px across {len(chain_ids)} visuals "
                             f"({[round(v, 1) for v in vals]})."
                         ),
                         measured={
@@ -581,19 +601,28 @@ def _check_internal_padding(
     for role, entries in by_role.items():
         if len(entries) < 2:
             continue
-        distinct = {vals for _, vals in entries}
-        if len(distinct) > 1:
+        # Compare actual declarations on the SAME side only. A missing
+        # declaration is inherited/unknown, not a conflicting value.
+        differing_sides = []
+        for index, side in enumerate(("top", "right", "bottom", "left")):
+            known = {vals[index] for _, vals in entries if vals[index] is not None}
+            if len(known) > 1:
+                differing_sides.append(side)
+        if differing_sides:
             findings.append(_finding(
                 page_id=page_id,
                 visual_id=entries[0][0],
                 related_visuals=[vid for vid, _ in entries[1:]],
                 category="internal_padding",
                 subtype="peer_padding_inconsistency",
-                severity="fail" if min_pad is not None else "review",
-                evidence_basis="source_policy_violation" if min_pad is not None else "measured_source_signal",
+                # A minimum is not a uniformity mandate. Above-minimum
+                # differences may be deliberate for the content/story.
+                severity="review",
+                evidence_basis="measured_source_signal",
                 detail=f"Peer {role} visuals declare inconsistent container padding values.",
                 measured={
                     "role": role,
+                    "differing_sides": differing_sides,
                     "declared_by_visual": {vid: list(vals) for vid, vals in entries},
                 },
                 remediation_hint=f"Normalize visualContainerObjects.padding across peer {role} visuals.",
@@ -1023,6 +1052,14 @@ def _load_tmdl_measure_formats(report_path: Path) -> dict[str, str]:
     return formats
 
 
+def _read_composition(report_path: Path) -> list[dict[str, Any]]:
+    """One invocation-local PBIR composition read; not a persistent cache."""
+    from ..pbir import read_report_files
+    from .composition import composition_facts
+
+    return composition_facts(read_report_files(report_path))
+
+
 def audit_report_spacing(
     report: str | Path,
     *,
@@ -1037,19 +1074,38 @@ def audit_report_spacing(
     reports explicit ``fidelity_coverage`` so unchecked DAX bounds are never
     silently omitted.
     """
-    from ..pbir import read_report_files, source_digest
-    from .composition import composition_facts
+    from ..pbir import source_digest
 
     report_path = Path(report)
-    found = read_report_files(report_path)
-    digest = source_digest(report_path)
-    pages = composition_facts(found)
+    before_digest = source_digest(report_path)
+    pages = _read_composition(report_path)
+    local_formats = (_load_tmdl_measure_formats(report_path)
+                     if measure_formats is None else {})
+    after_digest = source_digest(report_path)
+    if after_digest != before_digest:
+        raise ValueError("report changed during spacing audit")
+    return _audit_composition(
+        pages, before_digest, local_formats, policy=policy,
+        data_bounds=data_bounds, measure_formats=measure_formats,
+    )
+
+
+def _audit_composition(
+    pages: list[dict[str, Any]],
+    digest: str,
+    local_formats: Mapping[str, str],
+    *,
+    policy: Mapping[str, Any] | None = None,
+    data_bounds: Mapping[tuple[str, str], Mapping[str, float]] | None = None,
+    measure_formats: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    """Evaluate the same private source facts with explicit fidelity provenance."""
     if measure_formats is not None:
         effective_formats = dict(measure_formats)
         formats_source = "explicit"
         formats_prov = "caller_supplied_unbound"
     else:
-        effective_formats = _load_tmdl_measure_formats(report_path)
+        effective_formats = dict(local_formats)
         formats_source = "tmdl_local_model" if effective_formats else "not_supplied"
         formats_prov = "tmdl_local_source_bound" if effective_formats else "not_supplied"
     result = audit_spacing(

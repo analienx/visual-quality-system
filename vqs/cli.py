@@ -827,9 +827,73 @@ def _run(args) -> int:
     from .compact_result import summarize_verified
 
     compact = args.command == "fix" or getattr(args, "summary", False)
+    from .run_store import _has_link
+    from .source_paths import resolve_project_input
 
-    def emit(envelope: dict) -> int:
-        return _verdict_exit(summarize_verified(envelope, args.run_root) if compact else envelope)
+    report_path = str(args.report) if args.report is not None else None
+    model_path = str(args.model) if args.model is not None else None
+    resolution_error = None
+    if report_path is not None and Path(report_path).exists():
+        try:
+            report_path, model_path = resolve_project_input(report_path, model_path)
+        except ValueError as exc:
+            resolution_error = str(exc)
+
+    def checked_output() -> Path:
+        output = args.report_out.absolute()
+        if not output.parent.is_dir():
+            raise ValueError("report output parent must be an existing directory")
+        if output.exists() or any(_has_link(path) for path in (output, *output.parents)):
+            raise ValueError("report output must be a new file without links")
+        protected = [Path(value).resolve() for value in (
+            report_path, model_path, args.candidate_root, args.renders_dir)
+            if value is not None]
+        if model_path is not None and Path(model_path).name == "definition":
+            protected.append(Path(model_path).resolve().parent)
+        if report_path is not None and Path(report_path).is_dir():
+            from .pbir import _resolve_model_dir
+            referenced, _, _ = _resolve_model_dir(Path(report_path).resolve())
+            if referenced is not None:
+                protected.append(referenced.resolve())
+        if resolution_error is not None and args.report is not None:
+            raw = Path(args.report).resolve()
+            protected.append(raw if raw.is_dir() else raw.parent)
+        if any(output.resolve().is_relative_to(path) for path in protected):
+            raise ValueError("report output must be outside report/model and candidate sources")
+        root = Path(args.run_root).resolve()
+        relative = output.resolve()
+        if relative.is_relative_to(root):
+            parts = relative.relative_to(root).parts
+            if len(parts) > 1 and (parts[0] == args.run_id
+                                   or (root / parts[0] / "manifest.json").exists()):
+                raise ValueError("report output must be outside sealed and current runs")
+        return output
+
+    def emit(envelope: dict, *, export: bool = True) -> int:
+        export_failed = False
+        if export and args.report_out is not None:
+            try:
+                with checked_output().open("x", encoding="utf-8") as handle:
+                    handle.write(json.dumps(envelope, indent=2, ensure_ascii=False,
+                                            default=str) + "\n")
+            except (OSError, ValueError, RuntimeError):
+                # Preserve the actual result/ref even if private export fails.
+                # Never replace a completed run with an invented preflight.
+                import sys
+                print("VQS: private report export failed; use the existing result reference.", file=sys.stderr)
+                export_failed = True
+        code = _verdict_exit(summarize_verified(envelope, args.run_root) if compact else envelope)
+        return 2 if export_failed else code
+
+    if args.report_out is not None:
+        try:
+            checked_output()
+        except (OSError, ValueError, RuntimeError) as exc:
+            import sys
+            print(f"VQS: {exc}", file=sys.stderr)
+            return emit(blocked_envelope("vqs.run", [str(exc)]), export=False)
+    if resolution_error is not None:
+        return emit(blocked_envelope("vqs.run", [resolution_error]))
 
     config, issues = _tool_config(args.config)
     if issues:
@@ -851,15 +915,6 @@ def _run(args) -> int:
         except (OSError, ValueError) as exc:
             return emit(blocked_envelope(
                 "vqs.run", [f"unreadable decision answers: {exc}"]))
-    from .source_paths import resolve_project_input
-
-    report_path = str(args.report) if args.report is not None else None
-    model_path = str(args.model) if args.model is not None else None
-    if report_path is not None and Path(report_path).exists():
-        try:
-            report_path, model_path = resolve_project_input(report_path, model_path)
-        except ValueError as exc:
-            return emit(blocked_envelope("vqs.run", [str(exc)]))
     envelope = run_workflow(
         report_dir=report_path,
         model_dir=model_path,
@@ -876,14 +931,6 @@ def _run(args) -> int:
         live_answers=args.live_answers, reviewer=args.reviewer,
         specialist_provider=getattr(args, "specialist_provider", None),
         decisions=decisions)
-    if args.report_out is not None:
-        try:
-            args.report_out.write_text(
-                json.dumps(envelope, indent=2, ensure_ascii=False,
-                           default=str) + chr(10), encoding="utf-8")
-        except OSError as exc:
-            return emit(blocked_envelope(
-                "vqs.run", [f"{type(exc).__name__}: {exc}"]))
     return emit(envelope)
 
 
@@ -1189,6 +1236,13 @@ def _theme(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    from .evidence import decode_cache_scope
+
+    with decode_cache_scope():  # one command is one run
+        return _main(argv)
+
+
+def _main(argv: list[str] | None = None) -> int:
     from .theme import palette_presets
 
     parser = argparse.ArgumentParser(prog="vqs", description="Visual Quality System ? Power BI quality and safe candidate repairs")
@@ -1307,6 +1361,15 @@ def main(argv: list[str] | None = None) -> int:
     plan_cap_cmd.add_argument("--desktop-version", default=None)
     plan_cap_cmd.add_argument("--data-snapshot-sha256", default=None)
     plan_cap_cmd.add_argument("--viewport", default=None)
+    design_cmd = commands.add_parser("design", help="Compact source story/quality review and disposable design repair")
+    design_cmd.add_argument("report", type=Path, help="Local PBIP or enhanced Report folder")
+    design_cmd.add_argument("--out", type=Path, required=True, help="New private result directory")
+    design_cmd.add_argument("--propose", action="store_true", help="Only plan, never materialize candidate")
+    design_cmd.add_argument("--bundle", type=Path, default=None, help="Reuse an existing verified image bundle")
+    design_cmd.add_argument("--regions", type=Path, default=None, help="Reuse verified regions of that bundle")
+    design_cmd.add_argument("--intent", type=Path, default=None, help="Source-bound premium design intent JSON")
+    design_cmd.add_argument("--desktop", action="store_true",
+                            help="Opt in to local Desktop capture/comparison of disposable candidates; no promotion")
     spacing_cmd = commands.add_parser(
         "spacing-audit", help="Run deterministic G0 spacing, grid, style-drift, and fidelity audit")
     spacing_cmd.add_argument("report", type=Path, help="Enhanced-format *.Report folder")
@@ -1716,6 +1779,22 @@ def main(argv: list[str] | None = None) -> int:
                         args.viewport)
     if args.command == "plan-capture":
         return _plan_capture(args)
+    if args.command == "design":
+        from vqs.design import _bytes, run_design
+
+        try:
+            intent = json.loads(args.intent.read_text(encoding="utf-8-sig")) if args.intent else None
+            if args.intent is not None and not isinstance(intent, dict):
+                raise ValueError("intent contract must be an object")
+        except (OSError, ValueError):
+            print(_bytes({"schema": "vqs.design/1", "tool": "vqs.design",
+                          "verdict": "blocked", "outcome": "invalid_intent"}).decode("utf-8"))
+            return 2
+        result = run_design(args.report, args.out, propose=args.propose,
+                            bundle_dir=args.bundle, regions_dir=args.regions,
+                            intent_contract=intent,desktop=args.desktop)
+        print(_bytes(result).decode("utf-8"))
+        return 0 if result["verdict"] == "pass" else 2
     if args.command == "spacing-audit":
         return _spacing_audit(args)
     if args.command == "visual-qa":

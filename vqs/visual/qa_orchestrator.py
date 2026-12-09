@@ -23,6 +23,7 @@ missing evidence is never classified as clean visual acceptance.
 """
 from __future__ import annotations
 
+import copy
 import json
 import tempfile
 from collections.abc import Mapping, Sequence
@@ -32,19 +33,18 @@ from typing import Any
 
 from ..capture_plan import plan_capture, verify_capture_receipt
 from ..evidence import _decode_png, _unfilter_scanlines
-from ..pbir import read_report_files
-from ..repair.spacing_repair import build_spacing_plan
+from ..pbir import source_digest
+from ..repair.spacing_repair import _build_spacing_plan_from_audit
 from ..review.adaptive_port import AdaptiveVisualReviewPort
 from ..review.bundle import verify as verify_bundle
 from ..review.cache import ReviewDeduplicationCache
 from ..review.findings import unify_findings
 from ..review.port import ReviewError, validate_observations
-from .composition import composition_facts
 from .layout_graph import page_graph
 from .pixel_quality import audit_intersections, audit_regions
 from .regions import RegionError, build_regions
 from .risk import route_suspects
-from .spacing_audit import audit_report_spacing
+from .spacing_audit import _audit_composition, _load_tmdl_measure_formats, _read_composition
 from .state_diff import diff_visual_states
 
 SCHEMA = "vqs.visual-qa-run/1"
@@ -59,15 +59,14 @@ def _scale_box(rect: Mapping[str, Any], sx: Fraction, sy: Fraction, max_w: int, 
 
 
 def _run_bundle_intersection_audit(
-    report_path: Path,
+    pages: list[dict[str, Any]],
     bundle_dir: Path,
     authority: Mapping[str, Any],
 ) -> dict[str, Any]:
-    """Run pixel-level intersection occlusion audit across every page in a verified bundle."""
-    found = read_report_files(report_path)
+    """Audit intersections against the same source-bound composition used by spacing."""
     comp_by_page = {
         page["page"]: {v["visual"]: v for v in page["visuals"]}
-        for page in composition_facts(found)
+        for page in pages
     }
     inv_path = bundle_dir / "inventory.json"
     inventory = json.loads(inv_path.read_text(encoding="utf-8-sig"))
@@ -300,6 +299,8 @@ def run_visual_qa(
     viewport: str | None = None,
     allow_unresolved_model: bool = False,
     _capture_binding: Mapping[str, Any] | None = None,
+    _require_page_sweep_for_specialists: bool = False,
+    _measurement_work: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     """Execute the coordinated intelligent Visual QA funnel in one call."""
     report_path = Path(report)
@@ -324,13 +325,24 @@ def run_visual_qa(
     )
     executed_stages.append("capture_plan")
 
-    # 2. Deterministic G0 spacing, design-system & fidelity audit.
-    spacing_audit = audit_report_spacing(
-        report_path,
-        policy=spacing_policy,
-        data_bounds=data_bounds,
-        measure_formats=measure_formats,
+    # 2. Share one source composition across audit, intersection and repair.
+    # No disk/global cache, no externally supplied source facts. The capture
+    # plan pins the revision; validate before any provider and before return.
+    digest = capture_plan["source_sha256"]
+    pages = _read_composition(report_path)
+    local_formats = _load_tmdl_measure_formats(report_path)
+    spacing_audit = _audit_composition(
+        pages, digest, local_formats, policy=spacing_policy,
+        data_bounds=data_bounds, measure_formats=measure_formats,
     )
+    # The source-only repair audit must not inherit diagnostic caller bounds
+    # or explicit format overrides. Preserve its historical separate payload.
+    source_audit = (copy.deepcopy(spacing_audit)
+                    if data_bounds is None and measure_formats is None
+                    else _audit_composition(pages, digest, local_formats, policy=spacing_policy))
+    repair_plan = _build_spacing_plan_from_audit(pages, source_audit, policy=spacing_policy)
+    if source_digest(report_path) != digest:
+        raise ValueError("report source changed during visual QA source analysis")
     executed_stages.append("spacing_audit")
 
     # 3 & 4. Pixel QA v2 + Intersection Occlusion over verified bundle crops.
@@ -350,6 +362,8 @@ def run_visual_qa(
             bundle_path = Path(bundle_dir)
             try:
                 authority = verify_bundle(str(bundle_path), report=str(report_path))
+                if authority.get("source_sha256") != digest:
+                    raise ValueError("verified bundle does not match visual QA source revision")
                 binding = _capture_binding if isinstance(_capture_binding, Mapping) else {}
                 bundle_evidence_mode, bundle_runtime_mismatches = _assess_bundle_runtime_freshness(
                     bundle_path,
@@ -379,10 +393,11 @@ def run_visual_qa(
                     str(effective_regions_dir),
                     report=str(report_path),
                     policy=pixel_policy,
+                    _measurement_work=_measurement_work,
                 )
                 executed_stages.append("pixel_quality")
                 intersection_audit = _run_bundle_intersection_audit(
-                    report_path, bundle_path, authority,
+                    pages, bundle_path, authority,
                 )
                 executed_stages.append("intersection_audit")
             except (RegionError, OSError, ValueError, TypeError) as exc:
@@ -440,8 +455,13 @@ def run_visual_qa(
             "verified_not_applicable": [],
             "page_sweep_covered": False,
         }
-        effective_page_reviewer = page_reviewer
-        if effective_page_reviewer is None and enable_muse_page_composition:
+        # The coordinator requests authority from the current run's verified
+        # capture. Historical pixels remain useful for local measurement,
+        # but cannot justify spending its external reviewer budget.
+        review_allowed = (not _require_page_sweep_for_specialists
+                          or bundle_evidence_mode == "current_runtime_fresh")
+        effective_page_reviewer = page_reviewer if review_allowed else None
+        if effective_page_reviewer is None and enable_muse_page_composition and review_allowed:
             from ..review.muse import MuseVisionReviewer
 
             effective_page_reviewer = MuseVisionReviewer(mode="page_composition")
@@ -485,13 +505,31 @@ def run_visual_qa(
             not_run_stages.append("page_composition_review")
 
         # 7. Targeted AI specialists with review cache deduplication (only when provider + regions available).
-        if provider is not None and bundle_dir is not None and effective_regions_dir is not None:
+        if (provider is not None and bundle_dir is not None and effective_regions_dir is not None
+                and review_allowed
+                and (not _require_page_sweep_for_specialists or page_sweep_verified)):
             routed_tuples = [
                 (t["page_id"], t["visual_id"], t["specialist"])
                 for t in suspect_routing["tasks"]
             ]
             if routed_tuples:
-                cache = ReviewDeduplicationCache(cache_path)
+                cache_load_failures = 0
+                # A JSON cache checksum is integrity, not an independent
+                # attestation. Do not import unsealed persisted reviewer
+                # answers into current-runtime acceptance. In-run memory
+                # remains available; historical diagnostic runs may reuse
+                # exact-task persisted results.
+                persistent_cache_bypassed = int(
+                    cache_path is not None and bundle_evidence_mode in
+                    ("current_runtime_fresh", "current_runtime_attested"))
+                effective_cache_path = None if persistent_cache_bypassed else cache_path
+                try:
+                    cache = ReviewDeduplicationCache(effective_cache_path)
+                except (OSError, ValueError, TypeError):
+                    # Leave the suspect file untouched. A fresh in-memory
+                    # cache cannot import stale/corrupt observations.
+                    cache = ReviewDeduplicationCache()
+                    cache_load_failures = 1
                 try:
                     port = AdaptiveVisualReviewPort(
                         regions_dir=str(effective_regions_dir),
@@ -509,7 +547,9 @@ def run_visual_qa(
                     )
                     if isinstance(raw_spec_obs, list):
                         specialist_observations = raw_spec_obs
-                    cache_stats = cache.stats()
+                    cache_stats = {**cache.stats(), **port.last_review_work,
+                                   "cache_load_failures": cache_load_failures,
+                                   "persistent_cache_bypassed": persistent_cache_bypassed}
                     executed_stages.append("targeted_specialists")
                 except (ReviewError, OSError, ValueError, TypeError) as exc:
                     blocked_stages.append({"stage": "targeted_specialists", "reason": str(exc)})
@@ -534,8 +574,10 @@ def run_visual_qa(
     )
     executed_stages.append("unified_findings")
 
-    # 9. Constrained, objectively verified spacing repair plan.
-    repair_plan = build_spacing_plan(report_path, policy=spacing_policy)
+    # 9. The source-only plan was computed from the same facts as the audit,
+    # before any reviewer callback. A revision change invalidates the run.
+    if source_digest(report_path) != digest:
+        raise ValueError("report source changed during visual QA")
     executed_stages.append("spacing_repair_plan")
 
     # R01 + S06: Preserve static unknown geometry; never derive clean from missing findings.

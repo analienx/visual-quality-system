@@ -18,7 +18,7 @@ import posixpath
 import re
 from typing import Any
 
-from .recipes import is_precision_str
+from .recipes import RecipeError, is_precision_str, padding_literal, validate_leaf_path
 
 ALLOWED_OPS: frozenset[str] = frozenset({
     "theme.set", "palette.assign", "typography.size", "axis.tick_format",
@@ -26,7 +26,7 @@ ALLOWED_OPS: frozenset[str] = frozenset({
     "spacing.adjust", "sort.set", "chart.replace",
     "format.unset_override", "format.set_explicit",
     "format.declare_explicit",
-    "card.category_label.hide", "textbox.padding.compact",
+    "card.category_label.hide", "textbox.padding.compact", "container.padding.set",
 })
 MODEL_TARGETS: frozenset[str] = frozenset({"model", "dax", "rls", "dataset", "measure"})
 SHELL_OPS: frozenset[str] = frozenset({"shell", "exec", "command", "run", "script"})
@@ -149,6 +149,14 @@ def validate_plan(plan: dict[str, Any], original_path: str, candidate_root: str,
         if op_type == "chart.replace" and not (
                 op.get("identical_intent") is True or approved_semantic_change):
             issues.append({"rule": "intent_change_unapproved", "index": index})
+        if op_type == "container.padding.set":
+            try:
+                validate_leaf_path(op_type, op.get("path"))
+                old_pad, new_pad = padding_literal(op.get("old")), padding_literal(op.get("value"))
+                if old_pad is None or new_pad is None or old_pad == new_pad:
+                    raise RecipeError("canonical distinct padding old/new required")
+            except RecipeError:
+                issues.append({"rule": "padding_value_invalid", "index": index})
         terminal = _leaf_terminal(op.get("path"))
         # T12: the bound property governs, never the op alias —
         # malformed new precision fails here, not just at apply.

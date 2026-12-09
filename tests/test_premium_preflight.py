@@ -221,3 +221,65 @@ def test_numeric_category_gradients_are_advisory_not_semantic_overrides(
     assert all(f["importance"] == "low" for f in risks)
     assert all(f["evidence"]["rendered_distinction"] == "not verified"
                for f in risks)
+
+
+def test_wp58_story_geometry_excludes_hidden_group_and_container(tmp_path):
+    from tests.test_v041_stabilization import _single_page_report
+
+    report = _single_page_report(tmp_path, (640, 360), {
+        "outer": {"name": "outer",
+                  "position": {"x": 100, "y": 40, "width": 450, "height": 280, "z": 100},
+                  "visualGroup": {"displayName": "Outer", "groupMode": "ScaleMode"}},
+        "visible": {"name": "visible", "parentGroupName": "outer",
+                    "position": {"x": 14, "y": 20, "width": 80, "height": 60, "z": 200},
+                    "visual": {"visualType": "card"}},
+        "hidden_group": {"name": "hidden_group", "isHidden": True,
+                         "position": {"x": 0, "y": 0, "width": 640, "height": 360, "z": 50},
+                         "visualGroup": {"displayName": "Hidden", "groupMode": "ScaleMode"}},
+        "hidden_child": {"name": "hidden_child", "parentGroupName": "hidden_group",
+                         "position": {"x": 5, "y": 5, "width": 600, "height": 300, "z": 60},
+                         "visual": {"visualType": "card"}},
+        "hidden_direct": {"name": "hidden_direct", "isHidden": True,
+                          "position": {"x": 0, "y": 0, "width": 640, "height": 360, "z": 70},
+                          "visual": {"visualType": "card"}},
+    })
+    template = contract_template(report_context(report))
+    template["pages"][0]["max_data_coverage_pct"] = 10
+    template["pages"][0]["focal_visual_id"] = "visible"
+    res = audit(str(report), contract=template)
+    assert res["pages"][0]["visuals"] == 5
+    assert res["pages"][0]["geometry_measured"] == 1
+    assert res["pages"][0]["data_coverage_pct"] == pytest.approx(2.08)
+    assert not {"density.data_coverage", "hierarchy.focal"} & {f["rule"] for f in res["findings"]}
+
+    # Hidden/group focal selections stay visibly unresolved, not silently waived.
+    for focal in ("hidden_direct", "hidden_child", "outer"):
+        template["pages"][0]["focal_visual_id"] = focal
+        finding = next(f for f in audit(str(report), contract=template)["findings"]
+                       if f["rule"] == "hierarchy.focal")
+        assert finding["visual_ids"] == [focal]
+        assert finding["evidence"]["focal_area"] is None
+
+
+def test_wp58_hidden_chart_does_not_generate_palette_story_risk(tmp_path):
+    report = _report(tmp_path)
+    theme_name = "HiddenCollision.json"
+    definition = report / "definition/report.json"
+    metadata = json.loads(definition.read_text(encoding="utf-8"))
+    metadata.setdefault("themeCollection", {})["customTheme"] = {
+        "name": theme_name, "type": "RegisteredResources"}
+    definition.write_text(json.dumps(metadata), encoding="utf-8")
+    resource = report / "StaticResources/RegisteredResources"
+    resource.mkdir(parents=True, exist_ok=True)
+    (resource / theme_name).write_text(json.dumps({"dataColors": [
+        "#777777", "#797979", "#828282", "#848484", "#898989", "#8A8A8A", "#909090", "#919191"
+    ]}), encoding="utf-8")
+    visual = report / "definition/pages/P1/visuals/cardx/visual.json"
+    item = json.loads(visual.read_text(encoding="utf-8"))
+    item["visual"]["visualType"] = "lineChart"
+    item["isHidden"] = True
+    visual.write_text(json.dumps(item), encoding="utf-8")
+    assert not any(f["rule"] == "color.palette_series_collision" for f in audit(str(report))["findings"])
+    item["isHidden"] = False
+    visual.write_text(json.dumps(item), encoding="utf-8")
+    assert any(f["rule"] == "color.palette_series_collision" for f in audit(str(report))["findings"])

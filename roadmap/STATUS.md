@@ -6,6 +6,27 @@
 **Baseline:** [BASELINE.md](../docs/BASELINE.md) at `5fda4e5`.
 **State meaning:** [protocol](../docs/LEDGER_AND_AGENT_PROTOCOL.md).
 
+## Agent-agnostic feature work — 4 December 2026
+
+[Initiative #192](https://github.com/analienx/visual-quality-system/issues/192) starts at released v0.4.1 (`a5eb19065b16ec6cdbdcb2eb7c892eb3826a9176`).
+
+| Package | Issue | Dependencies | State |
+| --- | --- | --- | --- |
+| WP-56 | [#193](https://github.com/analienx/visual-quality-system/issues/193) | WP-46 | Candidate implementation, independent review pending |
+| WP-57 | [#194](https://github.com/analienx/visual-quality-system/issues/194) | — | Documentation candidate, independent review pending |
+| WP-58 | [#197](https://github.com/analienx/visual-quality-system/issues/197) | — | [Draft PR #199](https://github.com/analienx/visual-quality-system/pull/199), synthetic measurement controls passed |
+| WP-59 | [#198](https://github.com/analienx/visual-quality-system/issues/198) | — | [Draft PR #200](https://github.com/analienx/visual-quality-system/pull/200), synthetic candidate repair controls passed |
+| WP-60 | [#201](https://github.com/analienx/visual-quality-system/issues/201) | WP-56, WP-58, WP-59 | [Draft PR #202](https://github.com/analienx/visual-quality-system/pull/202), coordinated repair and capture controls passed; formal progression blocked by prerequisite verification |
+| WP-61 | [#203](https://github.com/analienx/visual-quality-system/issues/203) | WP-60 | [Draft PR #204](https://github.com/analienx/visual-quality-system/pull/204), pre-render regression and evidence controls passed; prerequisite verification pending |
+| WP-62 | [#205](https://github.com/analienx/visual-quality-system/issues/205) | WP-61 | [Draft PR #207](https://github.com/analienx/visual-quality-system/pull/207), bounded page optimizer and synthetic comparisons passed; prerequisite verification pending |
+| WP-64 | [#208](https://github.com/analienx/visual-quality-system/issues/208) | WP-62 | [Draft PR #209](https://github.com/analienx/visual-quality-system/pull/209), exact-task review scheduling and paired call counts; prerequisite verification pending |
+| WP-65 | [#210](https://github.com/analienx/visual-quality-system/issues/210) | WP-64 | [Draft PR #211](https://github.com/analienx/visual-quality-system/pull/211), exact measurement reuse and no-visible-effect guard tested; prerequisite verification pending |
+| WP-66 | [#212](https://github.com/analienx/visual-quality-system/issues/212) | WP-65 | [Draft PR #213](https://github.com/analienx/visual-quality-system/pull/213), padding-aware source proof, content-preserving peer sizing, private export hardening; ca3d9dd default static integration failed hosted compatibility and is reverted on WP-67 |
+
+| WP-67 | [#214](https://github.com/analienx/visual-quality-system/issues/214) | WP-66 | Consolidated lean candidate: legacy compatibility green at 00bfebd; measured batched execution, single-read metadata and shared source analysis with exact output equality, four-fixture gutter/anchor corrections and installed compact design CLI/MCP draft, typed native padding, existing-bundle reuse; native/interface review pending |
+
+All require independent review. No new release, native acceptance, or measured token/capture savings are claimed.
+
 ## Usability work packages — 1 December 2026
 
 | Package | Issue | Dependencies | Snapshot |

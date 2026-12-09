@@ -69,6 +69,33 @@ def _snapshot(project: Path) -> dict[str, str]:
             if p.is_file() and ".pbi" not in p.relative_to(project).parts}
 
 
+def _report_schema_snapshot(project: Path) -> dict[str, Any]:
+    """Record only schema/version metadata (no report content or paths)."""
+    report = next(project.glob("*.Report"), None)
+    if report is None:
+        return {"report_found": False}
+    info: dict[str, Any] = {"report_found": True}
+    for key, rel in (("report_json", "definition/report.json"),
+                     ("version_json", "definition/version.json")):
+        path = report / rel
+        if not path.is_file():
+            info[key] = {"exists": False}
+            continue
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError) as exc:
+            info[key] = {"exists": True, "error": type(exc).__name__}
+            continue
+        if isinstance(doc, dict):
+            entry: dict[str, Any] = {"exists": True, "schema": doc.get("$schema")}
+            if "version" in doc:
+                entry["version"] = doc.get("version")
+            info[key] = entry
+        else:
+            info[key] = {"exists": True, "non_object": True}
+    return info
+
+
 def main() -> int:
     summary: dict[str, Any] = {"schema": "vqs.windows-desktop-probe/1",
                                "platform": sys.platform,
@@ -76,12 +103,29 @@ def main() -> int:
                                "steps": {}}
     steps = summary["steps"]
     out_path = Path(os.environ.get("PROBE_OUT", "desktop-probe.json"))
+    written = False
 
     def finish() -> int:
+        nonlocal written
         out_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
         print(json.dumps(summary, indent=2))
+        written = True
         return 0
 
+    try:
+        return _run_probe(steps, finish)
+    except Exception as exc:  # noqa: BLE001 - preserve diagnostics on crash
+        steps["unhandled_error"] = {
+            "type": type(exc).__name__,
+            "detail": str(exc)[:500],
+        }
+        return 1
+    finally:
+        if not written:
+            finish()
+
+
+def _run_probe(steps: dict[str, Any], finish: Any) -> int:
     if os.name != "nt":
         steps["platform"] = "skipped: not Windows"
         return finish()
@@ -101,6 +145,7 @@ def main() -> int:
     # Non-ASCII on purpose: proves UTF-8 process/UIA output end to end.
     project = work / "ContosoPřehledProbe"
     shutil.copytree(SOURCE, project)
+    steps["report_metadata_before_save"] = _report_schema_snapshot(project)
     pbip = next(project.glob("*.pbip"))
     typed = str(pbip).replace("ContosoPřehledProbe", "contosopřehledprobe")
     steps["resolve_normalizes_case"] = str(Path(typed).resolve()) == str(pbip.resolve())
@@ -160,6 +205,7 @@ def main() -> int:
         steps["native_save"] = {"verified": False,
                                 "reason": f"{type(exc).__name__}: {exc}"[:400]}
     time.sleep(5)
+    steps["report_metadata_after_save"] = _report_schema_snapshot(project)
     saved = _status(cli, pid)
     inst = saved.get("instances")
     if isinstance(inst, list) and inst:

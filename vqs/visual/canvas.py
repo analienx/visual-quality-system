@@ -79,6 +79,29 @@ def verify_canvas_scale(
         f"cannot uniformly map to {pbir_w}x{pbir_h}")
 
 
+def verify_direct_canvas(calibration: object, canvas: tuple[int, int],
+                         pixels: tuple[int, int]) -> str | None:
+    """Recognize the Bridge's measured full-page PNG, not a guessed crop."""
+    if not isinstance(calibration, dict) or calibration.get("method") != "bridge-viewport-measured":
+        return None
+    from ..capture import _parse_viewport
+    from ..evidence import check_calibration
+
+    viewport = _parse_viewport(calibration.get("viewport"))
+    if (calibration.get("geometry_calibration", "proven") != "proven"
+            or (calibration.get("canvas_width"), calibration.get("canvas_height")) != canvas
+            or calibration.get("viewport_device_pixels") != list(pixels)
+            or viewport is None or viewport[:2] != pixels
+            or check_calibration(calibration, pixels)):
+        raise CanvasUnproven("inconsistent Bridge full-canvas calibration")
+    sx, sy, _ = verify_canvas_scale(*pixels, *canvas)
+    if (sx != sy or sx != viewport[2]
+            or calibration.get("viewport_dpr") != str(sx)
+            or calibration.get("effective_scale") != str(sx)):
+        raise CanvasUnproven("Bridge canvas DPR does not match decoded pixels")
+    return str(sx)
+
+
 def _pixel(raw: bytes, offset: int, channels: int) -> tuple[int, int, int]:
     if channels == 1:
         return (raw[offset],) * 3
@@ -206,10 +229,18 @@ def _find_host_divider(
         # Ensure it's a thin hairline (1-4px wide), not a broad filled panel
         if x + 5 < width and _color_diff(seam_rgb, _rgb_at(raw, width, channels, x + 5, body_ys[2])) < 10:
             continue
-        top_col = [_rgb_at(raw, width, channels, x, y) for y in top_ys]
-        if _rgb_spread(top_col + body_col) <= 8:
+        def continues(y: int, x: int = x, seam_rgb: tuple[int, int, int] = seam_rgb) -> bool:
+            # Desktop shades the top rows under its ribbon (a few levels darker
+            # across the whole width); the hairline still stands out there. A
+            # banner covers it, so it no longer contrasts with its neighbours.
+            px = _rgb_at(raw, width, channels, x, y)
+            return (_color_diff(px, seam_rgb) <= 16
+                    and _color_diff(px, _rgb_at(raw, width, channels, max(0, x - 4), y)) >= 16
+                    and _color_diff(px, _rgb_at(raw, width, channels, min(width - 1, x + 4), y)) >= 16)
+
+        if all(continues(y) for y in top_ys):
             # Verify dense continuity across all_ys
-            if all(_color_diff(_rgb_at(raw, width, channels, x, y), seam_rgb) <= 8 for y in all_ys):
+            if all(_color_diff(_rgb_at(raw, width, channels, x, y), seam_rgb) <= 8 for y in body_ys):
                 score = contrast_l + contrast_r
                 # Prefer the leftmost pixel of the hairline with strongest contrast
                 if best_full is None or score > best_full[0]:
@@ -329,8 +360,17 @@ def _locate_framed_canvas(
         int(seam_x * frac)
         for frac in (0.12, 0.22, 0.32, 0.42, 0.52, 0.62, 0.72, 0.82, 0.88)
     ]
-    top_out_px = [_rgb_at(raw, width, channels, x, 4) for x in x_samples]
     bot_out_px = [_rgb_at(raw, width, channels, x, height - 5) for x in x_samples]
+    # Desktop shades the first rows under its ribbon (white outspace reads
+    # ~237 at y=4): sample the top outspace at the first uniform row there
+    # that matches the bottom outspace, else at y=4 as before.
+    top_y = 4
+    for y in range(4, 24):
+        row = [_rgb_at(raw, width, channels, x, y) for x in x_samples]
+        if _rgb_spread(row) <= 8 and _color_diff(_median_rgb(row), _median_rgb(bot_out_px)) <= 10:
+            top_y = y
+            break
+    top_out_px = [_rgb_at(raw, width, channels, x, top_y) for x in x_samples]
     # Try letterboxed framed canvas first (top & bottom outspace margins)
     if _rgb_spread(top_out_px) <= 8 and _rgb_spread(bot_out_px) <= 8:
         top_out = _median_rgb(top_out_px)
@@ -343,21 +383,22 @@ def _locate_framed_canvas(
                 diffs = [_color_diff(p, out_rgb) for p in px]
                 return sorted(diffs)[len(diffs) // 2], sum(d >= 8 for d in diffs)
 
-            def _find_edge_down() -> int | None:
+            def _find_edge_down() -> list[int]:
                 # Find first row that differs from outspace, then advance past
                 # any monotonic drop-shadow ramp to the sharpest step into the page.
                 first_non_out = None
-                for y in range(10, height // 2):
+                for y in range(max(10, top_y + 1), height // 2):
                     med_d, hits = _row_delta(y, top_out)
                     if hits >= len(x_samples) - 1 and med_d >= 8:
                         first_non_out = y
                         break
                 if first_non_out is None:
-                    return None
+                    return []
                 # If a soft shadow precedes the page edge (e.g. 255->250->...->228->page),
                 # pick the crisp step within [first_non_out, first_non_out + 45].
                 best_y = first_non_out
                 best_step = 0
+                crisp = []
                 limit = min(height // 2, first_non_out + 48)
                 for y in range(first_non_out, limit):
                     step_diffs = [
@@ -368,12 +409,14 @@ def _locate_framed_canvas(
                         for x in x_samples
                     ]
                     med_step = sorted(step_diffs)[len(step_diffs) // 2]
+                    if med_step >= 10:
+                        crisp.append(y)
                     if med_step > best_step:
                         best_step = med_step
                         best_y = y
-                return best_y if best_step >= 10 else None
+                return [best_y] + [y for y in crisp if y != best_y] if best_step >= 10 else []
 
-            def _find_edge_up() -> int | None:
+            def _find_edge_up() -> list[int]:
                 first_non_out = None
                 for y in range(height - 11, height // 2, -1):
                     med_d, hits = _row_delta(y, bot_out)
@@ -381,9 +424,10 @@ def _locate_framed_canvas(
                         first_non_out = y
                         break
                 if first_non_out is None:
-                    return None
+                    return []
                 best_y = first_non_out + 1
                 best_step = 0
+                crisp = []
                 limit = max(height // 2, first_non_out - 48)
                 for y in range(first_non_out, limit, -1):
                     step_diffs = [
@@ -394,16 +438,15 @@ def _locate_framed_canvas(
                         for x in x_samples
                     ]
                     med_step = sorted(step_diffs)[len(step_diffs) // 2]
+                    if med_step >= 10:
+                        crisp.append(y + 1)
                     if med_step > best_step:
                         best_step = med_step
                         best_y = y + 1
-                return best_y if best_step >= 10 else None
+                return [best_y] + [y for y in crisp if y != best_y] if best_step >= 10 else []
 
-            page_top = _find_edge_down()
-            page_bottom = _find_edge_up()
-            if page_top is not None and page_bottom is not None:
+            def _framed_fit(page_top: int, page_bottom: int) -> dict[str, Any] | None:
                 page_h = page_bottom - page_top
-                page_w = seam_x
                 # Allow 1-2px gap immediately before the Filters hairline
                 for gap in (0, 1, 2):
                     cand_w = seam_x - gap
@@ -426,6 +469,28 @@ def _locate_framed_canvas(
                             "host_divider_color": list(seam_color),
                             "host_ui_excluded": True,
                         }
+                return None
+
+            tops, bottoms = _find_edge_down(), _find_edge_up()
+            if tops and bottoms:
+                # Every admissible crisp-step pair is evaluated, also when the
+                # strongest pair fits: page content near an edge (a slicer 8 px
+                # under the top on hosted 2.160) can out-step the frame edge,
+                # and a second fitting pair means the frame is not proven.
+                fits = {}
+                for top in tops:
+                    for bottom in bottoms:
+                        fit = _framed_fit(top, bottom)
+                        if fit is not None:
+                            fits[tuple(fit["crop"])] = fit
+                if len(fits) > 1:
+                    raise CanvasUnproven("ambiguous framed page edges: "
+                                         f"{sorted(fits)} all fit the canvas")
+                if fits:
+                    [fit] = fits.values()
+                    if fit["crop"][1] == tops[0] and fit["crop"][1] + fit["crop"][3] == bottoms[0]:
+                        return fit
+                    return {**fit, "edge_selection": "unique_crisp_step_pair"}
     # Try pillarboxed framed canvas (left & right outspace margins beside Filters seam)
     y_samples = [
         int(height * frac)
@@ -455,44 +520,52 @@ def _locate_framed_canvas(
                     first_r = x
                     break
             if first_l is not None and first_r is not None:
-                best_l, step_l = first_l, 0
-                for x in range(first_l, min(seam_x // 2, first_l + 48)):
-                    sd = [_color_diff(_rgb_at(raw, width, channels, x, y),
-                                      _rgb_at(raw, width, channels, x - 1, y))
-                          for y in y_samples]
-                    ms = sorted(sd)[len(sd) // 2]
-                    if ms > step_l:
-                        step_l, best_l = ms, x
-                best_r, step_r = first_r + 1, 0
-                for x in range(first_r, max(seam_x // 2, first_r - 48), -1):
-                    sd = [_color_diff(_rgb_at(raw, width, channels, x, y),
-                                      _rgb_at(raw, width, channels, x + 1, y))
-                          for y in y_samples]
-                    ms = sorted(sd)[len(sd) // 2]
-                    if ms > step_r:
-                        step_r, best_r = ms, x + 1
-                if step_l >= 10 and step_r >= 10:
-                    page_w = best_r - best_l
-                    page_h = height
-                    ok, scale_x, scale_y, scale_model = _uniform_scale_ok(
-                        page_w, page_h, canvas)
-                    if (ok and best_l >= 12 and seam_x - best_r >= 12
-                            and page_w >= 300
-                            and abs(best_l - (seam_x - best_r)) <= 8):
-                        return {
-                            "method": "desktop-framed-canvas-boundary-v1",
-                            "status": "measured",
-                            "raw_pixels": [width, height],
-                            "source_sha256": source_sha,
-                            "crop": [best_l, 0, page_w, page_h],
-                            "source_canvas": list(canvas),
-                            "effective_scale": format_effective_scale(scale_x, scale_y),
-                            "scale_model": scale_model,
-                            "frame_orientation": "pillarboxed",
-                            "host_divider_x": seam_x,
-                            "host_divider_color": list(seam_color),
-                            "host_ui_excluded": True,
-                        }
+                # Every crisp step (strongest first) is a candidate edge, as
+                # in the letterboxed branch; a second fitting pair blocks.
+                def _crisp(xs, neighbour):
+                    steps = []
+                    for x in xs:
+                        sd = [_color_diff(_rgb_at(raw, width, channels, x, y),
+                                          _rgb_at(raw, width, channels, x + neighbour, y))
+                              for y in y_samples]
+                        steps.append((sorted(sd)[len(sd) // 2], x))
+                    best = max(steps, default=(0, None))
+                    if best[0] < 10:
+                        return []
+                    return [best[1]] + [x for step, x in steps if step >= 10 and x != best[1]]
+
+                lefts = _crisp(range(first_l, min(seam_x // 2, first_l + 48)), -1)
+                rights = [x + 1 for x in _crisp(range(first_r, max(seam_x // 2, first_r - 48), -1), 1)]
+                fits = {}
+                for best_l in lefts:
+                    for best_r in rights:
+                        page_w, page_h = best_r - best_l, height
+                        ok, scale_x, scale_y, scale_model = _uniform_scale_ok(page_w, page_h, canvas)
+                        if (ok and best_l >= 12 and seam_x - best_r >= 12
+                                and page_w >= 300
+                                and abs(best_l - (seam_x - best_r)) <= 8):
+                            fits[(best_l, 0, page_w, page_h)] = {
+                                "method": "desktop-framed-canvas-boundary-v1",
+                                "status": "measured",
+                                "raw_pixels": [width, height],
+                                "source_sha256": source_sha,
+                                "crop": [best_l, 0, page_w, page_h],
+                                "source_canvas": list(canvas),
+                                "effective_scale": format_effective_scale(scale_x, scale_y),
+                                "scale_model": scale_model,
+                                "frame_orientation": "pillarboxed",
+                                "host_divider_x": seam_x,
+                                "host_divider_color": list(seam_color),
+                                "host_ui_excluded": True,
+                            }
+                if len(fits) > 1:
+                    raise CanvasUnproven("ambiguous framed page edges: "
+                                         f"{sorted(fits)} all fit the canvas")
+                if fits:
+                    [fit] = fits.values()
+                    if lefts and rights and fit["crop"][0] == lefts[0] and fit["crop"][0] + fit["crop"][2] == rights[0]:
+                        return fit
+                    return {**fit, "edge_selection": "unique_crisp_step_pair"}
     return None
 
 

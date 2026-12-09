@@ -247,6 +247,90 @@ def test_declared_margin_is_recorded_and_bounded(tmp_path, pair):
     assert lenient["declared_margin_px"] == 4
 
 
+def test_design_edge_margin_admits_one_pixel_and_nothing_further(tmp_path, pair):
+    """A declared 1 px antialias spill admits exactly one pixel (Desktop 2.159 evidence)."""
+    base, cand = pair
+    one_px = (948, 170, 949, 190)
+    spill = _run(tmp_path / "one", base, cand, cand_marks=(one_px,), margin=1)
+    assert spill["pages"][0]["status"] == "pass" and spill["declared_margin_px"] == 1
+    # Negative control: two or more pixels past the edge stays unexplained.
+    beyond = _run(tmp_path / "two", base, cand, cand_marks=(JUST_OUTSIDE_EDITED,), margin=1)
+    assert beyond["pages"][0]["status"] == "fail"
+
+
+def test_design_edge_margin_of_two_admits_two_pixels_not_three(tmp_path, pair):
+    """Owner-approved 2 px edge margin (#216): 2 px past the edge passes, 3 px fails."""
+    base, cand = pair
+    two_px = (948, 170, 950, 190)
+    assert _run(tmp_path / "two", base, cand, cand_marks=(two_px,), margin=2)["pages"][0]["status"] == "pass"
+    three_px = (948, 170, 951, 190)
+    assert _run(tmp_path / "three", base, cand, cand_marks=(three_px,), margin=2)["pages"][0]["status"] == "fail"
+
+
+TOL = {"max_level": 2, "max_fraction": 0.005}
+
+
+def _tol_page(changes, *, size=(100, 100)):
+    """A grey page; ``changes`` maps (x, y) to a per-channel level shift."""
+    w, h = size
+    frame = {"crop": [0, 0, w, h], "source_sha256": "a" * 64, "effective_scale": "1"}
+    base = bytearray([120] * (w * h * 3))
+    cand = bytearray(base)
+    for (x, y), shift in changes.items():
+        cand[(y * w + x) * 3] = 120 + shift
+    return (frame, w, h, 3, bytes(base)), (frame, w, h, 3, bytes(cand))
+
+
+# An unedited 60x60 visual (area 3600, 0.5% = 18 px) next to an edited one.
+UNEDITED = [("map", (0, 0, 60, 60))]
+EDITED_BOX = [(70, 0, 100, 60)]
+
+
+def test_tolerance_admits_small_level_changes_inside_an_unedited_visual():
+    base, cand = _tol_page({(10 + i, 10): 1 for i in range(15)} | {(30, 30): 2})
+    entry = _compare_page("P", base, cand, EDITED_BOX, UNEDITED, TOL)
+    assert entry["status"] == "pass" and entry["pixels_unexplained"] == 0
+    assert entry["pixels_tolerated"] == 16
+    assert entry["tolerated"] == [{"visual": "map", "pixels": 16, "max_level": 2,
+                                   "fraction": round(16 / 3600, 6), "box": [10, 10, 30, 30]}]
+    assert "tolerated" in entry["reason"]
+    # Without a declared tolerance the same pixels stay unexplained.
+    strict = _compare_page("P", base, cand, EDITED_BOX)
+    assert strict["status"] == "fail" and "pixels_tolerated" not in strict
+
+
+@pytest.mark.parametrize("changes, reason", [
+    ({(10, 10): 3}, "three levels"),
+    ({(65, 10): 1}, "between visuals (page background)"),
+    ({(x, 20): 1 for x in range(19)}, "broad change above 0.5% of the visual"),
+])
+def test_tolerance_negative_controls_stay_unexplained(changes, reason):
+    base, cand = _tol_page(changes)
+    entry = _compare_page("P", base, cand, EDITED_BOX, UNEDITED, TOL)
+    assert entry["status"] == "fail", reason
+    assert entry["pixels_unexplained"] == len(changes), reason
+    assert entry["pixels_tolerated"] == 0, reason
+
+
+def test_tolerance_assigns_a_pixel_to_the_innermost_visual():
+    """A tiny visual inside a large one must not borrow the large one's budget."""
+    nested = [("big", (0, 0, 60, 60)), ("tiny", (10, 10, 20, 20))]   # tiny: 100 px, budget 0.5
+    base, cand = _tol_page({(12, 12): 1})
+    entry = _compare_page("P", base, cand, EDITED_BOX, nested, TOL)
+    assert entry["status"] == "fail" and entry["pixels_unexplained"] == 1
+
+
+@pytest.mark.parametrize("bad", [{"max_level": 2}, {"max_level": 2.0, "max_fraction": 0.005},
+                                 {"max_level": 2, "max_fraction": 1.0}, {"max_level": True, "max_fraction": 0.1},
+                                 {"max_level": 2, "max_fraction": 0.005, "extra": 1}, [2, 0.005]])
+def test_tolerance_must_be_declared_exactly(tmp_path, bad):
+    from vqs.visual.compare import _compare_renders
+
+    with pytest.raises(ComparisonBlocked, match="tolerance must declare"):
+        _compare_renders(tmp_path, tmp_path, baseline_report=tmp_path,
+                         candidate_report=tmp_path, tolerance=bad)
+
+
 @pytest.mark.parametrize("bad", [-1, 1.5, True, "2", None])
 def test_margin_must_be_a_non_negative_integer(tmp_path, pair, bad):
     base, cand = pair
@@ -630,3 +714,105 @@ def test_cli_accepts_pbip_paths(tmp_path, pair, capsys):
     assert code == 2, printed
     assert printed["verdict"] == "blocked"
     assert printed["pages"][0]["status"] == "pass"
+
+
+# --- bounded preservation evidence for unedited visuals of any type -------
+
+def _frame(pixels, w=40, h=30):
+    raw = bytearray(b"\xff" * (w * h * 3))
+    for (x, y), level in pixels.items():
+        raw[(y * w + x) * 3] = 255 - level
+    return ({"crop": [0, 0, w, h]}, w, h, 3, bytes(raw))
+
+
+def _preserved(pixels, *, box=(5, 5, 25, 25), same=True, edited=()):
+    from vqs.visual.compare import _preserved_within_tolerance
+
+    return _preserved_within_tolerance(_frame({}), _frame(pixels), (box, box), same, list(edited), TOL)
+
+
+def test_unedited_visual_within_tolerance_is_preserved_with_its_count():
+    kept = _preserved({(6, 6): 2, (7, 6): 1})
+    assert kept == {"tolerated_pixels": 2, "max_level": 2, "fraction": 0.005, "box": [5, 5, 25, 25]}
+
+
+@pytest.mark.parametrize("case", ["three_levels", "broad", "moved", "near_edit"])
+def test_preservation_negative_controls(case):
+    pixels, kwargs = {(6, 6): 1}, {}
+    if case == "three_levels":
+        pixels = {(6, 6): 3}
+    elif case == "broad":                      # 3 px of 400 > 0.5 %
+        pixels = {(6, 6): 1, (7, 6): 1, (8, 6): 1}
+    elif case == "moved":
+        kwargs["same"] = False
+    else:                                      # edited box 2 px away < 3 px placement slack
+        kwargs["edited"] = [(27, 5, 35, 25)]
+    assert _preserved(pixels, **kwargs) is None
+
+
+def _rgba_frame(alpha_at=None, alpha=255, w=40, h=30):
+    raw = bytearray(bytes((255,)) * (w * h * 4))
+    if alpha_at is not None:
+        raw[(alpha_at[1] * w + alpha_at[0]) * 4 + 3] = alpha
+    return ({"crop": [0, 0, w, h]}, w, h, 4, bytes(raw))
+
+
+@pytest.mark.parametrize("alpha,kept", [(255, True), (254, True), (0, False)])
+def test_preservation_compares_alpha_like_the_page_diff(alpha, kept):
+    # Review R8: a transparency change with identical RGB is a pixel change.
+    from vqs.visual.compare import _preserved_within_tolerance
+
+    box = (5, 5, 25, 25)
+    found = _preserved_within_tolerance(_rgba_frame(), _rgba_frame((6, 6), alpha), (box, box), True, [], TOL)
+    assert (found is not None) is kept
+    # An opaque RGBA frame preserves against its RGB twin (missing alpha = 255).
+    assert _preserved_within_tolerance(_frame({}), _rgba_frame(), (box, box), True, [], TOL)["tolerated_pixels"] == 0
+
+
+def test_edited_visual_never_gets_preservation_status(tmp_path):
+    """An edited visual on a page whose pixels pass is measured or held, never
+    'unchanged_within_tolerance'; with no inspectable source it stays unmeasured."""
+    from vqs.visual.compare import _observed_quality_delta
+
+    base, cand = _frame({}, 60, 50), _frame({(6, 6): 1}, 60, 50)
+    rects = {("p", "v"): {"x": 5, "y": 5, "width": 30, "height": 30}}
+    entry = {"pixels_changed": 1, "pixels_unexplained": 0, "canvas_pixels": [60, 50],
+             "changed_box": [6, 6, 6, 6], "edited_visuals": ["v"], "attributed_rects": []}
+    observations = []
+    _observed_quality_delta("p", base, cand, entry, rects, rects, tmp_path / "a", tmp_path / "b",
+                            1, 1, {"pairs": 2, "pixels": float("inf")}, observations, TOL)
+    assert [(o["status"], o["reason"][:6]) for o in observations] == [("unmeasured", "error:")]
+    entry["edited_visuals"] = []
+    observations.clear()
+    _observed_quality_delta("p", base, cand, entry, rects, rects, tmp_path / "a", tmp_path / "b",
+                            1, 1, {"pairs": 2, "pixels": float("inf")}, observations, TOL)
+    assert [o["status"] for o in observations] == ["unchanged_within_tolerance"]
+    # Its residual source is unreadable: recorded unknown, preservation kept.
+    assert observations[0]["residual"] == {"basis": "single_frame_candidate", "status": "unknown"}
+
+
+def test_preserved_unedited_visual_counts_toward_coverage_but_edited_unsupported_holds():
+    from vqs.visual.candidate import select_observed_candidate
+
+    scope = {"status": "presentation_only", "visuals": [["p", "e"], ["p", "u"]]}
+    pages = [{"page": "p", "pixels_changed": 9, "pixels_unexplained": 0}]
+    preserved = {"page": "p", "visual": "u", "status": "unchanged_within_tolerance"}
+    edited_ok = {"page": "p", "visual": "e", "status": "measured"}
+    edited_unsupported = {"page": "p", "visual": "e", "status": "unmeasured", "reason": "type_unsupported"}
+    assert select_observed_candidate(scope, pages, [edited_ok, preserved], source_improved=True)[
+        "action"] == "prefer_candidate_for_review"
+    assert select_observed_candidate(scope, pages, [edited_unsupported, preserved], source_improved=True) == {
+        "action": "hold_candidate", "reason": "affected visual coverage incomplete"}
+    assert select_observed_candidate(scope, pages, [edited_ok], source_improved=True)[
+        "action"] == "hold_candidate"
+
+
+def test_preservation_needs_one_desktop_pid():
+    from vqs.visual.compare import _preservation_tolerance
+    tol, proof = {"max_level": 2, "max_fraction": 0.005}, {"query_hash": "a" * 64}
+    same = _preservation_tolerance({"desktop": {"pid": 7}}, {"desktop": {"pid": 7}}, tol, proof, "s")
+    assert same["context"] == {"desktop_pid": 7, "query_hash": "a" * 64, "snapshot_sha256": "s"}
+    for base, cand in (({"desktop": {"pid": 7}}, {"desktop": {"pid": 8}}), ({}, {"desktop": {"pid": 7}}),
+                       ({"desktop": {"pid": True}}, {"desktop": {"pid": True}}), ({"desktop": "x"}, {})):
+        assert _preservation_tolerance(base, cand, tol, proof, None) is None
+    assert _preservation_tolerance({"desktop": {"pid": 7}}, {"desktop": {"pid": 7}}, None, proof, None) is None
