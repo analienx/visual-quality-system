@@ -37,8 +37,8 @@ def test_readme_showcase_is_the_exact_committed_pbip_not_a_fixture():
     assert sum(len(p["visuals"]) for p in context["pages"]) == 54
     assert all(tuple(p["canvas"]) == (1280, 720) for p in context["pages"])
     readme = (REPO / "README.md").read_text(encoding="utf-8")
-    assert "examples/contoso-retail/Contoso%20Retail.pbip" in readme
-    assert "examples/contoso-retail/README.md" in readme
+    assert "docs/REAL_THEME_SHOWCASE.md" in readme
+    assert (EXAMPLE / "README.md").is_file()
 
 
 def test_embedded_model_matches_the_rendered_fixture_and_has_no_external_sources():
@@ -76,10 +76,9 @@ def test_all_five_historical_images_remain_source_matched_and_navigable():
     assert CURRENT_REPORT in example_readme
     assert EXPECTED_MODEL in example_readme
     assert "Contoso%20Retail.pbip" in provenance
-    # The current README promotes five authentic Light/Dark themes instead
-    # of re-embedding the original five-page legacy gallery. Preserve all
-    # historical assets, source hashes and a clear link to that gallery.
-    assert "docs/THEME_GALLERY.md" in root_readme
+    # The compact README links the full theme gallery. Preserve all historical
+    # assets and source hashes without embedding them on the landing page.
+    assert (REPO / "docs/THEME_GALLERY.md").is_file()
     assert "docs/REAL_THEME_SHOWCASE.md" in root_readme
     for page_id, filename in PAGES.items():
         asset = GALLERY / filename

@@ -13,18 +13,19 @@ def _read(path: str) -> str:
 def test_homepage_latest_release_matches_package_version() -> None:
     version = tomllib.loads(_read("pyproject.toml"))["project"]["version"]
     readme = _read("README.md")
-    assert f"## Latest release · v{version}" in readme
+    assert f"New in v{version}:" in readme
     assert f"visual_quality_system-{version}-py3-none-any.whl" in readme
     assert f"docs/RELEASE_NOTES_v{version}.md" in readme
-    assert f"https://github.com/analienx/visual-quality-system/releases/tag/v{version}" in readme
+    assert "https://github.com/analienx/visual-quality-system/releases/latest" in readme
     assert "docs/RELEASES.md" in readme
-    assert len(re.findall(r"^## Latest release", readme, re.MULTILINE)) == 1
+    assert readme.count(f"New in v{version}:") == 1
     assert not re.search(r"^## (?:Previous|Older|Past) (?:version|release)", readme,
                          re.MULTILINE | re.IGNORECASE)
     # Older release binaries and descriptions belong to the version index.
     for old in ("v0.1.0", "v0.1.1"):
         assert old not in readme
-    assert readme.index("## Latest release") < readme.index("## How VQS works")
+    assert readme.index("## Quickstart") < readme.index("## How VQS works")
+    assert len(readme.splitlines()) <= 65
 
 
 def test_release_index_and_docs_point_to_current_release() -> None:
@@ -42,19 +43,18 @@ def test_release_index_and_docs_point_to_current_release() -> None:
 def test_homepage_preserves_featured_actual_report_gallery() -> None:
     readme = _read("README.md")
     assert "## Real Power BI showcase" in readme
-    for family in ("Sunny Palette", "Organic Palette", "Graphite Red",
-                   "Indigo Ember", "Petrol & Gold", "Riviera Pop",
-                   "Okabe–Ito Night"):
-        assert f"### {family}" in readme
-    assert 'src="docs/diagrams/vqs-product-loop-mobile.svg"' in readme
+    assert "docs/REAL_THEME_SHOWCASE.md" in readme
+    assert "docs/VERIFIED_CONTOSO_SHOWCASE.md" in readme
+    assert "docs/media/contoso-verified/executive-overview.webp" in readme
+    assert "vqs-product-loop-mobile.svg" not in readme
+    assert "vqs-brand.svg" not in readme
 
 
 def test_owner_adoption_guidance_visible_from_homepage() -> None:
     readme = _read("README.md")
     guide = _read("docs/OWNER_DECISIONS_AND_PR_GATE.md")
-    assert 'href="docs/OWNER_DECISIONS_AND_PR_GATE.md"' in readme
-    assert "[owner decisions, waivers and adoption](docs/OWNER_DECISIONS_AND_PR_GATE.md)" in readme
-    assert "PowerShell" in readme and "Command Prompt" in readme
+    assert "[Adoption guide](docs/OWNER_DECISIONS_AND_PR_GATE.md)" in readme
+    assert "owner explicitly adopts" in readme
     assert "PowerShell" in guide and "Command Prompt" in guide
 
 

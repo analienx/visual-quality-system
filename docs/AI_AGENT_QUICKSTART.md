@@ -4,17 +4,17 @@
 
 **[How the complete auto-fix architecture works — components, why each exists, and the end-to-end sequence](AGENT_AUTOFIX_ARCHITECTURE.md)**
 
-VQS **v0.4.1** distributes the supported source-bound CLI/MCP,
+VQS **v0.5.0** distributes the supported source-bound CLI/MCP,
 intelligent visual QA funnel (`vqs spacing-audit`, `vqs visual-qa`, `vqs_visual_qa`),
 and allowlisted candidate-repair core. **Native Desktop visual acceptance and
 independent report-level release remain evidence-gated.**
 
-## v0.4.1 - the simplest agent-first workflow
+## v0.5.0 - the simplest agent-first workflow
 
-Download the [v0.4.1 wheel and SHA256SUMS](https://github.com/analienx/visual-quality-system/releases/tag/v0.4.1) and verify the wheel against the checksums. In the download directory, install the wheel and pinned Microsoft authoring CLI, then run:
+Download the [v0.5.0 wheel and SHA256SUMS](https://github.com/analienx/visual-quality-system/releases/tag/v0.5.0) and verify the wheel against the checksums. In the download directory, install the wheel and pinned Microsoft authoring CLI, then run:
 
 ```bash
-python -m pip install ./visual_quality_system-0.4.1-py3-none-any.whl
+python -m pip install ./visual_quality_system-0.5.0-py3-none-any.whl
 npm install --global @microsoft/powerbi-report-authoring-cli@0.5.0
 vqs doctor
 vqs fix "C:/Reports/Sales.pbip" --run-id sales-1
@@ -27,7 +27,7 @@ returns a compact path-free fixed/needs-review/blocked summary. Run evidence rem
 
 An ambiguous inherited font size or intentional overview/detail duplicate
 is **not** a source-proven automatic edit; ask for the design decision rather
-than inventing one. The VQS v0.4.1 MCP server provides eleven tools including
+than inventing one. The VQS v0.5.0 MCP server provides twelve tools including
 `vqs_visual_qa` and `vqs_theme`, preserves legacy compatibility and requires a separate
 candidate for theme application. Promotion requires separate authorization.
 
@@ -45,12 +45,11 @@ The wheel above is the supported user installation. Contributors who need to
 change VQS itself can install a checkout as described in [Contributing](../CONTRIBUTING.md);
 a checkout can contain unreleased behavior.
 
-### Unreleased lean design workflow (development branch)
+### Agent-first design workflow
 
-The draft implementation now provides one installed entry point for source
+The release provides one installed entry point for source
 design work, with compact feedback, story triage, premium preflight and
-supported geometry, padding and native title-size repairs. This is **not part of the v0.4.1 release**;
-the additive CLI/MCP contract is pending independent review.
+supported geometry, padding and native title-size repairs. Add `--desktop` for opt-in native review of a disposable candidate; use `--propose` to plan without materializing one.
 
 ```bash
 vqs design "C:/fixtures/Sales.Report" --out "C:/private/new-design-run"
@@ -86,7 +85,7 @@ geometry and ambiguous sparse/error/occlusion signals, and retains the
 exact crop/bundle digests in local details. At most one trial per page
 and eight per invocation. This is a source-safe experiment, not evidence
 that the apparent clipping is fixed. The compact response explicitly
-requests candidate rendering; no additional capture is performed.
+requests candidate rendering; capture is opt-in with `--desktop`.
 
 
 Native padding repair uses exact declared default literals and a strict
@@ -184,7 +183,7 @@ The exact module and tool responsibilities—and **why** multiple components are
 
 **Prepare a full release candidate:** tell it, *"Perform VQS candidate repair, verify on real Power BI Desktop with supported controls/DAX and prepare private evidence for an independent reviewer. Don't publish or overwrite the original without explicit authorization."*
 
-VQS v0.4.1 has eleven MCP tools, including `vqs_visual_qa` for intelligent
+VQS v0.5.0 has eleven MCP tools, including `vqs_visual_qa` for intelligent
 visual QA diagnostics and `vqs_theme` for inspect/preview/apply/audit.
 Theme apply requires an explicit disposable candidate; older agents retain
 the legacy full text-envelope handshake. `vqs_promote` remains a separate,

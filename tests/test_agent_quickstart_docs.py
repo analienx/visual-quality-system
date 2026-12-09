@@ -86,29 +86,24 @@ def test_premium_homepage_has_working_agent_navigation_and_real_theme_gallery():
 
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     first = readme.split("## Real Power BI showcase", 1)[0]
-    assert "## Latest release · v0.4.1" in first
+    assert "New in v0.5.0:" in first
     assert "## How VQS works" in first
-    assert "vqs-mcp" in first and "vqs fix" in first
-    assert "source-level" in first and "blocked" in first
+    assert "vqs-mcp" in first and "vqs design" in first
+    assert "Missing evidence is reported" in first
     assert "original" in first and "separate candidate" in first
     for path in ("docs/AI_AGENT_QUICKSTART.md",
-                 "docs/AGENT_AUTOFIX_ARCHITECTURE.md",
-                 "docs/diagrams/vqs-product-loop-mobile.svg"):
+                 "docs/CAPABILITIES.md",
+                 "docs/OWNER_DECISIONS_AND_PR_GATE.md"):
         assert path in first
         assert (ROOT / path).is_file()
 
     gallery = readme.split("## Real Power BI showcase", 1)[1]
-    names = (
-        "sunny-palette", "organic-palette", "graphite-red",
-        "indigo-ember", "petrol-gold", "riviera-pop", "okabe-ito-night"
-    )
-    for slug in names:
-        assert f'<a id="{slug}"></a>' in gallery
-        for mode in ("light", "dark"):
-            image = (ROOT / "docs" / "images" / "adaptive-showcase"
-                     / f"{slug}-{mode}" / "executive-overview.webp")
-            assert image.is_file(), str(image)
-            assert image.relative_to(ROOT).as_posix() in gallery
+    assert "docs/REAL_THEME_SHOWCASE.md" in gallery
+    assert "docs/VERIFIED_CONTOSO_SHOWCASE.md" in gallery
+    assert (ROOT / "docs/media/contoso-verified/executive-overview.webp").is_file()
+    assert "docs/media/contoso-verified/executive-overview.webp" in readme
+    assert readme.count("docs/images/adaptive-showcase/organic-palette-") == 4
+    assert readme.count("docs/images/adaptive-showcase/") == 4
 
     # Verify both Markdown and HTML targets, not merely displayed link labels.
     markdown_targets = re.findall(r"]\(([^)]+)\)", readme)

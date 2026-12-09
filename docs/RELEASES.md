@@ -6,7 +6,13 @@
 
 ## Published versions
 
-### v0.4.1 — latest
+### v0.5.0 — latest
+
+**Published 9 December 2026.** Agent-first story/quality design workflow, coordinated candidate repairs, opt-in affected-page Desktop rendering and bounded convergence. Native engineering benchmark verified on Desktop 2.160.1233.0; no report-level G2/G4/G6 acceptance.
+
+[Download v0.5.0](https://github.com/analienx/visual-quality-system/releases/tag/v0.5.0) · [SHA-256 checksums](https://github.com/analienx/visual-quality-system/releases/download/v0.5.0/SHA256SUMS) · [Release notes and limits](RELEASE_NOTES_v0.5.0.md)
+
+### v0.4.1
 
 **Published 4 December 2026.** Native Desktop stabilization on the `v0.4.x` line: complete multi-table data-readiness verification with full-model inventory cardinality reconciliation and sealed `.pbi/cache.abf` provenance, colored/dark/tall canvas calibration with rounded uniform scaling across regions and `compare_renders`, schema-valid PBIR `visualGroup` coordinate resolution, Microsoft `'bool'` property encoding, per-operation repair isolation (`held_operations`), and recursive nested Power Query M `let` analysis. **No G2, G4 or G6 report-level acceptance is claimed**; live two-report native Desktop certification remains a separate explicit gate.
 

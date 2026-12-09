@@ -8,7 +8,7 @@ supports explicit `release_scope=powerbi-core|word-docx|combined`;
 this field is **not** a documented CLI flag. See
 [architecture](ARCHITECTURE.md) and [acceptance](ACCEPTANCE_MATRIX.md).
 
-Install the [v0.4.1 release wheel](https://github.com/analienx/visual-quality-system/releases/tag/v0.4.1) with `pip install <wheel-file>` (use `pip install -e .` only for development) — this exposes the `vqs`
+Install the [v0.5.0 release wheel](https://github.com/analienx/visual-quality-system/releases/tag/v0.5.0) with `pip install <wheel-file>` (use `pip install -e .` only for development) — this exposes the `vqs`
 entry point. Every command below was executed against synthetic fixtures
 during development; see `tests/test_pipeline.py` and
 `tests/test_validate_commands.py` for runnable shapes.
@@ -25,16 +25,17 @@ below expose each stage separately for debugging (expert interface).
 works anywhere the installed `vqs` does.
 
 
-## Design (unreleased additive interface)
+## Design
 
 ```console
 vqs design REPORT --out NEW_PRIVATE_DIR
 vqs design REPORT --out NEW_PRIVATE_DIR --propose
+vqs design REPORT --out NEW_PRIVATE_DIR --desktop
 vqs design REPORT --out NEW_PRIVATE_DIR --bundle EXISTING_BUNDLE --regions EXISTING_REGIONS
 vqs design REPORT --out NEW_PRIVATE_DIR --intent SOURCE_BOUND_INTENT_JSON
 ```
 
-The development-only command and corresponding MCP `vqs_design` tool
+The command and corresponding MCP `vqs_design` tool
 combine source story and quality diagnosis, supported candidate-only
 geometry and explicit native padding repairs, and a bounded compact result.
 The full audit is stored once with an explicit reference from the plan.
@@ -42,11 +43,11 @@ The result's `verdict` refers only to the requested source operation;
 `coverage.acceptance` remains `not_established`. Exit 0 means the source
 operation completed (including a genuine layout no-op); exit 2 is a
 blocked operation. Outstanding quality or story issues remain visible.
-No live capture, separate reviewer, publication or adoption is implied.
+Live capture is opt-in with `--desktop`; no independent review, publication or adoption is implied.
 Existing bundle/region inputs are optional, strictly source-bound
 historical diagnostics, never current candidate-render proof. Full
 owner choices and repair evidence remain in local details.
-The interface and new padding recipe require independent review before release.
+Table-capacity findings remain advisory; native results are review guidance, not report acceptance.
 
 ## Simplified fixing (supported scope)
 
@@ -88,12 +89,11 @@ run root and `run_id` to retrieve choices privately. Use
 `--report-out <file>` to save the complete private envelope for local auditing.
 [Receipt contract](RFC_149_RUN_RESULTS.md)
 
-**Unreleased development candidate:** `--report-out` captures preflight
+**Private result export:** `--report-out` captures preflight
 refusals as well as completed runs. Choose a new file in an existing private
 directory, outside report/model and candidate trees and sealed runs. Late
 export failure returns exit 2 with the actual run's receipt still available.
-The legacy `fix`/owner-decision behavior is unchanged; the proposed lean
-design profile requires separate interface review before activation.
+The legacy `fix`/owner-decision behavior is unchanged.
 
 
 The clean wheel embeds the previously approved, SHA-attested Microsoft authoring
@@ -272,10 +272,10 @@ The runner image and package index remain external inputs; a locked mirror or
 verified release wheel is needed if your environment requires stronger supply
 chain reproducibility.
 
-The gate and composite GitHub Action ship in v0.3.0 and continue in v0.4.1. VQS is not currently published
+The gate and composite GitHub Action ship in v0.3.0 and continue in v0.5.0. VQS is not currently published
 as a PyPI distribution. Select and review the source commit yourself, or use a
-[published release artifact](https://github.com/analienx/visual-quality-system/releases/tag/v0.4.1)
-after verifying its [SHA-256 digest](https://github.com/analienx/visual-quality-system/releases/download/v0.4.1/SHA256SUMS)
+[published release artifact](https://github.com/analienx/visual-quality-system/releases/tag/v0.5.0)
+after verifying its [SHA-256 digest](https://github.com/analienx/visual-quality-system/releases/download/v0.5.0/SHA256SUMS)
 and supported capabilities.
 
 The job deliberately uses `pull_request`, read-only repository permissions,

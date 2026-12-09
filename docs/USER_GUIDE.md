@@ -8,20 +8,22 @@ End-to-end workflows with copy-paste commands. Command details live in
 
 ## Start with the published release
 
-Download the [v0.4.1 wheel and SHA256SUMS](https://github.com/analienx/visual-quality-system/releases/tag/v0.4.1). From the download directory, print the wheel's hash:
+Download the [v0.5.0 wheel and SHA256SUMS](https://github.com/analienx/visual-quality-system/releases/tag/v0.5.0). From the download directory, print the wheel's hash:
 
 ```bash
-python -c "import hashlib; from pathlib import Path; print(hashlib.sha256(Path('visual_quality_system-0.4.1-py3-none-any.whl').read_bytes()).hexdigest())"
+python -c "import hashlib; from pathlib import Path; print(hashlib.sha256(Path('visual_quality_system-0.5.0-py3-none-any.whl').read_bytes()).hexdigest())"
 ```
 
 Compare the printed value to the wheel's line in `SHA256SUMS`. If they differ, stop and download the files again. Then install and run:
 
 ```bash
-python -m pip install ./visual_quality_system-0.4.1-py3-none-any.whl
+python -m pip install ./visual_quality_system-0.5.0-py3-none-any.whl
 npm install --global @microsoft/powerbi-report-authoring-cli@0.5.0
 vqs doctor
-vqs fix "path/to/Sales.pbip" --run-id sales-1
+vqs design "path/to/Sales.pbip" --out "private/design-01"
 ```
+
+Use `--propose` to plan only, or `--desktop` for opt-in native review with the supported Bridge and modeling tools. The legacy `vqs fix` workflow below remains available.
 
 `doctor` reports available capabilities; it does not install missing tools. A source review can run without Power BI Desktop, but production authoring requires the pinned Microsoft validator. See [capabilities and limits](CAPABILITIES.md).
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.5.0 - agent-first design and repair
+
+**Published 9 December 2026.** New compact CLI/MCP design workflow, coordinated candidate repairs, persistent disposable Desktop rendering with per-page witness checks, bounded residual repair, conservative visual measurements and run-scoped PNG cache. Table capacity is advisory. Native engineering benchmark passed on Desktop 2.160.1233.0. No G2/G4/G6 report-level acceptance. [Release notes](docs/RELEASE_NOTES_v0.5.0.md).
+
 ## v0.4.1 - native readiness, canvas calibration, visual groups & repair stabilization
 
 **Published 4 December 2026. No G2, G4 or G6 report-level acceptance is claimed.**
