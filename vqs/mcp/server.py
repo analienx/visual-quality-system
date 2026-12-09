@@ -180,6 +180,10 @@ def _dispatch_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             except ValueError as exc:
                 return pipeline.blocked_envelope("vqs.run", [str(exc)])
         return run_workflow(config=config, **run_params)
+    if name == "vqs_xray":
+        from vqs.xray import xray_report
+
+        return xray_report(arguments["report_dir"], baseline=arguments.get("baseline"))
     if name == "vqs_design":
         from vqs.design import run_design
 

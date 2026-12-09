@@ -1361,6 +1361,17 @@ def _main(argv: list[str] | None = None) -> int:
     plan_cap_cmd.add_argument("--desktop-version", default=None)
     plan_cap_cmd.add_argument("--data-snapshot-sha256", default=None)
     plan_cap_cmd.add_argument("--viewport", default=None)
+    xray_cmd = commands.add_parser(
+        "xray",
+        help="Fast whole-report PBIR X-ray: layout, cross-page style/color drift, table widths, and changed pages",
+    )
+    xray_cmd.add_argument("report", type=Path, help="Local .pbip, project root, or enhanced *.Report folder")
+    xray_cmd.add_argument("--baseline", type=Path, default=None,
+                          help="Optional baseline report for exact changed_pages targeted recapture diff")
+    xray_cmd.add_argument("--format", choices=("markdown", "json"), default="markdown",
+                          help="Output format (default: markdown)")
+    xray_cmd.add_argument("--out", type=Path, default=None,
+                          help="Write X-ray output to file instead of stdout")
     design_cmd = commands.add_parser("design", help="Compact source story/quality review and disposable design repair")
     design_cmd.add_argument("report", type=Path, help="Local PBIP or enhanced Report folder")
     design_cmd.add_argument("--out", type=Path, required=True, help="New private result directory")
@@ -1779,6 +1790,16 @@ def _main(argv: list[str] | None = None) -> int:
                         args.viewport)
     if args.command == "plan-capture":
         return _plan_capture(args)
+    if args.command == "xray":
+        from vqs.xray import main_xray
+
+        _payload, text, rc = main_xray(args.report, baseline=args.baseline, fmt=args.format)
+        if args.out is not None:
+            args.out.parent.mkdir(parents=True, exist_ok=True)
+            args.out.write_text(text, encoding="utf-8")
+        else:
+            print(text, end="" if text.endswith("\n") else "\n")
+        return rc
     if args.command == "design":
         from vqs.design import _bytes, run_design
 

@@ -36,7 +36,8 @@ POLICY_SCHEMA = "vqs.spacing-policy/1"
 _DECORATIVE = frozenset({
     "shape", "basicshape", "line", "image", "rectangle", "ellipse", "visualgroup",
 })
-_CARD_TYPES = frozenset({"card", "cardvisual", "multirowcard", "kpi", "newcard"})
+_CARD_TYPES = frozenset({"card", "cardvisual", "kpi", "newcard"})
+_MULTI_ROW_CARD_TYPES = frozenset({"multirowcard", "multirowcardvisual"})
 _TABLE_TYPES = frozenset({"table", "tableex", "matrix", "pivottable"})
 _SLICER_TYPES = frozenset({"slicer"})
 _POLICY_NUMERIC_KEYS = frozenset({
@@ -78,6 +79,8 @@ def _role(visual_type: Any) -> str:
         return "decorative"
     if kind in _CARD_TYPES:
         return "card"
+    if kind in _MULTI_ROW_CARD_TYPES:
+        return "multi_row_card"
     if kind in _TABLE_TYPES:
         return "table"
     if kind in _SLICER_TYPES:
@@ -418,7 +421,7 @@ def _check_outer_layout(
             for it in band:
                 by_role[it["role"]].append(it)
             for role, peers in by_role.items():
-                if len(peers) < 2 or role not in ("card", "chart", "table"):
+                if len(peers) < 2 or role not in ("card", "multi_row_card", "chart", "table"):
                     continue
                 heights = [float(p["rect"]["height"]) for p in peers]
                 widths = [float(p["rect"]["width"]) for p in peers]
@@ -481,6 +484,14 @@ def _check_outer_layout(
             cband.sort(key=lambda it: it["rect"]["y"])
             vgaps: list[tuple[str, str, float]] = []
             for top_it, bot_it in pairwise(cband):
+                if (
+                    isinstance(top_it.get("type"), str)
+                    and isinstance(bot_it.get("type"), str)
+                    and top_it["type"].casefold() == "textbox"
+                    and bot_it["type"].casefold() == "textbox"
+                ):
+                    # Stacked title + subtitle textboxes intentionally abut (0px gap).
+                    continue
                 if (_boxes_overlap(top_it["rect"], bot_it["rect"])
                         or _overlap_1d(top_it["rect"]["x"], top_it["rect"]["right"],
                                        bot_it["rect"]["x"], bot_it["rect"]["right"]) <= 0):
@@ -579,8 +590,10 @@ def _check_internal_padding(
                             measured={"side": side, "declared_px": val, "limit_px": min_pad},
                             remediation_hint=f"Set visualContainerObjects.padding.{side} to at least {min_pad:.0f}px.",
                         ))
-            elif (it["border_shown"] is True or it["background_shown"] is True) and any(
-                val == 0.0 for val in declared.values()
+            elif (
+                it["role"] != "slicer"
+                and (it["border_shown"] is True or it["background_shown"] is True)
+                and any(val == 0.0 for val in declared.values())
             ):
                 zero_sides = sorted(side for side, val in declared.items() if val == 0.0)
                 findings.append(_finding(
@@ -642,7 +655,7 @@ def _check_design_system_drift(
 
     by_role: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for it in items:
-        if it["role"] in ("card", "chart", "table", "slicer"):
+        if it["role"] in ("card", "multi_row_card", "chart", "table", "slicer"):
             by_role[it["role"]].append(it)
 
     tracked_attrs = (

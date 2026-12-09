@@ -277,3 +277,97 @@ def test_malformed_spacing_inputs_and_unbound_policy_fail_closed():
         audit_spacing([], policy={"schema": POLICY_SCHEMA, "rules": {"unknown_rule": 5}})
     res_unknown = audit_spacing([{"page": "p1", "width": 0, "height": 720, "visuals": []}])
     assert res_unknown["status"] == "unknown"
+
+
+def test_stacked_title_subtitle_textboxes_exempt_while_textbox_to_card_collision_flags():
+    # Stacked Title + Subtitle textboxes at 0px gap followed by 16px gutters below -> clean!
+    clean_header = [{
+        "page": "p1", "width": 1280, "height": 720,
+        "visuals": [
+            _visual("Title_1", "textbox", 24, 24, 608, 42),
+            _visual("Subtitle", "textbox", 24, 66, 608, 34),
+            _visual("c1", "card", 24, 116, 296, 96),
+            _visual("ch1", "clusteredColumnChart", 24, 228, 608, 226),
+            _visual("ch2", "clusteredBarChart", 24, 470, 608, 226),
+        ],
+    }]
+    res_clean = audit_spacing(clean_header)
+    assert res_clean["status"] == "clean"
+    assert res_clean["findings"] == []
+
+    # Negative control: Subtitle touching KPI card at 0px MUST still flag tight_visual_gutter.
+    colliding = [{
+        "page": "p1", "width": 1280, "height": 720,
+        "visuals": [
+            _visual("Title_1", "textbox", 24, 16, 608, 56),
+            _visual("Subtitle", "textbox", 24, 72, 608, 32),
+            _visual("c1", "card", 24, 104, 296, 96),
+        ],
+    }]
+    res_bad = audit_spacing(colliding)
+    tight = [f for f in res_bad["findings"] if f["subtype"] == "tight_visual_gutter"]
+    assert len(tight) == 1
+    assert tight[0]["visual_id"] == "c1"
+
+
+def test_slicer_zero_padding_exempt_by_default_but_chart_and_explicit_policy_enforce():
+    pages = [{
+        "page": "p1", "width": 1280, "height": 720,
+        "visuals": [
+            _visual(
+                "s1", "slicer", 960, 24, 296, 76,
+                border_shown=True,
+                padding={"top": 0, "right": 0, "bottom": 0, "left": 0},
+            ),
+        ],
+    }]
+    # Default heuristic: dropdown slicer with 0px container padding is clean.
+    res_default = audit_spacing(pages)
+    assert res_default["status"] == "clean"
+    assert res_default["findings"] == []
+
+    # Explicit policy still enforces min_container_padding on slicers.
+    policy = {"schema": POLICY_SCHEMA, "source_sha256": "c" * 64, "rules": {"min_container_padding": 4}}
+    res_policy = audit_spacing(pages, source_sha256="c" * 64, policy=policy)
+    assert res_policy["status"] == "fail"
+    assert any(f["subtype"] == "declared_padding_below_minimum" for f in res_policy["findings"])
+
+    # Framed chart with 0px padding MUST still flag zero_framed_padding.
+    chart_page = [{
+        "page": "p1", "width": 1280, "height": 720,
+        "visuals": [
+            _visual(
+                "ch1", "clusteredBarChart", 24, 24, 500, 300,
+                border_shown=True,
+                padding={"top": 0, "right": 0, "bottom": 0, "left": 0},
+            ),
+        ],
+    }]
+    assert any(f["subtype"] == "zero_framed_padding" for f in audit_spacing(chart_page)["findings"])
+
+
+def test_multirowcard_isolated_from_single_value_kpi_card_peers():
+    pages = [{
+        "page": "p1", "width": 1280, "height": 720,
+        "visuals": [
+            _visual("c1", "card", 24, 104, 296, 96, title_font_size=12, border_radius=12),
+            _visual("c2", "card", 336, 104, 296, 96, title_font_size=12, border_radius=12),
+            _visual("c3", "card", 648, 104, 296, 96, title_font_size=12, border_radius=12),
+            _visual("c4", "card", 960, 104, 296, 96, title_font_size=12, border_radius=12),
+            _visual("mrc1", "multiRowCard", 24, 468, 400, 228, title_font_size=14, border_radius=8),
+        ],
+    }]
+    res = audit_spacing(pages)
+    assert res["status"] == "clean"
+    assert res["findings"] == []
+
+    # Three multiRowCards with genuine inconsistency among themselves still flag.
+    mrc_drift = [{
+        "page": "p1", "width": 1280, "height": 720,
+        "visuals": [
+            _visual("m1", "multiRowCard", 24, 24, 380, 200, title_font_size=14),
+            _visual("m2", "multiRowCard", 424, 24, 380, 200, title_font_size=14),
+            _visual("m3", "multiRowCard", 824, 24, 380, 200, title_font_size=18),
+        ],
+    }]
+    assert any(f["subtype"] == "inconsistent_title_font_size" for f in audit_spacing(mrc_drift)["findings"])
