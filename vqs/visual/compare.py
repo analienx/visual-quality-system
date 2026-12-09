@@ -923,10 +923,9 @@ def _observed_quality_delta(page, base, cand, entry, base_rects, cand_rects,
                     for side in ("top", "right", "bottom", "left")
                     if side in before_insets and side in after_insets
                 }
-            for key, found in (("table_scroll_thumb_before", results[0]), ("table_scroll_thumb_after", results[1])):
-                thumb = found.get("metrics", {}).get("table_scroll_thumb")
-                if thumb is not None:
-                    extra[key] = thumb
+            thumb = results[1].get("metrics", {}).get("table_scroll_thumb")
+            if thumb is not None:
+                extra["table_scroll_thumb_after"] = thumb
             gap = results[1].get("metrics", {}).get("title_to_body_gap_fraction")
             if type(gap) in (int, float) and math.isfinite(gap) and gap >= 0:
                 extra["title_body_gap_px_after"] = round(gap * dims[1][1])
@@ -949,7 +948,7 @@ def _compare_renders(baseline_renders: str | Path, candidate_renders: str | Path
                     candidate_report: str | Path,
                     margin: int = 0, owned_candidate=False, owned_baseline=False,
                     source_improved=False, parent_bundle_dirs=None,
-                    _observed_pages=None, tolerance=None) -> tuple[dict,dict]:
+                    _observed_pages=None, tolerance=None, targets=None) -> tuple[dict,dict]:
     """Locate pixel differences in two source-bound captures.
 
     ``margin`` dilates each edited visual's rectangle by that many canvas
@@ -1147,8 +1146,12 @@ def _compare_renders(baseline_renders: str | Path, candidate_renders: str | Path
     # result pointing at stale evidence. Recheck the complete inventories.
     _capture_files(baseline_renders, base_manifest, set(b_inventory), "baseline")
     _capture_files(candidate_renders, cand_manifest, set(c_inventory), "candidate")
+    target_outcomes = None
+    if targets is not None:
+        from .candidate import trial_target_outcomes
+        target_outcomes = trial_target_outcomes(list(targets), observations)
     decision = select_candidate(scope,page_results,observations,controlled,
-                                source_improved=source_improved)
+                                source_improved=source_improved, target_outcomes=target_outcomes)
     verdict = "blocked"
     result = {
         "schema": SCHEMA,
@@ -1172,7 +1175,7 @@ def _compare_renders(baseline_renders: str | Path, candidate_renders: str | Path
 
 
     return result, {"decision": decision, "scope": scope, "controlled_context": controlled,
-                    "observations": observations}
+                    "observations": observations, "target_outcomes": target_outcomes}
 
 
 def compare_renders(baseline_renders: str | Path, candidate_renders: str | Path,

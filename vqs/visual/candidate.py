@@ -305,7 +305,7 @@ def controlled_context(base: dict, candidate: dict, pages: list[str], touched: s
 
 
 def select_candidate(scope: dict, pages: list[dict], observations: list[dict], controlled: bool,
-                     *, source_improved=False) -> dict:
+                     *, source_improved=False, target_outcomes=None) -> dict:
     """Choose the next review action; never grant acceptance or promotion."""
     def action(name, reason):
         return {"action":name,"reason":reason}
@@ -315,12 +315,19 @@ def select_candidate(scope: dict, pages: list[dict], observations: list[dict], c
         return action("hold_candidate", scope["reason"])
     if not controlled:
         return action("hold_candidate", "data/default-state comparison receipts incomplete or inconsistent")
-    return select_observed_candidate(scope, pages, observations, source_improved=source_improved)
+    return select_observed_candidate(scope, pages, observations, source_improved=source_improved,
+                                     target_outcomes=target_outcomes)
 
 
 def select_observed_candidate(scope: dict, pages: list[dict], observations: list[dict],
-                              *, source_improved=False) -> dict:
-    """Rank observed pixels only; caller separately establishes authority."""
+                              *, source_improved=False, target_outcomes=None) -> dict:
+    """Rank observed pixels only; caller separately establishes authority.
+
+    ``target_outcomes`` (render-guided trials, see trial_target_outcomes)
+    decide benefit on their own once every guard above has passed: all
+    targets measurably improved is positive evidence; any other outcome
+    holds, whatever else improved.
+    """
     def action(name, reason):
         return {"action":name,"reason":reason}
     if scope["status"] in ("protected_change", "regression"):
@@ -353,19 +360,16 @@ def select_observed_candidate(scope: dict, pages: list[dict], observations: list
     required = {tuple(v) for v in scope["visuals"] if v[0] not in identical_pages}
     if not required<=measured or any(o["status"]=="unmeasured" for o in observations):
         return action("hold_candidate", "affected visual coverage incomplete")
+    if target_outcomes is not None:
+        if target_outcomes and all(o.get("improved") is True for o in target_outcomes):
+            return action("prefer_candidate_for_review",
+                          "render-guided trial targets measurably improved without observed regression")
+        return action("hold_candidate", "render-guided trial did not measurably improve its target")
     if any(o.get("cleared",0) or o.get("reduced",0) for o in observations):
         return action("prefer_candidate_for_review", "measured defects reduced without observed regression")
     if source_improved:
         return action("prefer_candidate_for_review", "source design defects reduced without observed rendered regression")
     return action("hold_candidate", "pixels changed but measured quality benefit is unproven")
-
-
-# Minimum rise of the thumb/track ratio that counts as more capacity.
-CAPACITY_RATIO_STEP = 0.02
-
-
-def _ratio(thumb):
-    return thumb.get("thumb_track_ratio") if isinstance(thumb, dict) else None
 
 
 def trial_target_outcomes(targets: list[dict], observations: list[dict]) -> list[dict]:
@@ -402,26 +406,6 @@ def trial_target_outcomes(targets: list[dict], observations: list[dict]) -> list
                 out["reason"] = "inset grew" if grew else "inset did not grow beyond placement slack"
             else:
                 out["reason"] = "inset not measured on the target side in both frames"
-        elif target.get("kind") == "table_capacity" and target.get("axis") == "vertical":
-            before, after = obs.get("table_scroll_thumb_before"), obs.get("table_scroll_thumb_after")
-            gaps = [obs[k].get("bottom") if isinstance(obs.get(k), dict) else None
-                    for k in ("insets_px_before", "insets_px_after")]
-            if type(_ratio(before)) not in (int, float):
-                out["reason"] = "no measured thumb before the trial"
-            elif after is not None:
-                if type(_ratio(after)) not in (int, float):
-                    out["reason"] = "after-trial thumb malformed"
-                else:
-                    gain = _ratio(after) - _ratio(before)
-                    out.update(ratio_before=_ratio(before), ratio_after=_ratio(after),
-                               improved=gain >= CAPACITY_RATIO_STEP)
-                    out["reason"] = "thumb/track ratio rose" if out["improved"] else "ratio did not rise"
-            elif all(type(g) is int for g in gaps) and gaps[1] - gaps[0] > DESKTOP_PLACEMENT_PX:
-                # No thumb AND content now ends above the bottom border.
-                out.update(ratio_before=_ratio(before), bottom_gap_px=gaps, improved=True,
-                           reason="no thumb and measured bottom gap grew")
-            else:
-                out["reason"] = "no thumb detected but no positive evidence the rows fit"
         else:
             out["reason"] = "unsupported target"
         outcomes.append(out)

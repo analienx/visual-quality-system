@@ -609,7 +609,7 @@ class RenderSession:
                                             parent_bundle_dirs=ancestors,
                                             margin=DESIGN_EDGE_MARGIN_PX,
                                             tolerance=DESIGN_UNEDITED_TOLERANCE,
-                                            _observed_pages=selected)
+                                            _observed_pages=selected,targets=targets)
             if (source_digest(self.original)!=self.original_sha
                     or source_digest(self.report)!=self.sha or source_digest(candidate)!=sha):
                 raise ValueError("source changed during rendered comparison")
@@ -655,7 +655,7 @@ class RenderSession:
                 # Scoped pixel guidance does not establish analytical parity.
                 observed = select_observed_candidate(
                     details["scope"], result["pages"], observations,
-                    source_improved=source_improved)
+                    source_improved=source_improved, target_outcomes=details["target_outcomes"])
                 attempt["scoped_review"]["pixel_recommendation"] = observed
                 action = {
                     "retain_baseline": "retain_baseline",
@@ -678,7 +678,7 @@ class RenderSession:
                     raise ValueError("candidate exact-snapshot context differs")
                 observed=select_observed_candidate(
                     details["scope"],result["pages"],details["observations"],
-                    source_improved=source_improved)
+                    source_improved=source_improved,target_outcomes=details["target_outcomes"])
                 details["decision"]={
                     "action":observed["action"],
                     "reason":observed["reason"]+"; unobserved pages not rendered (full-report equivalence unproven)",
@@ -696,14 +696,8 @@ class RenderSession:
                     "Unobserved pages were not rendered; full-report equivalence, visual queries and "
                     "interaction parity remain unproven. "
                     f"Design next action: {observed['action']}; {observed['reason']}. No acceptance or promotion.")
-            if targets is not None:
-                from .visual.candidate import trial_target_outcomes
-                outcomes=trial_target_outcomes(list(targets),details["observations"])
-                attempt["target_outcomes"]=outcomes
-                if details["decision"]["action"]=="prefer_candidate_for_review" and (
-                        not outcomes or not all(o["improved"] for o in outcomes)):
-                    details["decision"]={"action":"hold_candidate",
-                                         "reason":"render-guided trial did not measurably improve its target"}
+            if details["target_outcomes"] is not None:
+                attempt["target_outcomes"]=details["target_outcomes"]
             if partial:
                 attempt.update(observation=bundle.relative_to(self.out).as_posix(),
                                observation_sha256=info["observation_sha256"])

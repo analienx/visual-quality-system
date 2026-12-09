@@ -112,6 +112,20 @@ def test_cache_belongs_to_one_run_and_is_freed_even_on_error(tmp_path):
         assert evidence._decode_png(a) is not outer
 
 
+def test_replacing_a_key_drops_the_old_identity_mapping():
+    # Re-review R9b: two equal buffers stored under one key (a concurrent
+    # duplicate miss) must leave exactly one object referenced.
+    first, second = (8, 8, 3, bytes(4)), (8, 8, 3, bytearray(4))
+    with evidence.decode_cache_scope():
+        evidence._cache_put(("png", "d"), first, 4, "d")
+        evidence._cache_put(("png", "d"), second, 4, "d")
+        cache = evidence._RUN_CACHE.get()
+        assert list(cache.digest_by_id) == [id(second[3])]
+        assert evidence.decode_cache_stats()["retained_bytes"] == 4
+        assert evidence._file_digest_of(first[3]) is None
+        assert evidence._file_digest_of(second[3]) == "d"
+
+
 def test_corrupt_file_is_never_cached(tmp_path):
     bad = tmp_path / "bad.png"
     data = bytearray(_png(4, 4, 5))

@@ -292,8 +292,11 @@ def _cache_put(key: tuple, value, size: int, digest: str | None = None) -> None:
         if size > cache.budget:  # admission: never hold more than the budget
             cache.stats["rejected"] += 1
             return
-        if key in cache.entries:
-            cache.retained -= cache.entries.pop(key)[1]
+        if key in cache.entries:  # a concurrent duplicate miss: drop the old object fully
+            old_value, old_size = cache.entries.pop(key)
+            cache.retained -= old_size
+            if key[0] == "png":
+                cache.digest_by_id.pop(id(old_value[3]), None)
         cache.entries[key] = (value, size)
         cache.retained += size
         if digest is not None:

@@ -196,17 +196,17 @@ def _residual_obs(thumb=None, signals=(), status="unchanged"):
         **({"table_scroll_thumb": thumb} if thumb else {})}}
 
 
-def test_near_fitting_table_gets_one_measured_capacity_trial(tmp_path):
+def test_near_fitting_table_is_advisory_only_with_its_measured_need(tmp_path):
+    # #215 re-review R6b: the thumb detector cannot prove a thumb or its
+    # disappearance, so table capacity never drives an automatic resize.
     report = _table_report(tmp_path)
     spacing = {**_spacing(report, {}), "observations": [_residual_obs(_thumb(0.8))]}
     plan = build_design_plan(report, _rendered_spacing=spacing)
-    # 200 px track at 80% visible hides 50 screenshot px = 25 report px, + 4 slack.
-    (trial,) = plan["render_guided_trials"]
-    assert trial["side"] == "bottom" and trial["growth_pbir"] == 29
-    assert trial["basis"] == "single_frame_residual" and trial["thumb_track_ratio"] == 0.8
-    op = plan["plan"]["operations"][-1]
-    assert op["path"] == ["position", "height"] and (op["old"], op["value"]) == (120, 149)
-    assert [i["cls"] for i in plan["rendered_spacing"]] == ["table_capacity_overflow"]
+    assert not plan.get("render_guided_trials")
+    assert not any(op["path"] == ["position", "height"] for op in plan["plan"]["operations"])
+    (item,) = plan["rendered_spacing"]
+    # 200 px track at an estimated 80% hides ~50 screenshot px.
+    assert (item["cls"], item["action"], item["px"]) == ("table_capacity_overflow", "advisory_review", 50)
 
 
 @pytest.mark.parametrize("case", ["intentional", "horizontal_only", "no_room", "card", "unknown_residual",
@@ -233,8 +233,6 @@ def test_capacity_trial_negative_controls(tmp_path, case):
                 "horizontal_only": ["table_horizontal_overflow"],
                 "no_room": ["table_capacity_overflow"]}.get(case, [])
     assert classes == expected
-    if case == "no_room":
-        assert any(h.get("subtype") == "render_table_capacity" for h in plan["held"])
 
 
 def test_preserved_crop_residual_insets_are_classified_once():

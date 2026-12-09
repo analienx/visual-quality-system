@@ -406,8 +406,7 @@ def _extend_render_trials(pages, documents, built, rendered):
     return _merge_trials(built, additions, edits, trials)
 
 
-def _bounded_trial(page, doc, pid, vid, side, reason, additions, edits, trials, built, evidence,
-                   amounts=(8, 4), subtype="render_edge_contact"):
+def _bounded_trial(page, doc, pid, vid, side, reason, additions, edits, trials, built, evidence):
     """One reversible enlargement on the given side, or a held reason."""
     coords = {v["visual"]: _rect(v.get("position")) for v in page["visuals"]}
     if (vid not in coords or any(r is None for r in coords.values())
@@ -419,7 +418,7 @@ def _bounded_trial(page, doc, pid, vid, side, reason, additions, edits, trials, 
         return False
     # Edge contact: a fixed PBIR step, not a measurement of clipped content
     # (larger first). Capacity: one measured amount.
-    for amount in amounts:
+    for amount in (8, 4):
         trial = copy.deepcopy(coords)
         rect = trial[vid]
         rect[dim] = old[dim] + amount
@@ -455,12 +454,11 @@ def _bounded_trial(page, doc, pid, vid, side, reason, additions, edits, trials, 
                           "path": op["path"], "old": op["old"], "new": op["value"],
                           "basis": "advisory", "reason": reason})
         # The defect this trial must measurably improve to be preferred.
-        target = ({"kind": "table_capacity", "axis": "vertical"} if subtype == "render_table_capacity"
-                  else {"kind": "edge_contact", "side": side})
+        target = {"kind": "edge_contact", "side": side}
         trials.append({"page": pid, "visual": vid, "side": side, "target": target,
                        "growth_pbir": amount, **evidence, "status": "render_required"})
         return True
-    built["held"].append({"page": pid, "visual": vid, "subtype": subtype,
+    built["held"].append({"page": pid, "visual": vid, "subtype": "render_edge_contact",
                           "reason": "No bounded enlargement preserves whole-page source geometry"})
     return False
 
@@ -482,17 +480,19 @@ _SPACING_ACTIONS = {
     "plot_area_margin": "hold_not_settable_in_pbir",
     "renderer_padding_not_effective": "hold_no_further_padding_ops",
     "title_body_gap": "advisory_review",
-    "table_capacity_overflow": "measured_enlargement_trial",
+    "table_capacity_overflow": "advisory_review",
     "table_capacity_advisory": "advisory_review",
     "table_horizontal_overflow": "advisory_review",
 }
 
-# Trial only near-fitting tables: estimated thumb/track ratio >= this. It is
-# a scrollbar estimate, not a row count; below it the overflow is advisory
-# (no automatic trial), which says nothing about designer intent.
+# Near-fitting tables: estimated thumb/track ratio >= this. It is a
+# scrollbar estimate, not a row count, and says nothing about intent.
+# shortcut: table capacity is advisory only (no automatic enlargement
+# trial): the thumb detector cannot tell a thumb from thumb-shaped content
+# nor prove a vanished thumb means the rows fit (#215 re-review R6b).
+# Upgrade when a present/absent/unknown scroll state is independently
+# corroborated by row/track capacity.
 CAPACITY_MIN_THUMB_TRACK_RATIO = 0.75
-# Report px added past the measured need: one partial row of rounding.
-CAPACITY_SLACK_PBIR = 4
 
 
 def _table_capacity(obs):
@@ -667,7 +667,7 @@ def _extend_observed_trials(pages, documents, built, spacing):
         found = _table_capacity(obs)
         if found is None:
             continue
-        pid, vid, thumb, crop, horizontal, basis = found
+        pid, vid, thumb, _crop, horizontal, basis = found
         page, doc = by_page.get(pid), documents.get((pid, vid))
         if page is None or not isinstance(doc, dict):
             continue
@@ -691,18 +691,6 @@ def _extend_observed_trials(pages, documents, built, spacing):
             continue
         items.append({**item, "cls": "table_capacity_overflow",
                       "action": _SPACING_ACTIONS["table_capacity_overflow"]})
-        if len(trials) >= 8 or pid in busy or (pid, vid) in stuck or (
-                not all(_finite(page.get(d)) and page[d] > 0 for d in ("width", "height"))
-                or any(v.get("parent_group") or v.get("geometry_error") for v in page["visuals"])):
-            continue
-        amount = -(-need_px // crop[1]) + CAPACITY_SLACK_PBIR  # ceil, report px
-        reason = (f"Observed vertical scroll, estimated thumb/track ratio {fraction:.0%}: "
-                  f"measured +{int(amount)} px height trial; render required")
-        if _bounded_trial(page, doc, pid, vid, "bottom", reason, additions, edits, trials, built,
-                          {"observation_sha256": spacing.get("observation_sha256"),
-                           "thumb_track_ratio": fraction, "basis": basis},
-                          amounts=(int(amount),), subtype="render_table_capacity"):
-            busy.add(pid)
     return _merge_trials(built, additions, edits, trials)
 
 

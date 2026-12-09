@@ -543,19 +543,18 @@ def test_continuation_touching_an_unobserved_page_is_held_without_screenshots(tm
     assert session.report == first
 
 
-def test_trial_whose_target_did_not_improve_is_held_despite_source_improvement(tmp_path, monkeypatch):
-    # Review R6: a capacity trial on v1 with no measured thumb is never
-    # preferred because something else improved (source_improved=True).
+@pytest.mark.parametrize("side,source_improved,action", [
+    ("left", True, "hold_candidate"),                # target unchanged: other gains never stand in
+    ("right", False, "prefer_candidate_for_review"),  # source-neutral: the target's own gain decides
+])
+def test_trial_target_decides_through_the_full_comparison(tmp_path, monkeypatch, side, source_improved, action):
+    # Re-review R6a: through capture, comparison and selection; the note
+    # states the same final decision that the attempt records.
     _, _, session, first, second = _prepared(tmp_path, monkeypatch)
     session.compare(first, source_digest(first), source_improved=True)
-    trial = {"page": "p1", "visual": "v1", "target": {"kind": "table_capacity", "axis": "vertical"}}
-    result = session.compare(second, source_digest(second), source_improved=True, targets=[trial])
-    assert result["decision"] == {"action": "hold_candidate",
-                                  "reason": "render-guided trial did not measurably improve its target"}
-    assert result["target_outcomes"][0]["improved"] is False
-    assert session.report == first
-    # Without targets the same candidate is preferred (the binding is what holds it).
-    _, _, session, first, second = _prepared(tmp_path / "again", monkeypatch)
-    session.compare(first, source_digest(first), source_improved=True)
-    assert session.compare(second, source_digest(second), source_improved=True)["decision"]["action"] == \
-        "prefer_candidate_for_review"
+    trial = {"page": "p1", "visual": "v1", "target": {"kind": "edge_contact", "side": side}}
+    result = session.compare(second, source_digest(second), source_improved=source_improved, targets=[trial])
+    assert result["decision"]["action"] == action
+    assert result["target_outcomes"][0]["improved"] is (action == "prefer_candidate_for_review")
+    assert f"Design next action: {action};" in result["comparison"]["note"]
+    assert session.report == (second if action == "prefer_candidate_for_review" else first)
