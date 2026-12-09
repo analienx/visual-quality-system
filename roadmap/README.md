@@ -6,7 +6,11 @@ VQS helps people and their agents improve Power BI reports with source-grounded 
 
 ## Release path
 
-### v0.3.0 — current release
+### Current release
+
+See [v0.5.0 release notes](../docs/RELEASE_NOTES_v0.5.0.md) and [release history](../docs/RELEASES.md).
+
+### v0.3.0 — historical milestone
 
 **Published 1 December 2026.** Actionable `vqs triage` onboarding (WP-43),
 duplicate-analysis false-positive reduction (WP-40), independently opt-in
@@ -27,7 +31,7 @@ WP-48 [#179](https://github.com/analienx/visual-quality-system/issues/179))
 and human author pilot execution (WP-49 [#178](https://github.com/analienx/visual-quality-system/issues/178))
 remain explicitly outside the `v0.3.0` claim.
 
-### v0.2.0 — previous release
+### v0.2.0 — historical milestone
 
 **Published 18 November 2026**, from tag `v0.2.0` at
 [`af146ef`](https://github.com/analienx/visual-quality-system/commit/af146efce3a9d9fd6c9894f7f3e6f2c1cbe53d37).
@@ -48,9 +52,9 @@ The source-only v0.3.0 release does not certify native Desktop rendering, live-d
 
 ## Product direction
 
-<a href="../docs/diagrams/vqs-product-loop-mobile.svg"><img src="../docs/diagrams/vqs-product-loop-mobile.svg" alt="User and AI agent use Microsoft authoring and VQS to produce an evidenced candidate for review, or a blocked result needing a decision" width="720"></a>
+Review → Repair a copy → Optional native render and comparison → Owner review.
 
-[**Open the diagram full size**](../docs/diagrams/vqs-product-loop-mobile.svg) · [Accessible text explanation](../docs/AGENT_AUTOFIX_ARCHITECTURE.md)
+[Architecture](../docs/AGENT_AUTOFIX_ARCHITECTURE.md) · [Historical v0.2.0 workflow diagram](../docs/diagrams/vqs-product-loop-mobile.svg)
 
 VQS inspects source, proposes bounded changes, repairs a copy and verifies what it can. The owner answers design questions and decides whether to adopt. An independent reviewer assesses the evidence for acceptance. Missing evidence is blocked, not a pass.
 

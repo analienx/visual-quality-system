@@ -1,8 +1,7 @@
 """Keep the repository's product-direction diagram readable on narrow GitHub screens.
 
-The main and roadmap READMEs deliberately use a fixed-aspect, vertical SVG
-rather than Mermaid: GitHub Mermaid's fit-to-screen canvas was illegible on
-320-390px mobile screens. The SVG is vector and stays editable in Git.
+The historical diagram is retained as a vector reference; the public
+landing page uses a short text workflow instead of obsolete artwork.
 """
 from pathlib import Path
 from xml.etree import ElementTree as ET
@@ -37,10 +36,10 @@ def test_product_diagram_is_mobile_first_and_valid_svg() -> None:
             assert x + len(rendered) * size * 0.55 < width, rendered
 
 
-def test_public_entry_points_use_the_mobile_diagram_not_mermaid() -> None:
+def test_public_entry_points_keep_historical_diagram_out_of_landing_page() -> None:
     root_readme = (ROOT / "README.md").read_text(encoding="utf-8")
     roadmap = (ROOT / "roadmap" / "README.md").read_text(encoding="utf-8")
-    assert 'src="docs/diagrams/vqs-product-loop-mobile.svg"' in root_readme
-    assert 'src="../docs/diagrams/vqs-product-loop-mobile.svg"' in roadmap
-    assert "```mermaid" not in root_readme.split("## How VQS works", 1)[1].split("## Verified reference report", 1)[0]
+    assert "vqs-product-loop-mobile.svg" not in root_readme
+    assert "[Historical v0.2.0 workflow diagram](../docs/diagrams/vqs-product-loop-mobile.svg)" in roadmap
+    assert "```mermaid" not in root_readme.split("## How VQS works", 1)[1].split("## Real Power BI showcase", 1)[0]
     assert "```mermaid" not in roadmap.split("## Product direction", 1)[1].split("## Release path", 1)[0]

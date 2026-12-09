@@ -63,19 +63,20 @@ def test_all_14_families_have_real_color_and_control_swatches() -> None:
         assert "Reporting year" in s and "Selected" in s
 
 
-def test_homepage_shows_only_curated_seven_and_gallery_has_all_14() -> None:
+def test_homepage_links_complete_gallery_without_embedding_theme_grid() -> None:
     readme=(ROOT/"README.md").read_text(encoding="utf-8")
     gallery=(ROOT/"docs/REAL_THEME_SHOWCASE.md").read_text(encoding="utf-8")
     library=(ROOT/"docs/APPROVED_THEME_LIBRARY.md").read_text(encoding="utf-8")
     for slug in SLUGS:
         for mode in ("light","dark"):
             uri=f"docs/images/adaptive-showcase/{slug}-{mode}/executive-overview.webp"
-            assert (uri in readme)==(slug in FEATURED),(slug,mode)
+            assert uri not in readme,(slug,mode)
             for page in PUBLISHED:
                 assert f"{slug}-{mode}/{page}.webp" in gallery
             assert f"{slug}-{mode}.svg" in library
     assert "28 Light/Dark variants" in gallery
-    assert "none is a simulated dashboard" in readme
+    assert "docs/REAL_THEME_SHOWCASE.md" in readme
+    assert "There are no generated dashboard mockups" in gallery
     assert "14 families" in library and "dropdown" in library
-    assert "docs/THEME_GALLERY.md" in readme
+    assert (ROOT/"docs/THEME_GALLERY.md").is_file()
     assert (ROOT/"docs/README.md").is_file()

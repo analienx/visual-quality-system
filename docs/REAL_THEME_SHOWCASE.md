@@ -1,12 +1,10 @@
 # All 14 Power BI themes — real Desktop gallery
 
 **14 approved families · 28 Light/Dark variants · 56 real report screenshots.**
-The seven-feature homepage is intentionally curated; this page is the complete
-collection, with both an Executive and a Products & Brands screenshot for
-every theme. All versions come from one identical synthetic Contoso report.
+This gallery contains an Executive and a Products & Brands screenshot for every theme. All versions come from one identical synthetic Contoso report.
 There are no generated dashboard mockups or counterfeit report images. **These are historical, source-bound theme candidates, not renders from the later final Contoso pilot.** See the [separate five-page native-verified reference report](VERIFIED_CONTOSO_SHOWCASE.md), with its own matching PBIP, hashes and original screenshots.
 
-[Back to curated homepage](../README.md#real-power-bi-showcase) ·
+[Back to VQS](../README.md#real-power-bi-showcase) ·
 [Palette and dropdown-control colors](APPROVED_THEME_LIBRARY.md) ·
 [Exact candidate and image hashes](images/adaptive-showcase/PROVENANCE.json)
 
