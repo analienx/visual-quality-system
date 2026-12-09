@@ -100,10 +100,12 @@ def test_premium_homepage_has_working_agent_navigation_and_real_theme_gallery():
     gallery = readme.split("## Real Power BI showcase", 1)[1]
     assert "docs/REAL_THEME_SHOWCASE.md" in gallery
     assert "docs/VERIFIED_CONTOSO_SHOWCASE.md" in gallery
-    assert (ROOT / "docs/media/contoso-verified/executive-overview.webp").is_file()
-    assert "docs/media/contoso-verified/executive-overview.webp" in readme
-    assert readme.count("docs/images/adaptive-showcase/organic-palette-") == 4
-    assert readme.count("docs/images/adaptive-showcase/") == 4
+    assert (ROOT / "docs/images/adaptive-showcase/organic-palette-dark/executive-overview.webp").is_file()
+    assert "docs/media/contoso-verified/executive-overview.webp" not in readme
+    assert "sunny-palette" not in readme
+    assert readme.count("docs/images/adaptive-showcase/organic-palette-") == 5
+    adaptive_images = re.findall(r"docs/images/adaptive-showcase/[^)\s\"']+\.webp", readme)
+    assert len(adaptive_images) == 5 and all("organic-palette-" in p for p in adaptive_images)
 
     # Verify both Markdown and HTML targets, not merely displayed link labels.
     markdown_targets = re.findall(r"]\(([^)]+)\)", readme)

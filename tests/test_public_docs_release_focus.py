@@ -45,7 +45,10 @@ def test_homepage_preserves_featured_actual_report_gallery() -> None:
     assert "## Real Power BI showcase" in readme
     assert "docs/REAL_THEME_SHOWCASE.md" in readme
     assert "docs/VERIFIED_CONTOSO_SHOWCASE.md" in readme
-    assert "docs/media/contoso-verified/executive-overview.webp" in readme
+    assert "docs/images/adaptive-showcase/organic-palette-dark/executive-overview.webp" in readme
+    assert "docs/media/contoso-verified/executive-overview.webp" not in readme
+    assert "sunny-palette" not in readme
+    assert "\u2014" not in readme and "\u2013" not in readme
     assert "vqs-product-loop-mobile.svg" not in readme
     assert "vqs-brand.svg" not in readme
 
