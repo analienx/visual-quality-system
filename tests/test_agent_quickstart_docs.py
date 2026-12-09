@@ -102,7 +102,8 @@ def test_premium_homepage_has_working_agent_navigation_and_real_theme_gallery():
     assert "docs/VERIFIED_CONTOSO_SHOWCASE.md" in gallery
     assert (ROOT / "docs/media/contoso-verified/executive-overview.webp").is_file()
     assert "docs/media/contoso-verified/executive-overview.webp" in readme
-    assert "docs/images/adaptive-showcase/" not in readme
+    assert readme.count("docs/images/adaptive-showcase/organic-palette-") == 4
+    assert readme.count("docs/images/adaptive-showcase/") == 4
 
     # Verify both Markdown and HTML targets, not merely displayed link labels.
     markdown_targets = re.findall(r"]\(([^)]+)\)", readme)

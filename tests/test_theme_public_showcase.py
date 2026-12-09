@@ -63,15 +63,15 @@ def test_all_14_families_have_real_color_and_control_swatches() -> None:
         assert "Reporting year" in s and "Selected" in s
 
 
-def test_homepage_links_complete_gallery_without_embedding_theme_grid() -> None:
+def test_homepage_features_organic_and_links_complete_gallery() -> None:
     readme=(ROOT/"README.md").read_text(encoding="utf-8")
     gallery=(ROOT/"docs/REAL_THEME_SHOWCASE.md").read_text(encoding="utf-8")
     library=(ROOT/"docs/APPROVED_THEME_LIBRARY.md").read_text(encoding="utf-8")
     for slug in SLUGS:
         for mode in ("light","dark"):
-            uri=f"docs/images/adaptive-showcase/{slug}-{mode}/executive-overview.webp"
-            assert uri not in readme,(slug,mode)
             for page in PUBLISHED:
+                uri=f"docs/images/adaptive-showcase/{slug}-{mode}/{page}.webp"
+                assert (uri in readme)==(slug=="organic-palette"),(slug,mode,page)
                 assert f"{slug}-{mode}/{page}.webp" in gallery
             assert f"{slug}-{mode}.svg" in library
     assert "28 Light/Dark variants" in gallery

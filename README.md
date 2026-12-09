@@ -18,6 +18,14 @@ VQS reviews visual storytelling and report quality, repairs supported defects on
 - **Repair:** apply supported changes to a copy and verify the source and rendered differences.
 - **Review:** return compact, actionable findings for the agent, with detailed evidence kept locally.
 
+## Why not just use a powerful AI model?
+
+A capable model can design and repair a Power BI report. The hard part is knowing whether its changes actually worked.
+
+VQS gives the agent **measurements instead of guesses**: precise geometry and pixel checks, validated PBIR edits, before/after evidence and regression guards. It handles repetitive inspection and rendering locally, so the agent can spend its reasoning budget on business meaning and design decisions rather than repeatedly reading report files and screenshots.
+
+Use any agent you like. VQS is its quality and repair toolkit, not another AI model.
+
 ## Quickstart
 
 Python 3.11+. [Download the wheel and verify its checksum](https://github.com/analienx/visual-quality-system/releases/latest).
@@ -38,6 +46,13 @@ Review → Repair a copy → Render affected pages → Compare → Review again
 The original report stays untouched unless the owner explicitly adopts a candidate. Missing evidence is reported, not treated as a pass. [Capabilities and limits](docs/CAPABILITIES.md) · [Adoption guide](docs/OWNER_DECISIONS_AND_PR_GATE.md).
 
 ## Real Power BI showcase
+
+**Organic Palette** — real Desktop captures of a separate fictional Contoso theme candidate.
+
+| Light | Dark |
+| :---: | :---: |
+| [![Organic light — Executive overview](docs/images/adaptive-showcase/organic-palette-light/executive-overview.webp)](docs/REAL_THEME_SHOWCASE.md#organic-palette) | [![Organic dark — Executive overview](docs/images/adaptive-showcase/organic-palette-dark/executive-overview.webp)](docs/REAL_THEME_SHOWCASE.md#organic-palette) |
+| [![Organic light — Products and brands](docs/images/adaptive-showcase/organic-palette-light/products-and-brands.webp)](docs/REAL_THEME_SHOWCASE.md#organic-palette) | [![Organic dark — Products and brands](docs/images/adaptive-showcase/organic-palette-dark/products-and-brands.webp)](docs/REAL_THEME_SHOWCASE.md#organic-palette) |
 
 [Contoso PBIP](examples/contoso-retail-verified/Contoso%20Retail.pbip) · [Five-page report](docs/VERIFIED_CONTOSO_SHOWCASE.md) · [Light/dark theme gallery](docs/REAL_THEME_SHOWCASE.md)
 
