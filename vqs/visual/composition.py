@@ -293,6 +293,7 @@ def composition_facts(found: dict[str, Any]) -> list[dict[str, Any]]:
                 "slicer_title_shown": _property(vco, "title", "show"),
                 "slicer_header": _property(objects, "header", "text"),
                 "slicer_header_shown": _property(objects, "header", "show"),
+                "slicer_mode": _property(objects, "data", "mode"),
                 "parent_group": parent_group,
                 "group_chain": group_chain,
                 "is_visual_group": is_group,

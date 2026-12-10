@@ -14,7 +14,7 @@ REPORT = str(POWERBI_FIX / "mini_report")
 
 EXPECTED_TOOLS = {"vqs_inspect", "vqs_review", "vqs_propose", "vqs_repair",
                   "vqs_verify", "vqs_verify_runtime", "vqs_promote", "vqs_run_status", "vqs_run", "vqs_theme",
-                  "vqs_visual_qa", "vqs_design"}
+                  "vqs_visual_qa", "vqs_design", "vqs_xray"}
 
 
 def _open() -> list[str]:

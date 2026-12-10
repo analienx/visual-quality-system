@@ -263,6 +263,20 @@ TOOL_SPECS: tuple[dict[str, Any], ...] = (
              "palette_path": {"type": ["string", "null"]}},
          "required": ["action"],
          "additionalProperties": False}},
+    {"name": "vqs_xray", "tool": "vqs.xray",
+     "description": (
+         "Read-only static PBIR whole-report map: page layout overview, cross-page style/gridline "
+         "differences, semantic color conflicts and multi-color bar observations, fitToContent table width "
+         "observations, spacing audit, and optional baseline changed_pages diff (including referenced model "
+         "changes) for targeted Desktop recapture. Static only: no_static_alerts never implies good design."
+     ),
+     "inputSchema": {
+         "type": "object",
+         "properties": {
+             "report_dir": {"type": "string"},
+             "baseline": {"type": ["string", "null"]}},
+         "required": ["report_dir"],
+         "additionalProperties": False}},
     {"name": "vqs_design", "tool": "vqs.design",
      "description": "Compact story and quality findings, supported disposable candidate repairs, remaining defects and local evidence. Source-only by default; desktop=true opts into local rendering and candidate comparison. No separate AI provider or promotion. Set propose=true to only plan (incompatible with desktop=true).",
      "inputSchema": {"type": "object",
