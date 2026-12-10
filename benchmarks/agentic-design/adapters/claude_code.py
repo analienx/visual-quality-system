@@ -22,8 +22,15 @@ from common import sanitize_payload, sanitize_text
 from . import AgentAdapter, AgentRunResult, UsageAccounting
 
 
-def parse_claude_stream_json(stdout_text: str) -> dict[str, Any]:
-    """Parse Claude Code stream-json lines without double-counting thinking tokens."""
+def parse_claude_stream_json(stdout_text: str | bytes) -> dict[str, Any]:
+    """Parse Claude Code stream-json lines without double-counting thinking tokens.
+
+    When a run is terminated by a wall-time cap before Claude Code emits a final
+    ``type == "result"`` summary event, falls back to summing deduplicated per-message
+    ``assistant`` turn usage with ``provenance == "provider_partial_timeout_stream"``.
+    """
+    if isinstance(stdout_text, bytes):
+        stdout_text = stdout_text.decode("utf-8", errors="replace")
     events: list[dict[str, Any]] = []
     tool_counts: dict[str, int] = {}
     vqs_calls = 0
@@ -39,6 +46,9 @@ def parse_claude_stream_json(stdout_text: str) -> dict[str, Any]:
     num_turns: int | None = None
     subagent_calls = 0
     final_message = ""
+    saw_result = False
+    assistant_usage_by_msg: dict[str, dict[str, Any]] = {}
+    anon_msg_idx = 0
 
     for line in stdout_text.splitlines():
         line = line.strip()
@@ -61,6 +71,13 @@ def parse_claude_stream_json(stdout_text: str) -> dict[str, Any]:
             msg = item["message"]
             if isinstance(msg.get("model"), str):
                 model_id = msg["model"]
+            m_usage = msg.get("usage")
+            if isinstance(m_usage, dict):
+                mid = msg.get("id")
+                if not isinstance(mid, str) or not mid:
+                    anon_msg_idx += 1
+                    mid = f"_anon_{anon_msg_idx}"
+                assistant_usage_by_msg[mid] = m_usage
             for block in msg.get("content") or []:
                 if isinstance(block, dict) and block.get("type") == "tool_use":
                     tname = str(block.get("name", "unknown"))
@@ -69,6 +86,7 @@ def parse_claude_stream_json(stdout_text: str) -> dict[str, Any]:
                     if "vqs" in tname.lower() or "vqs " in inp_str.lower() or "vqs.mcp" in inp_str.lower():
                         vqs_calls += 1
         if etype == "result":
+            saw_result = True
             if isinstance(item.get("result"), str):
                 final_message = sanitize_text(item["result"])
             if isinstance(item.get("total_cost_usd"), (int, float)):
@@ -106,6 +124,41 @@ def parse_claude_stream_json(stdout_text: str) -> dict[str, Any]:
                     output_tokens = raw_out
                 cached_tokens = int(cache_read) + int(cache_create)
 
+    partial_fallback = False
+    if not saw_result and assistant_usage_by_msg:
+        sum_raw_in = 0
+        sum_out = 0
+        sum_cache = 0
+        sum_think = 0
+        saw_think = False
+        saw_any_io = False
+        for m_usage in assistant_usage_by_msg.values():
+            raw_in = m_usage.get("input_tokens")
+            raw_out = m_usage.get("output_tokens")
+            cache_read = m_usage.get("cache_read_input_tokens", 0) or 0
+            cache_create = m_usage.get("cache_creation_input_tokens", 0) or 0
+            if isinstance(raw_in, int) or isinstance(raw_out, int):
+                saw_any_io = True
+            if isinstance(raw_in, int):
+                sum_raw_in += raw_in
+            if isinstance(raw_out, int):
+                sum_out += raw_out
+            sum_cache += int(cache_read) + int(cache_create)
+            out_details = m_usage.get("output_tokens_details")
+            if isinstance(out_details, dict) and isinstance(out_details.get("thinking_tokens"), int):
+                sum_think += out_details["thinking_tokens"]
+                saw_think = True
+        if saw_any_io:
+            partial_fallback = True
+            uncached_input_tokens = sum_raw_in
+            cached_tokens = sum_cache
+            input_tokens = sum_raw_in + sum_cache
+            output_tokens = sum_out
+            if saw_think:
+                reasoning_tokens = sum_think
+            if num_turns is None:
+                num_turns = len(assistant_usage_by_msg)
+
     total_tokens = (
         (input_tokens + output_tokens)
         if (input_tokens is not None and output_tokens is not None)
@@ -113,6 +166,8 @@ def parse_claude_stream_json(stdout_text: str) -> dict[str, Any]:
     )
     if total_tokens is None:
         provenance = "unavailable"
+    elif partial_fallback:
+        provenance = "provider_partial_timeout_stream"
     elif api_key_source == "none" and cost_basis == "list":
         provenance = "provider_exact_subscription_list_cost"
     else:

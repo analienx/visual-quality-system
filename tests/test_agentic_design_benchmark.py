@@ -619,3 +619,112 @@ def test_analysis_failure_aware_censored_costs_missing_pairs_and_duplicates() ->
             unblinding_key=key,
             bootstrap_resamples=100,
         )
+
+
+def test_claude_stream_parser_recovers_partial_timeout_usage_and_bytes() -> None:
+    """When wall cap kills Claude Code before a result frame, recover deduplicated turn usage."""
+    partial_stream = "\n".join(
+        [
+            json.dumps({"type": "system", "model": "claude-opus-5-5", "apiKeySource": "none"}),
+            json.dumps(
+                {
+                    "type": "assistant",
+                    "message": {
+                        "id": "msg_1",
+                        "model": "claude-opus-5-5",
+                        "content": [{"type": "tool_use", "name": "Bash", "input": {"command": "vqs xray r.pbip"}}],
+                        "usage": {
+                            "input_tokens": 100,
+                            "output_tokens": 50,
+                            "cache_read_input_tokens": 200,
+                            "cache_creation_input_tokens": 25,
+                            "output_tokens_details": {"thinking_tokens": 10},
+                        },
+                    },
+                }
+            ),
+            # Duplicate message id with updated final usage snapshot must replace, not double-count.
+            json.dumps(
+                {
+                    "type": "assistant",
+                    "message": {
+                        "id": "msg_1",
+                        "model": "claude-opus-5-5",
+                        "content": [],
+                        "usage": {
+                            "input_tokens": 100,
+                            "output_tokens": 80,
+                            "cache_read_input_tokens": 200,
+                            "cache_creation_input_tokens": 25,
+                            "output_tokens_details": {"thinking_tokens": 20},
+                        },
+                    },
+                }
+            ),
+            json.dumps(
+                {
+                    "type": "assistant",
+                    "message": {
+                        "id": "msg_2",
+                        "model": "claude-opus-5-5",
+                        "content": [],
+                        "usage": {
+                            "input_tokens": 50,
+                            "output_tokens": 40,
+                            "cache_read_input_tokens": 300,
+                            "cache_creation_input_tokens": 0,
+                            "output_tokens_details": {"thinking_tokens": 15},
+                        },
+                    },
+                }
+            ),
+        ]
+    ).encode("utf-8")
+
+    parsed = parse_claude_stream_json(partial_stream)
+    assert parsed["provenance"] == "provider_partial_timeout_stream"
+    assert parsed["vqs_calls"] == 1
+    assert parsed["uncached_input_tokens"] == 150
+    assert parsed["cached_tokens"] == 525
+    assert parsed["input_tokens"] == 675
+    assert parsed["output_tokens"] == 120
+    assert parsed["total_tokens"] == 795
+    assert parsed["reasoning_tokens"] == 35
+    assert parsed["num_turns"] == 2
+    assert parsed["cost_usd"] is None
+
+
+def test_northwind_ops_synthetic_fixture_and_render_only_scorer(tmp_path: Path) -> None:
+    """Synthetic unseen 8-page Northwind Ops fixture builds cleanly and scores render-only checks."""
+    from fixtures.generate_northwind_ops import (
+        EDITABLE_PAGES,
+        PROTECTED_PAGES,
+        generate_northwind_ops,
+        score_render_only_defects,
+    )
+
+    seeded_dir = tmp_path / "seeded"
+    pbip_seeded = generate_northwind_ops(seeded_dir, include_render_only_defects=True)
+    assert pbip_seeded.is_file()
+    report_seeded = seeded_dir / "Northwind Ops.Report"
+    pages_meta = json.loads((report_seeded / "definition" / "pages" / "pages.json").read_text(encoding="utf-8"))
+    assert len(pages_meta["pageOrder"]) == len(EDITABLE_PAGES) + len(PROTECTED_PAGES) == 8
+    for prot in PROTECTED_PAGES:
+        assert prot in pages_meta["pageOrder"]
+
+    seeded_score = score_render_only_defects(report_seeded)
+    assert seeded_score["status"] == "ok"
+    assert seeded_score["fixed_count"] == 0 and seeded_score["total"] == 5
+
+    clean_dir = tmp_path / "clean"
+    generate_northwind_ops(clean_dir, include_render_only_defects=False)
+    clean_score = score_render_only_defects(clean_dir / "Northwind Ops.Report")
+    assert clean_score["status"] == "ok"
+    assert clean_score["fixed_count"] == 5 and clean_score["total"] == 5
+
+    # Negative control: malformed visual JSON must block cleanly without crashing.
+    bad_vis = clean_dir / "Northwind Ops.Report" / "definition" / "pages" / "03_Fleet_Capacity" / "visuals" / "p3_load" / "visual.json"
+    bad_vis.write_text("{not-json", encoding="utf-8")
+    blocked_score = score_render_only_defects(clean_dir / "Northwind Ops.Report")
+    assert blocked_score["status"] == "blocked"
+    assert blocked_score["fixed_count"] == 0
