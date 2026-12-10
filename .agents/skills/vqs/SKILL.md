@@ -1,20 +1,20 @@
 ---
 name: vqs
-description: Fast whole-report Power BI PBIR X-ray, zero-false-positive layout/color/table drift checks, targeted recapture planning, and deterministic PR/candidate regression gating.
+description: Computational Power BI PBIR design intelligence (fast whole-report X-ray, cross-page style/color/table observations, targeted recapture planning) and deterministic PR/candidate regression gating.
 ---
 
-# VQS: Agent-First Power BI X-Ray and Regression Gate
+# VQS: Computational Power BI Design Intelligence and Regression Gate
 
-Use VQS to give your agent fast whole-report precision (`<1 s`, `$0`) while **you** (with rendered Power BI Desktop screenshots) stay the primary visual designer.
+VQS is a computational design intelligence and verification layer, **not** a design authority. Use VQS for fast whole-report precision (`<1 s`, `$0`) while **you** (with rendered Power BI Desktop screenshots) own business storytelling, visual hierarchy, and aesthetic judgment.
 
 ## Core 4-step workflow for frontier agents
 
 1. **Inspect rendered Desktop pages first + run `vqs xray` in parallel:**
    - Open a disposable copy in Power BI Desktop (`powerbi-desktop open` / `screenshot-all`) and visually inspect the rendered pages **before** planning edits.
-   - Run `vqs xray "<report>"` (or MCP `vqs_xray`) to get a single compact whole-report map: page margins, fractional coordinates, visible overlaps, cross-page style/gridline/KPI drift, semantic color conflicts and rainbow bar alerts, cramped `fitToContent` tables, and zero-false-positive G0 spacing findings.
+   - Run `vqs xray "<report>"` (or MCP `vqs_xray`) to get a single compact whole-report map: page margins, fractional coordinates, visible overlaps, cross-page style/gridline/KPI differences, semantic color conflicts and multi-color bar observations, `fitToContent` table width observations, and low-noise G0 spacing findings.
 2. **Respect VQS's static limitations (never anchor on static counts alone):**
    - `vqs xray` and `vqs spacing-audit` inspect static PBIR/TMDL metadata only. They **cannot** see rendered text clipping, visual storytelling hierarchy, chart-type fitness, aesthetic balance, or live DAX values.
-   - Never skip baseline Desktop screenshots because static checks ran, and never stop early just because static findings dropped.
+   - `NO STATIC ALERTS` means no detected structural anomalies; it **never** means a report is well-designed. Never skip baseline Desktop screenshots because static checks ran, and never stop improving a mediocre report just because static counts dropped.
    - For creative or cross-page visual design work, author PBIR directly using official `powerbi-report-author` schemas rather than forcing edits through VQS's narrow geometry auto-repair solver (`vqs fix` / `vqs repair`).
 3. **Author improvements freely and validate structurally:**
    - Keep a read-only baseline copy before editing so you can diff cleanly afterward.
@@ -37,6 +37,6 @@ Use VQS to give your agent fast whole-report precision (`<1 s`, `$0`) while **yo
 ## Safety and acceptance rules
 
 - **Candidate-only and explicit promotion:** Never overwrite an original report or semantic model during report-only edits. Promotion (`vqs promote`), merging, or publishing requires explicit owner authorization.
-- **No false acceptance:** Neither a clean `vqs xray`, a green `vqs gate`, nor `powerbi-report-author validate` certifies rendered appearance, live DAX numbers, or G2/G4/G6 release acceptance. The author cannot self-approve.
+- **No false acceptance:** Neither a `no_static_alerts` `vqs xray`, a green `vqs gate`, nor `powerbi-report-author validate` certifies rendered appearance, live DAX numbers, or G2/G4/G6 release acceptance. The author cannot self-approve.
 - **No private data in public Git:** Keep renders, raw evidence, ABF caches, customer files, tokens, and temporary run folders outside public commits.
 - **Advanced coordinator workflows:** For sealed multi-stage audit runs, candidate synthesis, or CI SARIF output, see `docs/CLI.md`, `docs/JOURNEY.md`, and `docs/ACCEPTANCE_MATRIX.md`.

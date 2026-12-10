@@ -6,14 +6,15 @@ baseline report) and returns a compact, deterministic structural map:
    visible overlaps, off-canvas visuals, header style, KPI row summary).
 2. Cross-page style drift (outer margins, headers, KPI rows, container border
    radii, container padding, chart valueAxis gridlineStyle).
-3. Cross-page semantic color audit (same-value color conflicts, unpinned shared
-   dimension inversion risks, rainbow single-series bar/column charts).
+3. Cross-page semantic color observations (same-value color conflicts, unpinned
+   shared-dimension inversion risks, multi-color single-series bar/column charts).
 4. Table/matrix width utilization (wide containers pinned to ``fitToContent``).
-5. Zero-false-positive G0 spacing findings, TMDL measure-format contradictions,
+5. Low-noise G0 spacing findings, TMDL measure-format contradictions,
    and optional baseline diff (exact ``changed_pages`` for targeted recapture).
 
-Explicitly states static limitations: X-ray never replaces Desktop visual
-inspection or live DAX data verification.
+VQS X-ray is a computational design intelligence layer, not a design authority:
+it surfaces whole-report facts so the calling agent can make informed visual
+decisions, and never replaces Desktop render inspection or live DAX parity.
 """
 from __future__ import annotations
 
@@ -57,9 +58,9 @@ _TABLE_TYPES = frozenset({"pivottable", "tableex", "table", "matrix"})
 _NON_FATAL_ISSUE_RULES = frozenset({"legacy_pages_index"})
 
 LIMITATIONS: tuple[str, ...] = (
-    "Static PBIR/TMDL analysis only: cannot see rendered text clipping, visual hierarchy, chart-type fitness, or live DAX values.",
-    "Always inspect rendered Power BI Desktop screenshots first to guide visual design, then run `vqs gate --baseline` before finishing.",
-    "Never treat a clean X-ray as G2/G4/G6 report acceptance.",
+    "Static PBIR/TMDL observations only: cannot see rendered text clipping, visual hierarchy, chart-type fitness, or live DAX values.",
+    "No static alerts means no detected structural anomalies, never that a report is well-designed or G2/G4/G6 accepted.",
+    "Always inspect rendered Power BI Desktop screenshots to drive design decisions, then run `vqs gate --baseline` before finishing.",
 )
 
 
@@ -485,7 +486,7 @@ def xray_report(
     visuals_docs: dict[tuple[str, str], dict[str, Any]] = read_data["visuals"]
     order: list[str] = read_data["order"] or sorted(pages_docs)
 
-    # 1. Reuse already-parsed PBIR data for zero-FP spacing audit (zero extra reads!).
+    # 1. Reuse already-parsed PBIR data for low-noise spacing audit (zero extra reads!).
     comp_pages = composition_facts(read_data)
     spacing_res = _audit_composition(comp_pages, before_digest, local_formats)
 
@@ -507,7 +508,7 @@ def xray_report(
     pinned_field_values: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     pinned_fields: dict[str, set[str]] = defaultdict(set)
     unpinned_bound_visuals: list[dict[str, Any]] = []
-    rainbow_alerts: list[dict[str, Any]] = []
+    multi_color_bars: list[dict[str, Any]] = []
     table_alerts: list[dict[str, Any]] = []
 
     for pid in order:
@@ -665,7 +666,7 @@ def xray_report(
                         "visual_type": vtype, "title": vtitle, "field": cat_field,
                     })
                 if vlow in _SINGLE_SERIES_BAR_TYPES and not has_series and len(distinct_fills) >= 4:
-                    rainbow_alerts.append({
+                    multi_color_bars.append({
                         "page_id": pid,
                         "display_name": dname,
                         "visual_id": vid,
@@ -674,8 +675,8 @@ def xray_report(
                         "distinct_color_count": len(distinct_fills),
                         "colors": distinct_fills[:8],
                         "hint": (
-                            "Single-series bar/column chart assigns 4+ hardcoded colors across categories. "
-                            "Consider a uniform color or grouping bars by a shared parent semantic palette."
+                            "Single-series bar/column chart assigns 4+ explicit colors across categories. "
+                            "Verify whether those colors encode meaningful analytical distinctions or unintended visual noise."
                         ),
                     })
 
@@ -861,7 +862,7 @@ def xray_report(
     total_overlaps = sum(len(p["visible_overlaps"]) for p in page_summaries)
     total_fractional = sum(len(p["fractional_positions"]) for p in page_summaries)
     total_off_canvas = sum(len(p["off_canvas"]) for p in page_summaries)
-    total_color_issues = len(color_conflicts) + len(unpinned_risks) + len(rainbow_alerts)
+    total_color_issues = len(color_conflicts) + len(unpinned_risks) + len(multi_color_bars)
     spacing_findings = spacing_res.get("findings") or []
 
     status = (
@@ -875,7 +876,7 @@ def xray_report(
             or table_alerts
             or spacing_findings
         )
-        else "clean"
+        else "no_static_alerts"
     )
 
     return {
@@ -902,7 +903,7 @@ def xray_report(
             "theme_data_colors": theme_colors,
             "same_value_conflicts": color_conflicts,
             "unpinned_shared_dimensions": unpinned_risks,
-            "rainbow_bar_alerts": rainbow_alerts,
+            "multi_color_bars": multi_color_bars,
         },
         "table_utilization": table_alerts,
         "spacing_audit": {
@@ -927,8 +928,9 @@ def format_xray_markdown(payload: Mapping[str, Any]) -> str:
         )
 
     s = payload["summary"]
+    status_label = str(payload["status"]).replace("_", " ").upper()
     lines: list[str] = [
-        f"# VQS X-Ray ({payload['status'].upper()})",
+        f"# VQS X-Ray ({status_label})",
         "",
         (
             f"**Source SHA-256:** `{str(payload.get('source_sha256', ''))[:16]}` | "
@@ -959,7 +961,7 @@ def format_xray_markdown(payload: Mapping[str, Any]) -> str:
         lines.append(
             f"| `{p['page_id']}` ({p['display_name']}) | {p['canvas']} | {p['visible_visuals']} | "
             f"{m_str} | {p['header_mode']} ({p.get('title_font_size') or '-'}) | {p['kpi_count']} | "
-            f"{', '.join(p_issues) or 'clean'} |",
+            f"{', '.join(p_issues) or 'none'} |",
         )
 
     bdiff = payload.get("baseline_diff")
@@ -984,9 +986,9 @@ def format_xray_markdown(payload: Mapping[str, Any]) -> str:
     ca = payload.get("color_audit") or {}
     c_con = ca.get("same_value_conflicts") or []
     c_unp = ca.get("unpinned_shared_dimensions") or []
-    c_rb = ca.get("rainbow_bar_alerts") or []
+    c_rb = ca.get("multi_color_bars") or []
     if c_con or c_unp or c_rb:
-        lines.extend(["", "## Semantic Color & Palette Audit"])
+        lines.extend(["", "## Semantic Color & Palette Observations"])
         for c in c_con:
             lines.append(f"- **Color conflict** `{c['field']}={c['value']}`: {', '.join(c['colors'])}")
         for u in c_unp:
@@ -996,8 +998,9 @@ def format_xray_markdown(payload: Mapping[str, Any]) -> str:
             )
         for r in c_rb:
             lines.append(
-                f"- **Rainbow bar chart** `{r['page_id']}/{r['visual_id']}` (title={r.get('title')!r}, "
-                f"field=`{r.get('field')}`): {r['distinct_color_count']} hardcoded colors across bars",
+                f"- **Multi-color bar chart** `{r['page_id']}/{r['visual_id']}` (title={r.get('title')!r}, "
+                f"field=`{r.get('field')}`): {r['distinct_color_count']} explicit colors across bars "
+                "(verify whether colors encode meaningful groupings)",
             )
 
     t_alerts = payload.get("table_utilization") or []

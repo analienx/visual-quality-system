@@ -1,4 +1,4 @@
-"""Tests for vqs xray: fast, zero-FP whole-report PBIR X-ray CLI and MCP tool."""
+"""Tests for vqs xray: fast, low-noise whole-report PBIR X-ray CLI and MCP tool."""
 from __future__ import annotations
 
 import json
@@ -133,17 +133,17 @@ def test_xray_detects_real_contoso_cross_page_color_table_and_spacing_issues():
         "chart_gridline_style",
     } <= drift_dims
 
-    # Semantic color audit catches unpinned donut + 3 rainbow bar charts.
+    # Semantic color observations catch unpinned donut + 3 multi-color bar charts.
     ca = res["color_audit"]
     assert any(u["visual_id"] == "sales-by-channel" for u in ca["unpinned_shared_dimensions"])
-    assert len(ca["rainbow_bar_alerts"]) == 3
+    assert len(ca["multi_color_bars"]) == 3
 
     # Table utilization catches both fitToContent wide matrices.
     assert len(res["table_utilization"]) == 2
-    assert res["limitations"]
+    assert any("never that a report is well-designed" in lim for lim in res["limitations"])
 
 
-def test_xray_clean_report_emits_zero_false_positives(tmp_path: Path):
+def test_xray_harmonized_report_returns_no_static_alerts(tmp_path: Path):
     solid_va = [{"properties": {"gridlineStyle": {"expr": {"Literal": {"Value": "'solid'"}}}}}]
     pad8 = [{"properties": {s: {"expr": {"Literal": {"Value": "8D"}}} for s in ("top", "right", "bottom", "left")}}]
     border8 = [{"properties": {"show": {"expr": {"Literal": {"Value": "true"}}}, "radius": {"expr": {"Literal": {"Value": "8D"}}}}}]
@@ -172,13 +172,13 @@ def test_xray_clean_report_emits_zero_false_positives(tmp_path: Path):
 
     report = _make_minimal_report(tmp_path / "Clean.Report", {"p1": _page_visuals(), "p2": _page_visuals()})
     res = xray_report(report)
-    assert res["status"] == "clean"
+    assert res["status"] == "no_static_alerts"
     assert res["verdict"] == "pass"
     assert res["cross_page_drift"] == []
     assert res["table_utilization"] == []
     assert res["spacing_audit"]["finding_count"] == 0
     assert res["color_audit"]["same_value_conflicts"] == []
-    assert res["color_audit"]["rainbow_bar_alerts"] == []
+    assert res["color_audit"]["multi_color_bars"] == []
 
 
 def test_xray_detects_same_value_color_conflict_and_ignores_hidden_overlap(tmp_path: Path):
@@ -265,7 +265,7 @@ def test_xray_malformed_json_fails_closed_and_non_ascii_path_works(tmp_path: Pat
         {"p1": {"c1": _visual_doc("c1", "card", 24, 24, 200, 100)}},
     )
     res_ok = xray_report(non_ascii)
-    assert res_ok["status"] == "clean"
+    assert res_ok["status"] == "no_static_alerts"
     assert res_ok["summary"]["page_count"] == 1
 
 
@@ -275,7 +275,7 @@ def test_xray_cli_and_mcp_roundtrip(tmp_path: Path):
     rc = cli_main(["xray", str(report), "--format", "markdown", "--out", str(out_md)])
     assert rc == 0
     md_text = out_md.read_text(encoding="utf-8")
-    assert "# VQS X-Ray (CLEAN)" in md_text
+    assert "# VQS X-Ray (NO STATIC ALERTS)" in md_text
     assert "## Static Limitations" in md_text
 
     # MCP roundtrip
@@ -292,4 +292,4 @@ def test_xray_cli_and_mcp_roundtrip(tmp_path: Path):
     assert resp is not None and "error" not in resp
     envelope = json.loads(resp["result"]["content"][0]["text"])
     assert envelope["schema"] == SCHEMA
-    assert envelope["status"] == "clean"
+    assert envelope["status"] == "no_static_alerts"

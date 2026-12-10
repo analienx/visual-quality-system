@@ -265,10 +265,10 @@ TOOL_SPECS: tuple[dict[str, Any], ...] = (
          "additionalProperties": False}},
     {"name": "vqs_xray", "tool": "vqs.xray",
      "description": (
-         "Fast read-only whole-report PBIR X-ray (<1s): page layout overview, cross-page style/gridline drift, "
-         "semantic color conflicts and rainbow bar alerts, cramped fitToContent table detection, zero-FP spacing "
-         "audit, and optional baseline changed_pages diff for targeted Desktop recapture. Static only: always pair "
-         "with Desktop screenshots for visual design judgment."
+         "Fast read-only computational PBIR design map (<1s): page layout overview, cross-page style/gridline "
+         "differences, semantic color conflicts and multi-color bar observations, fitToContent table width "
+         "observations, low-noise spacing audit, and optional baseline changed_pages diff for targeted Desktop "
+         "recapture. Static design intelligence only: no static alerts never implies good visual design."
      ),
      "inputSchema": {
          "type": "object",
