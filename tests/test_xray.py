@@ -118,6 +118,7 @@ def test_xray_detects_real_contoso_cross_page_color_table_and_spacing_issues():
     res = xray_report(CONTOSO_PBIP)
     assert res["schema"] == SCHEMA
     assert res["status"] == "attention"
+    assert res["verdict"] == "review_required"
     assert res["summary"]["page_count"] == 5
     assert res["summary"]["visible_overlaps"] == 0
     assert res["summary"]["fractional_positions"] == 1
@@ -155,6 +156,7 @@ def test_xray_harmonized_report_returns_no_static_alerts(tmp_path: Path):
             "Subtitle": _visual_doc("Subtitle", "textbox", 24, 66, 608, 34),
             "Slicer": _visual_doc(
                 "Slicer", "slicer", 960, 24, 296, 76,
+                objects={"data": [{"properties": {"mode": {"expr": {"Literal": {"Value": "'Dropdown'"}}}}}]},
                 vco={"border": border8, "padding": [{"properties": {"top": {"expr": {"Literal": {"Value": "0D"}}}}}]},
             ),
             "Ch1": _visual_doc(
@@ -173,7 +175,7 @@ def test_xray_harmonized_report_returns_no_static_alerts(tmp_path: Path):
     report = _make_minimal_report(tmp_path / "Clean.Report", {"p1": _page_visuals(), "p2": _page_visuals()})
     res = xray_report(report)
     assert res["status"] == "no_static_alerts"
-    assert res["verdict"] == "pass"
+    assert res["verdict"] == "no_static_alerts"
     assert res["cross_page_drift"] == []
     assert res["table_utilization"] == []
     assert res["spacing_audit"]["finding_count"] == 0
@@ -293,3 +295,130 @@ def test_xray_cli_and_mcp_roundtrip(tmp_path: Path):
     envelope = json.loads(resp["result"]["content"][0]["text"])
     assert envelope["schema"] == SCHEMA
     assert envelope["status"] == "no_static_alerts"
+    assert envelope["verdict"] == "no_static_alerts"
+
+
+def test_xray_missing_baseline_fails_closed_with_markdown_error(tmp_path: Path):
+    report = _make_minimal_report(tmp_path / "Demo.Report", {"p1": {"c1": _visual_doc("c1", "card", 24, 24, 200, 100)}})
+    payload, md, rc = main_xray(report, baseline=tmp_path / "missing-baseline.Report", fmt="markdown")
+    assert payload["status"] == "blocked"
+    assert payload["verdict"] == "blocked"
+    assert rc == 2
+    assert "BLOCKED" in md
+    assert "Baseline error" in md
+
+
+def test_xray_malformed_visual_position_fails_closed(tmp_path: Path):
+    # String coordinate "24" must block, never silently skip and pass.
+    str_pos = _visual_doc("c1", "card", 24, 24, 200, 100)
+    str_pos["position"]["x"] = "24"
+    rep_str = _make_minimal_report(tmp_path / "StrPos.Report", {"p1": {"c1": str_pos}})
+    p1, _md1, rc1 = main_xray(rep_str, fmt="markdown")
+    assert p1["status"] == "blocked"
+    assert p1["verdict"] == "blocked"
+    assert rc1 == 2
+    assert p1["geometry_errors"]
+
+    # Null position must block, never silently skip and pass.
+    null_pos = _visual_doc("c1", "card", 24, 24, 200, 100)
+    null_pos["position"] = None
+    rep_null = _make_minimal_report(tmp_path / "NullPos.Report", {"p1": {"c1": null_pos}})
+    p2, _md2, rc2 = main_xray(rep_null, fmt="markdown")
+    assert p2["status"] == "blocked"
+    assert p2["verdict"] == "blocked"
+    assert rc2 == 2
+    assert p2.get("geometry_errors") or p2.get("source_issues")
+
+
+def test_xray_model_only_tmdl_format_change_triggers_full_recapture(tmp_path: Path):
+    base_dir = tmp_path / "base"
+    model_dir = base_dir / "Demo.SemanticModel" / "definition" / "tables"
+    model_dir.mkdir(parents=True)
+    (base_dir / "Demo.SemanticModel" / "definition.pbism").write_text(json.dumps({"version": "4.0"}), encoding="utf-8")
+    (model_dir / "Sales.tmdl").write_text("table Sales\n\tmeasure Margin = 0.5\n\t\tformatString: 0\n", encoding="utf-8")
+
+    rep_base = _make_minimal_report(
+        base_dir / "Demo.Report",
+        {
+            "p1": {"c1": _visual_doc("c1", "card", 24, 24, 200, 100)},
+            "p2": {"c2": _visual_doc("c2", "card", 24, 24, 200, 100)},
+        },
+    )
+    _write_json(rep_base / "definition.pbir", {
+        "version": "4.0",
+        "datasetReference": {"byPath": {"path": "../Demo.SemanticModel"}},
+    })
+
+    edited_dir = tmp_path / "edited"
+    shutil.copytree(base_dir, edited_dir)
+    # Change ONLY measure formatString in TMDL; leave every PBIR report file identical.
+    (edited_dir / "Demo.SemanticModel" / "definition" / "tables" / "Sales.tmdl").write_text(
+        "table Sales\n\tmeasure Margin = 0.5\n\t\tformatString: 0.00%\n",
+        encoding="utf-8",
+    )
+
+    res = xray_report(edited_dir / "Demo.Report", baseline=rep_base)
+    assert res["status"] != "blocked"
+    bdiff = res["baseline_diff"]
+    assert bdiff["model_changed"] is True
+    assert bdiff["global_changed"] is True
+    assert bdiff["recommended_recapture_pages"] == ["p1", "p2"]
+
+
+def test_xray_tooltip_page_and_1px_margin_diff_do_not_create_drift_noise(tmp_path: Path):
+    report = _make_minimal_report(
+        tmp_path / "Tooltip.Report",
+        {
+            "p1": {"c1": _visual_doc("c1", "card", 24, 24, 1232, 672)},
+            "p2": {"c2": _visual_doc("c2", "card", 25, 24, 1230, 672)},  # 1px L/R difference <= 2px tolerance
+            "tt": {"tc": _visual_doc("tc", "card", 8, 8, 304, 224)},
+        },
+    )
+    # Mark tt as a Tooltip page with 320x240 canvas.
+    _write_json(report / "definition" / "pages" / "tt" / "page.json", {
+        "$schema": "https://developer.microsoft.com/json-schemas/fabric/item/report/definition/page/2.0.0/schema.json",
+        "name": "tt", "displayName": "Tooltip", "type": "Tooltip", "width": 320, "height": 240,
+    })
+    res = xray_report(report)
+    assert res["status"] == "no_static_alerts"
+    assert res["cross_page_drift"] == []
+    by_id = {p["page_id"]: p for p in res["pages"]}
+    assert by_id["tt"]["page_type"] == "tooltip"
+
+
+def test_xray_1080p_proportional_header_and_kpi_detection(tmp_path: Path):
+    report = _make_minimal_report(
+        tmp_path / "HD1080.Report",
+        {
+            "p1": {
+                "Title": _visual_doc("Title", "textbox", 32, 120, 800, 56),
+                "Kpi1": _visual_doc("Kpi1", "card", 32, 210, 400, 120),
+            },
+        },
+    )
+    _write_json(report / "definition" / "pages" / "p1" / "page.json", {
+        "$schema": "https://developer.microsoft.com/json-schemas/fabric/item/report/definition/page/2.0.0/schema.json",
+        "name": "p1", "displayName": "HD", "width": 1920, "height": 1080,
+    })
+    res = xray_report(report)
+    p1 = res["pages"][0]
+    assert p1["header_mode"] == "single_box"
+    assert p1["kpi_count"] == 1
+
+
+def test_xray_theme_filename_path_traversal_refused(tmp_path: Path):
+    secret = tmp_path / "secret.json"
+    _write_json(secret, {"dataColors": ["#DEADBEEF"]})
+    report = _make_minimal_report(
+        tmp_path / "sub" / "Demo.Report",
+        {"p1": {"c1": _visual_doc("c1", "card", 24, 24, 200, 100)}},
+    )
+    _write_json(report / "definition" / "report.json", {
+        "$schema": "https://developer.microsoft.com/json-schemas/fabric/item/report/definition/report/3.3.0/schema.json",
+        "themeCollection": {
+            "baseTheme": {"name": "CY24SU10"},
+            "customTheme": {"name": "../../../secret.json"},
+        },
+    })
+    res = xray_report(report)
+    assert res["color_audit"]["theme_data_colors"] == []

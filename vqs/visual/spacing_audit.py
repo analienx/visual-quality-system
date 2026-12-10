@@ -484,20 +484,21 @@ def _check_outer_layout(
             cband.sort(key=lambda it: it["rect"]["y"])
             vgaps: list[tuple[str, str, float]] = []
             for top_it, bot_it in pairwise(cband):
-                if (
-                    isinstance(top_it.get("type"), str)
-                    and isinstance(bot_it.get("type"), str)
-                    and top_it["type"].casefold() == "textbox"
-                    and bot_it["type"].casefold() == "textbox"
-                ):
-                    # Stacked title + subtitle textboxes intentionally abut (0px gap).
-                    continue
                 if (_boxes_overlap(top_it["rect"], bot_it["rect"])
                         or _overlap_1d(top_it["rect"]["x"], top_it["rect"]["right"],
                                        bot_it["rect"]["x"], bot_it["rect"]["right"]) <= 0):
                     continue
                 gap = float(bot_it["rect"]["y"] - top_it["rect"]["bottom"])
                 if gap < 0:
+                    continue
+                if (
+                    0.0 <= gap <= 4.0
+                    and isinstance(top_it.get("type"), str)
+                    and isinstance(bot_it.get("type"), str)
+                    and top_it["type"].casefold() == "textbox"
+                    and bot_it["type"].casefold() == "textbox"
+                ):
+                    # Tightly abutting title + subtitle textboxes (0..4px) form one composite header.
                     continue
                 vgaps.append((top_it["visual"], bot_it["visual"], gap))
                 if gap < min_gutter - 1e-6:
@@ -591,7 +592,7 @@ def _check_internal_padding(
                             remediation_hint=f"Set visualContainerObjects.padding.{side} to at least {min_pad:.0f}px.",
                         ))
             elif (
-                it["role"] != "slicer"
+                not (it["role"] == "slicer" and it.get("slicer_mode") == "dropdown")
                 and (it["border_shown"] is True or it["background_shown"] is True)
                 and any(val == 0.0 for val in declared.values())
             ):
@@ -911,6 +912,11 @@ def audit_spacing(
                 "visual": vid,
                 "type": v.get("type"),
                 "role": _role(v.get("type")),
+                "slicer_mode": (
+                    v["slicer_mode"].strip().casefold()
+                    if isinstance(v.get("slicer_mode"), str) and v["slicer_mode"].strip()
+                    else None
+                ),
                 "rect": rect,
                 "parent_group": v.get("parent_group") if isinstance(v.get("parent_group"), str) else None,
                 "padding": {

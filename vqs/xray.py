@@ -23,14 +23,17 @@ import json
 import math
 from collections import defaultdict
 from collections.abc import Mapping
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
+from .capture_plan import is_link_or_junction
 from .pbir import (
+    SOURCE_EXTENSIONS,
     is_visual_group,
     read_report_files,
     resolve_visual_canvas_geometry,
     source_digest,
+    source_inventory,
 )
 from .source_paths import resolve_project_input
 from .visual.composition import composition_facts
@@ -151,7 +154,7 @@ def _extract_color_token(color_prop: Any, theme_colors: list[str]) -> str | None
 
 
 def _load_theme_data_colors(report_root: Path, report_doc: Mapping[str, Any] | None) -> list[str]:
-    """Read active custom theme dataColors list if registered locally."""
+    """Read active custom theme dataColors list if safely contained inside RegisteredResources."""
     if not isinstance(report_doc, Mapping):
         return []
     tc = report_doc.get("themeCollection")
@@ -163,9 +166,20 @@ def _load_theme_data_colors(report_root: Path, report_doc: Mapping[str, Any] | N
     tname = custom.get("name")
     if not isinstance(tname, str) or not tname.strip():
         return []
-    res_dir = report_root / "StaticResources" / "RegisteredResources"
-    candidate = res_dir / tname
-    if not candidate.is_file():
+    # Reject traversal or path separators before resolving on disk.
+    if "/" in tname or "\\" in tname or ".." in Path(tname).parts:
+        return []
+    res_dir = (report_root / "StaticResources" / "RegisteredResources").resolve()
+    if not res_dir.is_dir():
+        return []
+    raw_candidate = res_dir / tname
+    if is_link_or_junction(raw_candidate):
+        return []
+    try:
+        candidate = raw_candidate.resolve()
+    except OSError:
+        return []
+    if not candidate.is_relative_to(res_dir) or not candidate.is_file():
         return []
     try:
         data = json.loads(candidate.read_text(encoding="utf-8-sig"))
@@ -369,10 +383,52 @@ def _extract_page_fingerprints(read_data: Mapping[str, Any]) -> tuple[str, dict[
     return g_hash, p_hashes
 
 
+def _model_source_digest(inv: Mapping[str, Any]) -> tuple[str | None, str | None]:
+    """Hash referenced semantic model source files (excluding .pbi) from source_inventory."""
+    model_dir_raw = inv.get("model_dir")
+    if not isinstance(model_dir_raw, str) or not model_dir_raw:
+        return None, None
+    model_dir = Path(model_dir_raw)
+    if not model_dir.is_dir():
+        return None, f"referenced model directory missing: {model_dir_raw}"
+    h = hashlib.sha256()
+    for path in sorted(
+        model_dir.rglob("*"),
+        key=lambda p: (PureWindowsPath(p.relative_to(model_dir).as_posix()), p.relative_to(model_dir).as_posix()),
+    ):
+        if not path.is_file() or is_link_or_junction(path):
+            continue
+        rel = path.relative_to(model_dir)
+        if ".pbi" in rel.parts or path.suffix.lower() not in SOURCE_EXTENSIONS:
+            continue
+        try:
+            content = path.read_bytes()
+        except OSError as exc:
+            return None, f"model file unreadable ({rel.as_posix()}): {exc}"
+        h.update(rel.as_posix().encode("utf-8"))
+        h.update(b"\0")
+        h.update(content)
+        h.update(b"\0")
+    return h.hexdigest(), None
+
+
+def _is_tooltip_page(pdoc: Mapping[str, Any]) -> bool:
+    if isinstance(pdoc.get("type"), str) and pdoc["type"].strip().casefold() == "tooltip":
+        return True
+    pb = pdoc.get("pageBinding")
+    return (
+        isinstance(pb, Mapping)
+        and isinstance(pb.get("type"), str)
+        and pb["type"].strip().casefold() == "tooltip"
+    )
+
+
 def _diff_against_baseline(
-    current_read: Mapping[str, Any], baseline_report: Path,
+    current_report: Path,
+    current_read: Mapping[str, Any],
+    baseline_report: Path,
 ) -> dict[str, Any]:
-    """Compare current report against baseline to report exact changed pages."""
+    """Compare current report + referenced model against baseline to list pages needing recapture."""
     base_read = read_report_files(baseline_report)
     base_fatal = [
         i for i in (base_read.get("issues") or [])
@@ -380,9 +436,36 @@ def _diff_against_baseline(
     ]
     if base_fatal or not base_read.get("pages"):
         return {"error": "baseline report unreadable or missing valid pages"}
+
+    cur_inv = source_inventory(current_report)
+    base_inv = source_inventory(baseline_report)
+    # Fail closed on unreadable source files or broken byPath model references;
+    # allow report-only folders with no local byPath model (recorded transparently).
+    for side_label, inv in (("current", cur_inv), ("baseline", base_inv)):
+        for issue in inv.get("issues") or []:
+            rule = issue.get("rule") if isinstance(issue, Mapping) else None
+            detail = str(issue.get("detail", "")) if isinstance(issue, Mapping) else ""
+            if rule == "source_file_unreadable":
+                return {"error": f"{side_label} source file unreadable: {detail}"}
+            if rule == "model_reference_unresolved" and "has no datasetReference.byPath" not in detail:
+                return {"error": f"{side_label} referenced semantic model unresolved: {detail}"}
+
+    cur_model_digest, cur_merr = _model_source_digest(cur_inv)
+    if cur_merr:
+        return {"error": cur_merr}
+    base_model_digest, base_merr = _model_source_digest(base_inv)
+    if base_merr:
+        return {"error": base_merr}
+
+    model_changed = cur_model_digest != base_model_digest
+    model_scope = (
+        "local_tmdl_compared"
+        if (cur_model_digest is not None or base_model_digest is not None)
+        else "no_local_model"
+    )
     cur_g, cur_pages = _extract_page_fingerprints(current_read)
     base_g, base_pages = _extract_page_fingerprints(base_read)
-    global_changed = cur_g != base_g
+    global_changed = (cur_g != base_g) or model_changed
 
     cur_order = list(current_read.get("order") or sorted(cur_pages))
     base_set = set(base_pages)
@@ -401,7 +484,9 @@ def _diff_against_baseline(
             unchanged.append(p)
     recapture = added + changed
     return {
-        "baseline_source_sha256": source_digest(baseline_report),
+        "baseline_source_sha256": str(base_inv["digest"]),
+        "model_scope": model_scope,
+        "model_changed": model_changed,
         "global_changed": global_changed,
         "added_pages": added,
         "removed_pages": removed,
@@ -491,6 +576,7 @@ def xray_report(
     spacing_res = _audit_composition(comp_pages, before_digest, local_formats)
 
     # 2. Per-page structural + style + color + table extraction.
+    geometry_errors: list[dict[str, Any]] = []
     page_summaries: list[dict[str, Any]] = []
     margin_by_page: dict[str, dict[str, float]] = {}
     header_modes: dict[str, str] = {}
@@ -514,8 +600,14 @@ def xray_report(
     for pid in order:
         pdoc = pages_docs.get(pid) or {}
         dname = pdoc.get("displayName") if isinstance(pdoc.get("displayName"), str) else pid
-        cw = float(pdoc["width"]) if _finite(pdoc.get("width")) else 1280.0
-        ch = float(pdoc["height"]) if _finite(pdoc.get("height")) else 720.0
+        raw_w = pdoc.get("width")
+        raw_h = pdoc.get("height")
+        if not (_finite(raw_w) and _finite(raw_h) and float(raw_w) > 0 and float(raw_h) > 0):
+            geometry_errors.append({"page_id": pid, "visual_id": None, "error": "page_canvas_invalid"})
+            continue
+        cw = float(raw_w)
+        ch = float(raw_h)
+        is_tooltip = _is_tooltip_page(pdoc)
 
         page_visuals = {
             vid: vdoc for (p, vid), vdoc in visuals_docs.items() if p == pid
@@ -531,42 +623,45 @@ def xray_report(
         kpi_cards: list[dict[str, Any]] = []
 
         for vid, vdoc in sorted(page_visuals.items()):
+            geom = resolve_visual_canvas_geometry(page_visuals, vid)
+            if geom.get("error") is not None:
+                geometry_errors.append({"page_id": pid, "visual_id": vid, "error": geom["error"]})
+                continue
             if is_visual_group(vdoc):
                 continue
-            geom = resolve_visual_canvas_geometry(page_visuals, vid)
             if geom.get("effective_hidden"):
                 hidden_count += 1
                 continue
             visible_count += 1
             cpos = geom.get("canvas_position")
+            if not isinstance(cpos, Mapping):
+                geometry_errors.append({"page_id": pid, "visual_id": vid, "error": "canvas_position_missing"})
+                continue
             vis = vdoc.get("visual") if isinstance(vdoc.get("visual"), Mapping) else {}
             vtype = str(vis.get("visualType") or "unknown")
             vlow = vtype.casefold()
             vtitle = _visual_title(vdoc)
 
-            if isinstance(cpos, Mapping):
-                x = float(cpos["x"])
-                y = float(cpos["y"])
-                w = float(cpos["width"])
-                h = float(cpos["height"])
-                # Fractional coordinate check
-                bad_coords = {
-                    k: round(float(cpos[k]), 3)
-                    for k in ("x", "y", "width", "height")
-                    if _finite(cpos.get(k)) and not float(cpos[k]).is_integer()
-                }
-                if bad_coords:
-                    fractional.append({"visual_id": vid, "title": vtitle, "coords": bad_coords})
-                # Off-canvas check
-                if x < -0.5 or y < -0.5 or x + w > cw + 0.5 or y + h > ch + 0.5:
-                    off_canvas.append({
-                        "visual_id": vid, "title": vtitle,
-                        "bounds": [round(x, 1), round(y, 1), round(x + w, 1), round(y + h, 1)],
-                    })
-                if vlow not in _DECORATIVE_TYPES:
-                    visible_rects.append((vid, x, y, x + w, y + h))
-            else:
-                x = y = w = h = 0.0
+            x = float(cpos["x"])
+            y = float(cpos["y"])
+            w = float(cpos["width"])
+            h = float(cpos["height"])
+            # Fractional coordinate check
+            bad_coords = {
+                k: round(float(cpos[k]), 3)
+                for k in ("x", "y", "width", "height")
+                if _finite(cpos.get(k)) and not float(cpos[k]).is_integer()
+            }
+            if bad_coords:
+                fractional.append({"visual_id": vid, "title": vtitle, "coords": bad_coords})
+            # Off-canvas check
+            if x < -0.5 or y < -0.5 or x + w > cw + 0.5 or y + h > ch + 0.5:
+                off_canvas.append({
+                    "visual_id": vid, "title": vtitle,
+                    "bounds": [round(x, 1), round(y, 1), round(x + w, 1), round(y + h, 1)],
+                })
+            if vlow not in _DECORATIVE_TYPES:
+                visible_rects.append((vid, x, y, x + w, y + h))
 
             # Style properties (border radius, container padding)
             vco = vis.get("visualContainerObjects") if isinstance(vis.get("visualContainerObjects"), Mapping) else {}
@@ -583,7 +678,7 @@ def xray_report(
             )
 
             border_list = vco.get("border") if isinstance(vco.get("border"), list) else []
-            if border_list and isinstance(border_list[0], Mapping):
+            if not is_tooltip and border_list and isinstance(border_list[0], Mapping):
                 bprops = border_list[0].get("properties")
                 if isinstance(bprops, Mapping):
                     bshow = _parse_pbi_bool(_literal_value(bprops.get("show")))
@@ -592,7 +687,7 @@ def xray_report(
                         radii_by_role_page[role_bucket][pid].add(round(brad, 1))
 
             pad_list = vco.get("padding") if isinstance(vco.get("padding"), list) else []
-            if role_bucket in ("chart", "table", "multi_row_card"):
+            if not is_tooltip and role_bucket in ("chart", "table", "multi_row_card"):
                 if pad_list and isinstance(pad_list[0], Mapping) and isinstance(pad_list[0].get("properties"), Mapping):
                     pprops = pad_list[0]["properties"]
                     sides = tuple(
@@ -608,8 +703,8 @@ def xray_report(
                 else:
                     padding_by_role_page[role_bucket][pid].add("unset")
 
-            # Header textboxes (near top band y <= 110)
-            if vlow == "textbox" and y <= 110:
+            # Header textboxes (proportional top 16% of canvas height, works on 720p and 1080p+)
+            if vlow == "textbox" and y <= ch * 0.16:
                 tb_info = _extract_textbox_summary(vdoc)
                 top_textboxes.append({
                     "visual_id": vid, "y": round(y, 1), "height": round(h, 1), **tb_info,
@@ -618,11 +713,12 @@ def xray_report(
             # Slicers
             if vlow == "slicer":
                 slicers.append({"visual_id": vid, "y": round(y, 1), "width": round(w, 1), "height": round(h, 1)})
-                slicer_y_by_page[pid].add(round(y, 1))
-                slicer_h_by_page[pid].add(round(h, 1))
+                if not is_tooltip:
+                    slicer_y_by_page[pid].add(round(y, 1))
+                    slicer_h_by_page[pid].add(round(h, 1))
 
-            # KPI cards (top half y <= 200)
-            if vlow in _KPI_CARD_TYPES and y <= 200:
+            # KPI cards (proportional top 30% of canvas height, works on 720p and 1080p+)
+            if vlow in _KPI_CARD_TYPES and y <= ch * 0.30:
                 bold_state = "unset"
                 lbls = objs.get("labels") if isinstance(objs.get("labels"), list) else []
                 if lbls and isinstance(lbls[0], Mapping) and isinstance(lbls[0].get("properties"), Mapping):
@@ -632,12 +728,13 @@ def xray_report(
                     elif bval is False:
                         bold_state = "normal"
                 kpi_cards.append({"visual_id": vid, "y": round(y, 1), "height": round(h, 1), "bold": bold_state})
-                kpi_y_by_page[pid].add(round(y, 1))
-                kpi_h_by_page[pid].add(round(h, 1))
-                kpi_bold_by_page[pid].add(bold_state)
+                if not is_tooltip:
+                    kpi_y_by_page[pid].add(round(y, 1))
+                    kpi_h_by_page[pid].add(round(h, 1))
+                    kpi_bold_by_page[pid].add(bold_state)
 
             # Chart gridlines (cartesian charts)
-            if vlow in _CARTESIAN_GRID_TYPES:
+            if not is_tooltip and vlow in _CARTESIAN_GRID_TYPES:
                 va_list = objs.get("valueAxis") if isinstance(objs.get("valueAxis"), list) else []
                 gstyle = "default(dotted)"
                 if va_list and isinstance(va_list[0], Mapping) and isinstance(va_list[0].get("properties"), Mapping):
@@ -717,33 +814,38 @@ def xray_report(
                 "right": round(cw - max(r[3] for r in visible_rects), 1),
                 "bottom": round(ch - max(r[4] for r in visible_rects), 1),
             }
-            margin_by_page[pid] = margins
+            if not is_tooltip:
+                margin_by_page[pid] = margins
         else:
             margins = {}
 
         # Header mode classification
-        if len(top_textboxes) >= 2:
-            header_modes[pid] = "split_boxes"
-        elif len(top_textboxes) == 1:
-            header_modes[pid] = "single_box"
-        else:
-            header_modes[pid] = "none"
-
+        page_header_mode = (
+            "split_boxes" if len(top_textboxes) >= 2
+            else "single_box" if len(top_textboxes) == 1
+            else "none"
+        )
+        page_title_size: str | None = None
         if top_textboxes:
             top_sorted = sorted(top_textboxes, key=lambda t: t["y"])
             first_paras = top_sorted[0].get("paragraphs") or []
             if first_paras and first_paras[0].get("font_size"):
-                title_sizes_by_page[pid] = str(first_paras[0]["font_size"])
+                page_title_size = str(first_paras[0]["font_size"])
+        if not is_tooltip:
+            header_modes[pid] = page_header_mode
+            if page_title_size is not None:
+                title_sizes_by_page[pid] = page_title_size
 
         page_summaries.append({
             "page_id": pid,
             "display_name": dname,
+            "page_type": "tooltip" if is_tooltip else "standard",
             "canvas": f"{int(cw)}x{int(ch)}",
             "visible_visuals": visible_count,
             "hidden_visuals": hidden_count,
             "margins_px": margins,
-            "header_mode": header_modes[pid],
-            "title_font_size": title_sizes_by_page.get(pid),
+            "header_mode": page_header_mode,
+            "title_font_size": page_title_size,
             "slicer_count": len(slicers),
             "kpi_count": len(kpi_cards),
             "fractional_positions": fractional,
@@ -751,13 +853,30 @@ def xray_report(
             "off_canvas": off_canvas,
         })
 
+    # Fail closed on malformed/unsupported visual geometry or unknown spacing audit status.
+    if geometry_errors or spacing_res.get("status") in ("unknown", "blocked"):
+        return {
+            "schema": SCHEMA,
+            "tool": "vqs.xray",
+            "verdict": "blocked",
+            "status": "blocked",
+            "source_sha256": before_digest,
+            "geometry_errors": geometry_errors,
+            "spacing_status": spacing_res.get("status"),
+            "reason": (
+                f"unmeasurable or malformed visual geometry ({len(geometry_errors)} error(s), "
+                f"spacing_status={spacing_res.get('status')})"
+            ),
+            "limitations": list(LIMITATIONS),
+        }
+
     # 3. Synthesize cross-page drift (only emit dimensions with ACTUAL inconsistency).
     cross_page_drift: list[dict[str, Any]] = []
 
     if len(margin_by_page) >= 2:
         for side in ("left", "top", "right", "bottom"):
             vals = {pid: m[side] for pid, m in margin_by_page.items() if side in m}
-            if len(set(vals.values())) > 1:
+            if vals and (max(vals.values()) - min(vals.values())) > 2.0:
                 cross_page_drift.append({
                     "dimension": f"outer_margin_{side}",
                     "values_by_page": vals,
@@ -849,14 +968,26 @@ def xray_report(
                 ),
             })
 
-    # 5. Optional baseline diff (exact changed pages for targeted recapture).
+    # 5. Optional baseline diff (fail closed if baseline cannot be read or compared).
     baseline_diff: dict[str, Any] | None = None
     if baseline is not None:
         try:
             base_report_str, _ = resolve_project_input(baseline, None)
-            baseline_diff = _diff_against_baseline(read_data, Path(base_report_str))
+            baseline_diff = _diff_against_baseline(report_path, read_data, Path(base_report_str))
         except ValueError as exc:
             baseline_diff = {"error": str(exc)}
+        if not isinstance(baseline_diff, Mapping) or "error" in baseline_diff:
+            err_msg = baseline_diff.get("error", "baseline comparison failed") if isinstance(baseline_diff, Mapping) else "baseline comparison failed"
+            return {
+                "schema": SCHEMA,
+                "tool": "vqs.xray",
+                "verdict": "blocked",
+                "status": "blocked",
+                "source_sha256": before_digest,
+                "baseline_diff": baseline_diff,
+                "reason": f"baseline comparison failed: {err_msg}",
+                "limitations": list(LIMITATIONS),
+            }
 
     # 6. Summary counts for quick agent triage.
     total_overlaps = sum(len(p["visible_overlaps"]) for p in page_summaries)
@@ -878,11 +1009,16 @@ def xray_report(
         )
         else "no_static_alerts"
     )
+    verdict = (
+        "fail" if status == "fail"
+        else "review_required" if status == "attention"
+        else "no_static_alerts"
+    )
 
     return {
         "schema": SCHEMA,
         "tool": "vqs.xray",
-        "verdict": "fail" if status == "fail" else "pass",
+        "verdict": verdict,
         "status": status,
         "source_sha256": before_digest,
         "summary": {
@@ -921,11 +1057,19 @@ def xray_report(
 def format_xray_markdown(payload: Mapping[str, Any]) -> str:
     """Render a compact, token-efficient Markdown X-ray report for agents and humans."""
     if payload.get("status") == "blocked":
-        return (
-            f"# VQS X-Ray: BLOCKED\n\n"
-            f"- **Reason:** {payload.get('reason', 'unreadable report')}\n"
-            f"- **Source issues:** {len(payload.get('source_issues') or [])}\n"
-        )
+        lines = [
+            "# VQS X-Ray: BLOCKED",
+            "",
+            f"- **Reason:** {payload.get('reason', 'unreadable report')}",
+            f"- **Source issues:** {len(payload.get('source_issues') or [])}",
+        ]
+        g_errs = payload.get("geometry_errors") or []
+        if g_errs:
+            lines.append(f"- **Geometry errors ({len(g_errs)}):** {g_errs[:5]}")
+        bdiff = payload.get("baseline_diff")
+        if isinstance(bdiff, Mapping) and bdiff.get("error"):
+            lines.append(f"- **Baseline error:** {bdiff['error']}")
+        return "\n".join(lines) + "\n"
 
     s = payload["summary"]
     status_label = str(payload["status"]).replace("_", " ").upper()
@@ -971,7 +1115,8 @@ def format_xray_markdown(payload: Mapping[str, Any]) -> str:
         lines.extend([
             "",
             "## Baseline Diff (Targeted Recapture)",
-            f"- **Global/theme changed:** `{bdiff['global_changed']}`",
+            f"- **Semantic model changed:** `{bdiff.get('model_changed', False)}`",
+            f"- **Global/theme/model changed:** `{bdiff['global_changed']}`",
             f"- **Recapture needed ({len(recap)}):** {', '.join(f'`{p}`' for p in recap) or 'none'}",
             f"- **Unchanged ({len(unch)}):** {', '.join(f'`{p}`' for p in unch) or 'none'}",
         ])

@@ -309,6 +309,17 @@ def test_stacked_title_subtitle_textboxes_exempt_while_textbox_to_card_collision
     assert len(tight) == 1
     assert tight[0]["visual_id"] == "c1"
 
+    # Negative control: non-abutting stacked textboxes (gap > 4px) MUST still be checked for gutter spread.
+    wide_tb = [{
+        "page": "p1", "width": 1280, "height": 720,
+        "visuals": [
+            _visual("tb1", "textbox", 24, 24, 608, 40),
+            _visual("tb2", "textbox", 24, 76, 608, 40),   # 12px gap (>4px, not abutting header)
+            _visual("c1", "card", 24, 176, 608, 100),     # 60px gap -> 48px spread
+        ],
+    }]
+    assert any(f["subtype"] == "gutter_inconsistency" for f in audit_spacing(wide_tb)["findings"])
+
 
 def test_slicer_zero_padding_exempt_by_default_but_chart_and_explicit_policy_enforce():
     pages = [{
@@ -316,6 +327,7 @@ def test_slicer_zero_padding_exempt_by_default_but_chart_and_explicit_policy_enf
         "visuals": [
             _visual(
                 "s1", "slicer", 960, 24, 296, 76,
+                slicer_mode="Dropdown",
                 border_shown=True,
                 padding={"top": 0, "right": 0, "bottom": 0, "left": 0},
             ),
@@ -325,6 +337,20 @@ def test_slicer_zero_padding_exempt_by_default_but_chart_and_explicit_policy_enf
     res_default = audit_spacing(pages)
     assert res_default["status"] == "clean"
     assert res_default["findings"] == []
+
+    # Non-dropdown slicer (e.g. Tile or unset mode) with 0px framed padding MUST still flag.
+    tile_slicer = [{
+        "page": "p1", "width": 1280, "height": 720,
+        "visuals": [
+            _visual(
+                "s_tile", "slicer", 960, 24, 296, 76,
+                slicer_mode="Tile",
+                border_shown=True,
+                padding={"top": 0, "right": 0, "bottom": 0, "left": 0},
+            ),
+        ],
+    }]
+    assert any(f["subtype"] == "zero_framed_padding" for f in audit_spacing(tile_slicer)["findings"])
 
     # Explicit policy still enforces min_container_padding on slicers.
     policy = {"schema": POLICY_SCHEMA, "source_sha256": "c" * 64, "rules": {"min_container_padding": 4}}
