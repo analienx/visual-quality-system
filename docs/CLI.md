@@ -8,7 +8,7 @@ supports explicit `release_scope=powerbi-core|word-docx|combined`;
 this field is **not** a documented CLI flag. See
 [architecture](ARCHITECTURE.md) and [acceptance](ACCEPTANCE_MATRIX.md).
 
-Install the [v0.5.0 release wheel](https://github.com/analienx/visual-quality-system/releases/tag/v0.5.0) with `pip install <wheel-file>` (use `pip install -e .` only for development) — this exposes the `vqs`
+Install the [v0.6.0 release wheel](https://github.com/analienx/visual-quality-system/releases/tag/v0.6.0) with `pip install <wheel-file>` (use `pip install -e .` only for development) to expose the `vqs`
 entry point. Every command below was executed against synthetic fixtures
 during development; see `tests/test_pipeline.py` and
 `tests/test_validate_commands.py` for runnable shapes.
@@ -23,6 +23,17 @@ Start with `vqs run` for the whole sequence with sealed stage evidence
 below expose each stage separately for debugging (expert interface).
 `vqs --version` prints the package version and `python -m vqs`
 works anywhere the installed `vqs` does.
+
+
+## X-Ray (read-only whole-report map)
+
+```console
+vqs xray REPORT
+vqs xray REPORT --baseline BASELINE_REPORT
+vqs xray REPORT --format json
+```
+
+Read-only static PBIR/TMDL diagnostic map across all pages: page margins, fractional positions, overlaps, cross-page style/gridline drift, semantic color conflicts and multi-color bar observations, `fitToContent` table width observations, spacing findings, and model-aware `--baseline` recapture recommendations. Fails closed (`blocked`, exit `2`) on malformed positions, unreadable baselines, or broken local model links. Static checks never certify rendered visuals or live DAX data.
 
 
 ## Design
@@ -272,10 +283,10 @@ The runner image and package index remain external inputs; a locked mirror or
 verified release wheel is needed if your environment requires stronger supply
 chain reproducibility.
 
-The gate and composite GitHub Action ship in v0.3.0 and continue in v0.5.0. VQS is not currently published
+The gate and composite GitHub Action ship in v0.3.0 and continue in v0.6.0. VQS is not currently published
 as a PyPI distribution. Select and review the source commit yourself, or use a
-[published release artifact](https://github.com/analienx/visual-quality-system/releases/tag/v0.5.0)
-after verifying its [SHA-256 digest](https://github.com/analienx/visual-quality-system/releases/download/v0.5.0/SHA256SUMS)
+[published release artifact](https://github.com/analienx/visual-quality-system/releases/tag/v0.6.0)
+after verifying its [SHA-256 digest](https://github.com/analienx/visual-quality-system/releases/download/v0.6.0/SHA256SUMS)
 and supported capabilities.
 
 The job deliberately uses `pull_request`, read-only repository permissions,
