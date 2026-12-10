@@ -227,8 +227,11 @@ def test_xray_baseline_diff_identifies_only_changed_pages_and_global_theme_chang
     v2["position"]["width"] = 320
     v2_path.write_text(json.dumps(v2, indent=2), encoding="utf-8")
 
-    res = xray_report(edited, baseline=base)
+    res, md_diff, rc_diff = main_xray(edited, baseline=base, fmt="markdown")
+    assert rc_diff == 0
     bdiff = res["baseline_diff"]
+    assert bdiff["model_scope"] == "no_local_model"
+    assert "not compared (no local model)" in md_diff
     assert bdiff["global_changed"] is False
     assert bdiff["changed_pages"] == ["p2"]
     assert bdiff["unchanged_pages"] == ["p1", "p3"]

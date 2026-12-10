@@ -169,8 +169,16 @@ def _load_theme_data_colors(report_root: Path, report_doc: Mapping[str, Any] | N
     # Reject traversal or path separators before resolving on disk.
     if "/" in tname or "\\" in tname or ".." in Path(tname).parts:
         return []
-    res_dir = (report_root / "StaticResources" / "RegisteredResources").resolve()
-    if not res_dir.is_dir():
+    report_resolved = report_root.resolve()
+    static_dir = report_root / "StaticResources"
+    raw_res_dir = static_dir / "RegisteredResources"
+    if is_link_or_junction(static_dir) or is_link_or_junction(raw_res_dir):
+        return []
+    try:
+        res_dir = raw_res_dir.resolve()
+    except OSError:
+        return []
+    if not res_dir.is_relative_to(report_resolved) or not res_dir.is_dir():
         return []
     raw_candidate = res_dir / tname
     if is_link_or_junction(raw_candidate):
@@ -988,6 +996,17 @@ def xray_report(
                 "reason": f"baseline comparison failed: {err_msg}",
                 "limitations": list(LIMITATIONS),
             }
+        # Re-verify report + referenced model digest after baseline comparison to catch mid-run edits.
+        if source_digest(report_path) != before_digest:
+            return {
+                "schema": SCHEMA,
+                "tool": "vqs.xray",
+                "verdict": "blocked",
+                "status": "blocked",
+                "source_sha256": before_digest,
+                "reason": "report or referenced model changed during baseline comparison",
+                "limitations": list(LIMITATIONS),
+            }
 
     # 6. Summary counts for quick agent triage.
     total_overlaps = sum(len(p["visible_overlaps"]) for p in page_summaries)
@@ -1112,10 +1131,15 @@ def format_xray_markdown(payload: Mapping[str, Any]) -> str:
     if isinstance(bdiff, Mapping) and "recommended_recapture_pages" in bdiff:
         recap = bdiff["recommended_recapture_pages"]
         unch = bdiff["unchanged_pages"]
+        model_label = (
+            "not compared (no local model)"
+            if bdiff.get("model_scope") == "no_local_model"
+            else str(bdiff.get("model_changed", False))
+        )
         lines.extend([
             "",
             "## Baseline Diff (Targeted Recapture)",
-            f"- **Semantic model changed:** `{bdiff.get('model_changed', False)}`",
+            f"- **Semantic model changed:** `{model_label}`",
             f"- **Global/theme/model changed:** `{bdiff['global_changed']}`",
             f"- **Recapture needed ({len(recap)}):** {', '.join(f'`{p}`' for p in recap) or 'none'}",
             f"- **Unchanged ({len(unch)}):** {', '.join(f'`{p}`' for p in unch) or 'none'}",
