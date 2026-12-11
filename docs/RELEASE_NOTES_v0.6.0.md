@@ -1,6 +1,6 @@
 # VQS v0.6.0: Whole-report PBIR X-Ray and lower-noise spacing diagnostics
 
-**Release candidate prepared 10 December 2026.**
+**Published 11 December 2026.**
 
 VQS v0.6.0 adds a fast, read-only whole-report PBIR diagnostic map (`vqs xray` and `vqs_xray`), narrows high-noise `spacing-audit` false positives on real Power BI layouts, and updates the bundled agent skill guidance so AI agents pair deterministic metadata mapping with independent visual design judgment. Existing CLI and MCP entry points remain available.
 

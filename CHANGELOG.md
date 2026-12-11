@@ -2,7 +2,7 @@
 
 ## v0.6.0 - whole-report PBIR X-Ray and lower-noise spacing diagnostics
 
-**Release candidate prepared 10 December 2026.** Adds read-only `vqs xray` / `vqs_xray` (13th MCP tool) for whole-report PBIR mapping and model-aware `--baseline` recapture planning, narrows `spacing-audit` false-positive exemptions (`multiRowCard`, dropdown slicers, `0..4 px` stacked header textboxes), and updates bundled `SKILL.md` guidance with explicit static limitations (PR #222, merge `f296363`, independent cross-family Claude review `#6283009601`). No G2/G4/G6 report-level acceptance. [Release notes](docs/RELEASE_NOTES_v0.6.0.md).
+**Published 11 December 2026.** Adds read-only `vqs xray` / `vqs_xray` (13th MCP tool) for whole-report PBIR mapping and model-aware `--baseline` recapture planning, narrows `spacing-audit` false-positive exemptions (`multiRowCard`, dropdown slicers, `0..4 px` stacked header textboxes), and updates bundled `SKILL.md` guidance with explicit static limitations (PR #222, merge `f296363`, independent cross-family Claude review `#6283009601`). No G2/G4/G6 report-level acceptance. [Release notes](docs/RELEASE_NOTES_v0.6.0.md).
 
 ## v0.5.0 - agent-first design and repair
 

@@ -8,7 +8,7 @@
 
 ### v0.6.0 — latest
 
-**Release candidate prepared 10 December 2026.** Fast read-only `vqs xray` / `vqs_xray` whole-report PBIR map with model-aware `--baseline` recapture planning, lower-noise `spacing-audit` exemptions, and updated `SKILL.md` static-boundary guidance (PR #222). Static/synthetic CI verified (14/14); no report-level G2/G4/G6 acceptance.
+**Published 11 December 2026.** Fast read-only `vqs xray` / `vqs_xray` whole-report PBIR map with model-aware `--baseline` recapture planning, lower-noise `spacing-audit` exemptions, and updated `SKILL.md` static-boundary guidance (PR #222). Static/synthetic CI verified (14/14); no report-level G2/G4/G6 acceptance.
 
 [Download v0.6.0](https://github.com/analienx/visual-quality-system/releases/tag/v0.6.0) · [SHA-256 checksums](https://github.com/analienx/visual-quality-system/releases/download/v0.6.0/SHA256SUMS) · [Release notes and limits](RELEASE_NOTES_v0.6.0.md)
 
