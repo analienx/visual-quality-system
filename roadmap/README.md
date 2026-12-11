@@ -8,7 +8,7 @@ VQS helps people and their agents improve Power BI reports with source-grounded 
 
 ### Current release
 
-See [v0.5.0 release notes](../docs/RELEASE_NOTES_v0.5.0.md) and [release history](../docs/RELEASES.md).
+See [v0.6.0 release notes](../docs/RELEASE_NOTES_v0.6.0.md) and [release history](../docs/RELEASES.md).
 
 ### v0.3.0 — historical milestone
 

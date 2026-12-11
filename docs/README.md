@@ -1,6 +1,6 @@
 # VQS documentation
 
-Choose a path based on what you want to do. The **latest release (v0.5.0)** was published on **9 December 2026**: agent-first story and quality assessment, coordinated candidate repair, opt-in affected-page Desktop rendering and compact CLI/MCP feedback, alongside existing visual QA and regression gates. [Release notes](RELEASE_NOTES_v0.5.0.md) · [Release history](RELEASES.md) · [Download](https://github.com/analienx/visual-quality-system/releases/tag/v0.5.0) · [SHA-256 checksums](https://github.com/analienx/visual-quality-system/releases/download/v0.5.0/SHA256SUMS)
+Choose a path based on what you want to do. The **latest release (v0.6.0)** adds read-only `vqs xray` / `vqs_xray` whole-report PBIR mapping with model-aware `--baseline` recapture planning and lower-noise `spacing-audit` rules alongside `vqs design`, visual QA, and regression gates. [Release notes](RELEASE_NOTES_v0.6.0.md) · [Release history](RELEASES.md) · [Download](https://github.com/analienx/visual-quality-system/releases/tag/v0.6.0) · [SHA-256 checksums](https://github.com/analienx/visual-quality-system/releases/download/v0.6.0/SHA256SUMS)
 
 <a id="start-here"></a>
 <a id="the-everyday-loop"></a>

@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.6.0 - whole-report PBIR X-Ray and lower-noise spacing diagnostics
+
+**Published 11 December 2026.** Adds read-only `vqs xray` / `vqs_xray` (13th MCP tool) for whole-report PBIR mapping and model-aware `--baseline` recapture planning, narrows `spacing-audit` false-positive exemptions (`multiRowCard`, dropdown slicers, `0..4 px` stacked header textboxes), and updates bundled `SKILL.md` guidance with explicit static limitations (PR #222, merge `f296363`, independent cross-family Claude review `#6283009601`). No G2/G4/G6 report-level acceptance. [Release notes](docs/RELEASE_NOTES_v0.6.0.md).
+
 ## v0.5.0 - agent-first design and repair
 
 **Published 9 December 2026.** New compact CLI/MCP design workflow, coordinated candidate repairs, persistent disposable Desktop rendering with per-page witness checks, bounded residual repair, conservative visual measurements and run-scoped PNG cache. Table capacity is advisory. Native engineering benchmark passed on Desktop 2.160.1233.0. No G2/G4/G6 report-level acceptance. [Release notes](docs/RELEASE_NOTES_v0.5.0.md).

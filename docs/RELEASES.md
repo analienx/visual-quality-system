@@ -6,7 +6,13 @@
 
 ## Published versions
 
-### v0.5.0 — latest
+### v0.6.0 — latest
+
+**Published 11 December 2026.** Fast read-only `vqs xray` / `vqs_xray` whole-report PBIR map with model-aware `--baseline` recapture planning, lower-noise `spacing-audit` exemptions, and updated `SKILL.md` static-boundary guidance (PR #222). Static/synthetic CI verified (14/14); no report-level G2/G4/G6 acceptance.
+
+[Download v0.6.0](https://github.com/analienx/visual-quality-system/releases/tag/v0.6.0) · [SHA-256 checksums](https://github.com/analienx/visual-quality-system/releases/download/v0.6.0/SHA256SUMS) · [Release notes and limits](RELEASE_NOTES_v0.6.0.md)
+
+### v0.5.0
 
 **Published 9 December 2026.** Agent-first story/quality design workflow, coordinated candidate repairs, opt-in affected-page Desktop rendering and bounded convergence. Native engineering benchmark verified on Desktop 2.160.1233.0; no report-level G2/G4/G6 acceptance.
 
