@@ -8,7 +8,13 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from vqs.pbir import source_digest
-from vqs.powerbi.desktop_source import collect, local_semantic_model, project_artifacts
+from vqs.powerbi.desktop_native_provenance import _snapshot_project
+from vqs.powerbi.desktop_source import (
+    collect,
+    is_link_or_junction,
+    local_semantic_model,
+    project_artifacts,
+)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -30,29 +36,33 @@ def main(argv: list[str] | None = None) -> int:
     result = (collect(args.project, args.desktop_pid, native_save_witness=witness)
               if witness is not None else collect(args.project, args.desktop_pid))
     try:
-        wrapper, report = project_artifacts(args.project)
-        result["report_source_sha256"] = source_digest(report)
-        result["wrapper_sha256"] = hashlib.sha256(wrapper.read_bytes()).hexdigest()
-        # Follow the declared PBIR datasetReference.byPath. A sibling folder
-        # named like the report may contain an entirely different model.
-        model, reference_kind = local_semantic_model(args.project, report, wrapper)
-        result["model_reference_status"] = reference_kind
-        result["model_source_sha256"] = None
-        if model is not None and reference_kind == "byPath_source_checked":
-            if model.is_symlink() or any(f.is_symlink() for f in model.rglob("*")):
-                raise ValueError("symlinked semantic model is not an attested source")
-            files = [f for f in model.rglob("*") if f.is_file()
-                     and ".pbi" not in f.relative_to(model).parts
-                     and f.name != ".platform"]
-            h = hashlib.sha256()
-            for f in sorted(files):
-                relative = f.relative_to(model).as_posix().encode("utf8")
-                h.update(len(relative).to_bytes(4, "big"))
-                h.update(relative)
-                content = f.read_bytes()
-                h.update(len(content).to_bytes(8, "big"))
-                h.update(content)
-            result["model_source_sha256"] = h.hexdigest() if files else None
+        if witness is not None:
+            # Bind emitted digests strictly to the verified single-pass witness inventory.
+            # Never re-read definition.pbir or a potentially switched model from disk after verify().
+            if result.get("loaded_file_attested") is True:
+                wrapper_sha = result.get("verified_wrapper_sha256")
+                report_sha = result.get("verified_report_source_sha256")
+                if not isinstance(wrapper_sha, str) or not isinstance(report_sha, str):
+                    raise ValueError("verified native-save digests missing from attestation")
+                result["wrapper_sha256"] = wrapper_sha
+                result["report_source_sha256"] = report_sha
+                result["model_source_sha256"] = result.get("verified_model_source_sha256")
+                result["model_reference_status"] = result.get("local_model_reference")
+        else:
+            wrapper, report = project_artifacts(args.project)
+            model, reference_kind = local_semantic_model(args.project, report, wrapper)
+            result["model_reference_status"] = reference_kind
+            if model is not None and reference_kind == "byPath_source_checked":
+                _, _, _, _, _, _, digests = _snapshot_project(args.project, collect_bytes=False)
+                result["wrapper_sha256"] = digests["wrapper_sha256"]
+                result["report_source_sha256"] = digests["report_source_sha256"]
+                result["model_source_sha256"] = digests["model_source_sha256"]
+            else:
+                if is_link_or_junction(report) or (model is not None and is_link_or_junction(model)):
+                    raise ValueError("symlinked or junctioned report/model is not an attested source")
+                result["report_source_sha256"] = source_digest(report)
+                result["wrapper_sha256"] = hashlib.sha256(wrapper.read_bytes()).hexdigest()
+                result["model_source_sha256"] = None
     except (OSError, ValueError, TypeError) as exc:
         result["status"] = "blocked"
         result["loaded_file_attested"] = False
