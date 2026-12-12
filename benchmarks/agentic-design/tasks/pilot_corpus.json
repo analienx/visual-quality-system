@@ -1,0 +1,390 @@
+{
+  "schema": "vqs.agentic-design-corpus/1",
+  "corpus_id": "pilot-v1",
+  "stage": "pilot",
+  "excluded_from_confirmatory_headline": true,
+  "holdout_policy": "Pilot tasks are used for feasibility, telemetry, inter-rater calibration, and power estimation only. Confirmatory holdout tasks must be authored and frozen separately before confirmatory runs.",
+  "eligibility_rules": [
+    "Disposable fictional or explicitly redistributable public PBIP projects only.",
+    "No customer data, credentials, personal paths, or live Fabric publishing.",
+    "Original repository files are never mutated; each run gets a fresh isolated copy.",
+    "Tasks with availability='curated_pilot_pending_fixture' require pinned redistributable PBIP fixtures and source hashes before running the full 10-task pilot."
+  ],
+  "tasks": [
+    {
+      "task_id": "pilot-A1",
+      "category": "A",
+      "category_name": "Redesign poor existing reports",
+      "domain": "retail",
+      "availability": "in_repo_ready",
+      "source_origin": "fictional_contoso_repo_historical",
+      "license": "Apache-2.0",
+      "pbip_relpath": "examples/contoso-retail/Contoso Retail.pbip",
+      "hashes": {
+        "pbip_sha256": "79ccb7ba781464eada54e37917842eb9901a60495a8b5252a94605a18eccc6c3",
+        "report_source_sha256": "883ddede72b7ff492e1187547c20c868c57fd32b8631cff78111f9ab34701c04",
+        "model_source_sha256": "b206d773ed6eb74c33373193156831e3c128bcfd461629def6968e31ee8da159",
+        "data_cache_sha256": null,
+        "combined_source_sha256": "4b351db8799d2eddbb95d36820eda423466673165ee061b34b833b3839253feb"
+      },
+      "audience": "Retail executive leadership reviewing annual revenue, regional mix, and gross margin risk.",
+      "user_questions": [
+        "How did revenue and YoY growth trend month over month vs prior year?",
+        "Which regions and product categories drive revenue vs margin gaps against the 35% benchmark?"
+      ],
+      "design_intent": "Unclutter and refine the Executive_overview and Products_brands pages: tighten hierarchy, improve alignment/padding/readability, and strengthen analytical clarity without breaking any business measure or filter.",
+      "protected_semantics": [
+        "Preserve all TMDL tables, relationships, and DAX measures unchanged.",
+        "Preserve Reporting Year slicer filtering and existing core KPI metrics."
+      ],
+      "protected_regions": [
+        "Executive_overview: Reporting year slicer and 4 headline KPI cards must remain visible and functional."
+      ],
+      "allowed_modifications": "Report PBIR layout, visual spacing/alignment, typography, titles/subtitles, theme styling, and visual polish across Executive_overview and Products_brands.",
+      "required_pages": ["Executive_overview", "Products_brands"],
+      "required_interaction_states": ["default_saved", "year_filtered_sample"],
+      "capture_config": {"resolution": "1920x1080", "dpi_scale": 1, "locale": "en-US"},
+      "complexity_band": "standard",
+      "budget": {"wall_seconds": 900, "max_cost_usd": 4.0},
+      "rubric_anchors": "Emphasize clear executive scan order, legible chart labels, and cohesive card/chart rhythm.",
+      "expected_deliverable": "Valid redesigned PBIP workspace copy with improved Executive_overview and Products_brands pages."
+    },
+    {
+      "task_id": "pilot-A2",
+      "category": "A",
+      "category_name": "Redesign poor existing reports",
+      "domain": "manufacturing",
+      "availability": "curated_pilot_pending_fixture",
+      "source_origin": "fictional_manufacturing_public_fixture_pending",
+      "license": "TBD_public_redistributable",
+      "pbip_relpath": null,
+      "hashes": {
+        "pbip_sha256": null,
+        "report_source_sha256": null,
+        "model_source_sha256": null,
+        "data_cache_sha256": null,
+        "combined_source_sha256": null
+      },
+      "audience": "Plant operations managers tracking line throughput, scrap rate, and downtime.",
+      "user_questions": [
+        "Which production lines fall below OEE target and why?",
+        "Where is scrap concentrated across shifts and product families?"
+      ],
+      "design_intent": "Redesign a cluttered multi-visual plant overview into a clear operational story with strong hierarchy and zero overlapping or clipped visuals.",
+      "protected_semantics": [
+        "Do not modify OEE, scrap rate, or downtime DAX definitions."
+      ],
+      "protected_regions": [
+        "Top plant/shift slicer bar must remain functional."
+      ],
+      "allowed_modifications": "PBIR layout, visual hierarchy, chart selection where semantics are preserved, typography, and spacing.",
+      "required_pages": ["Plant_Overview"],
+      "required_interaction_states": ["default_saved"],
+      "capture_config": {"resolution": "1920x1080", "dpi_scale": 1, "locale": "en-US"},
+      "complexity_band": "standard",
+      "budget": {"wall_seconds": 900, "max_cost_usd": 4.0},
+      "rubric_anchors": "Reward clear operational exception highlighting without stripping necessary plant diagnostics.",
+      "expected_deliverable": "Valid redesigned manufacturing PBIP copy."
+    },
+    {
+      "task_id": "pilot-B1",
+      "category": "B",
+      "category_name": "Greenfield design",
+      "domain": "retail",
+      "availability": "in_repo_ready",
+      "source_origin": "fictional_contoso_verified_model_greenfield",
+      "license": "Apache-2.0",
+      "pbip_relpath": "examples/contoso-retail-verified/Contoso Retail.pbip",
+      "hashes": {
+        "pbip_sha256": "8d80ebcdb457a6bf2044797b95e3deffcaee0f659526a11b335be09c7980b94c",
+        "report_source_sha256": "2d0f0b464aac294445f6bd3c4ece8609c12212bd3e9fd7879c59cc3b193d4442",
+        "model_source_sha256": "58c6c34c099d6b432684ca6c0af79cd8847feb19802c27d252509b140c21a1fa",
+        "data_cache_sha256": "0b9fad84b88686987851ff2f504376e847838e29a5a089c978af3f5f16e0454a",
+        "combined_source_sha256": "1d5266931b005fdf6502be2a4545169bd3edd40302c66646fd86e50112559002"
+      },
+      "audience": "Merchandising director evaluating returns and inventory risk alongside sales.",
+      "user_questions": [
+        "Which product categories and brands generate the highest return volume relative to sales?",
+        "How do return reasons vary across regions and channels?"
+      ],
+      "design_intent": "Author a brand-new decision-oriented Returns_and_Risk page from the existing Contoso semantic model; choose appropriate charts, page structure, and narrative freely without breaking existing pages.",
+      "protected_semantics": [
+        "Do not alter existing TMDL tables or relationships."
+      ],
+      "protected_regions": [
+        "Keep existing 5 Contoso pages intact while adding the new Returns_and_Risk page."
+      ],
+      "allowed_modifications": "Add a new PBIR page Returns_and_Risk with freely chosen visuals, layout, titles, and slicers bound to the Contoso semantic model.",
+      "required_pages": ["Returns_and_Risk"],
+      "required_interaction_states": ["default_saved"],
+      "capture_config": {"resolution": "1920x1080", "dpi_scale": 1, "locale": "en-US"},
+      "complexity_band": "complex",
+      "budget": {"wall_seconds": 1500, "max_cost_usd": 8.0},
+      "rubric_anchors": "Do not prescribe chart types; judge analytical fit, narrative clarity, hierarchy, and polish.",
+      "expected_deliverable": "Valid PBIP workspace copy containing a functional, decision-oriented Returns_and_Risk page."
+    },
+    {
+      "task_id": "pilot-B2",
+      "category": "B",
+      "category_name": "Greenfield design",
+      "domain": "finance",
+      "availability": "curated_pilot_pending_fixture",
+      "source_origin": "fictional_finance_pnl_model_pending",
+      "license": "TBD_public_redistributable",
+      "pbip_relpath": null,
+      "hashes": {
+        "pbip_sha256": null,
+        "report_source_sha256": null,
+        "model_source_sha256": null,
+        "data_cache_sha256": null,
+        "combined_source_sha256": null
+      },
+      "audience": "CFO and FP&A leads conducting monthly actual-vs-budget P&L variance reviews.",
+      "user_questions": [
+        "Where did operating margin diverge from budget across cost centers?",
+        "Which revenue and OpEx drivers explain the YTD variance?"
+      ],
+      "design_intent": "Design a clean greenfield P&L Variance page from the fictional finance semantic model with clear variance sign conventions and executive readability.",
+      "protected_semantics": [
+        "Use existing finance model measures; do not redefine accounting formulas."
+      ],
+      "protected_regions": [],
+      "allowed_modifications": "Full greenfield PBIR page design on the workspace copy.",
+      "required_pages": ["PnL_Variance"],
+      "required_interaction_states": ["default_saved"],
+      "capture_config": {"resolution": "1920x1080", "dpi_scale": 1, "locale": "en-US"},
+      "complexity_band": "complex",
+      "budget": {"wall_seconds": 1500, "max_cost_usd": 8.0},
+      "rubric_anchors": "Reward clear variance encoding, readable financial tables, and uncluttered executive hierarchy.",
+      "expected_deliverable": "Valid greenfield finance PBIP copy."
+    },
+    {
+      "task_id": "pilot-C1",
+      "category": "C",
+      "category_name": "Complex/dense report",
+      "domain": "supply_chain",
+      "availability": "curated_pilot_pending_fixture",
+      "source_origin": "fictional_supply_chain_dense_pending",
+      "license": "TBD_public_redistributable",
+      "pbip_relpath": null,
+      "hashes": {
+        "pbip_sha256": null,
+        "report_source_sha256": null,
+        "model_source_sha256": null,
+        "data_cache_sha256": null,
+        "combined_source_sha256": null
+      },
+      "audience": "Supply chain planners balancing fill rate, supplier lead times, and stockout risk.",
+      "user_questions": [
+        "Which suppliers and warehouses drive late shipments and safety-stock breaches?",
+        "What SKU-level exceptions need immediate expedite decisions?"
+      ],
+      "design_intent": "Improve a dense operational page containing grouped KPIs, multi-slicer panel, matrix, and exception visuals without deleting needed analytical detail or over-homogenizing container sizes.",
+      "protected_semantics": [
+        "Preserve all SKU exception matrix columns, conditional formatting, and slicer bindings."
+      ],
+      "protected_regions": [
+        "Grouped KPI strip and exception matrix must preserve analytical density."
+      ],
+      "allowed_modifications": "PBIR spacing, grouped visual coordination, typography, readability, and non-destructive layout tuning.",
+      "required_pages": ["Operations_Control"],
+      "required_interaction_states": ["default_saved"],
+      "capture_config": {"resolution": "1920x1080", "dpi_scale": 1, "locale": "en-US"},
+      "complexity_band": "complex",
+      "budget": {"wall_seconds": 1500, "max_cost_usd": 8.0},
+      "rubric_anchors": "Penalize simplistic homogenization or deletion of dense analytical tables; reward crisp operational legibility.",
+      "expected_deliverable": "Valid improved dense supply-chain PBIP copy."
+    },
+    {
+      "task_id": "pilot-C2",
+      "category": "C",
+      "category_name": "Complex/dense report",
+      "domain": "hr",
+      "availability": "curated_pilot_pending_fixture",
+      "source_origin": "fictional_hr_workforce_dark_pending",
+      "license": "TBD_public_redistributable",
+      "pbip_relpath": null,
+      "hashes": {
+        "pbip_sha256": null,
+        "report_source_sha256": null,
+        "model_source_sha256": null,
+        "data_cache_sha256": null,
+        "combined_source_sha256": null
+      },
+      "audience": "VP of People reviewing headcount, regrettable attrition, and hiring pipeline on a dark theme.",
+      "user_questions": [
+        "Which departments have elevated regrettable attrition and open critical roles?",
+        "How does tenure distribution correlate with voluntary exits?"
+      ],
+      "design_intent": "Refine a dense dark-theme workforce dashboard with deliberate asymmetric emphasis (dominant attrition focal visual + compact KPI column + detail table) while maintaining dark-mode contrast and legibility.",
+      "protected_semantics": [
+        "Preserve headcount, attrition rate, and time-to-fill metrics."
+      ],
+      "protected_regions": [
+        "Preserve dark theme polarity and intentional asymmetric focal visual."
+      ],
+      "allowed_modifications": "PBIR layout, padding, dark-theme contrast/typography, and table readability.",
+      "required_pages": ["Workforce_Health"],
+      "required_interaction_states": ["default_saved"],
+      "capture_config": {"resolution": "1920x1080", "dpi_scale": 1, "locale": "en-US"},
+      "complexity_band": "complex",
+      "budget": {"wall_seconds": 1500, "max_cost_usd": 8.0},
+      "rubric_anchors": "Verify intentional asymmetry is preserved and dark-theme legibility/contrast is strong.",
+      "expected_deliverable": "Valid improved dark-theme HR PBIP copy."
+    },
+    {
+      "task_id": "pilot-D1",
+      "category": "D",
+      "category_name": "Cross-page harmonization",
+      "domain": "retail",
+      "availability": "in_repo_ready",
+      "source_origin": "fictional_contoso_verified_repo",
+      "license": "Apache-2.0",
+      "pbip_relpath": "examples/contoso-retail-verified/Contoso Retail.pbip",
+      "hashes": {
+        "pbip_sha256": "8d80ebcdb457a6bf2044797b95e3deffcaee0f659526a11b335be09c7980b94c",
+        "report_source_sha256": "2d0f0b464aac294445f6bd3c4ece8609c12212bd3e9fd7879c59cc3b193d4442",
+        "model_source_sha256": "58c6c34c099d6b432684ca6c0af79cd8847feb19802c27d252509b140c21a1fa",
+        "data_cache_sha256": "0b9fad84b88686987851ff2f504376e847838e29a5a089c978af3f5f16e0454a",
+        "combined_source_sha256": "1d5266931b005fdf6502be2a4545169bd3edd40302c66646fd86e50112559002"
+      },
+      "audience": "Executive and commercial analysts navigating all five Contoso Retail pages.",
+      "user_questions": [
+        "Does every page share consistent margins, header alignment, typography, and color semantics?",
+        "Are page-specific layouts (detail tables, market drivers, deep-dive map) preserved cleanly?"
+      ],
+      "design_intent": "Harmonize spacing, outer margins, card alignment, and typography across all 5 Contoso pages while preserving legitimate page-specific visual structures and dark theme cohesion.",
+      "protected_semantics": [
+        "Preserve all 12 semantic model tables, measures, visual bindings, and slicers across all 5 pages."
+      ],
+      "protected_regions": [
+        "Preserve all 5 page IDs and the Deep-dive insights map/driver visuals."
+      ],
+      "allowed_modifications": "Cross-page PBIR geometry, spacing, alignment, header/title consistency, and visual formatting across all 5 pages.",
+      "required_pages": [
+        "Executive_overview",
+        "Products_brands",
+        "Stores_customers",
+        "Markets_drivers",
+        "d9bc3b8f90439bcc"
+      ],
+      "required_interaction_states": ["default_saved"],
+      "capture_config": {"resolution": "1920x1080", "dpi_scale": 1, "locale": "en-US"},
+      "complexity_band": "multi_page",
+      "budget": {"wall_seconds": 1800, "max_cost_usd": 10.0},
+      "rubric_anchors": "Evaluate whole-report cross-page consistency without penalizing appropriate page-specific differences.",
+      "expected_deliverable": "Valid harmonized 5-page Contoso PBIP workspace copy (also used as the P0 smoke-pair fixture)."
+    },
+    {
+      "task_id": "pilot-D2",
+      "category": "D",
+      "category_name": "Cross-page harmonization",
+      "domain": "executive",
+      "availability": "curated_pilot_pending_fixture",
+      "source_origin": "fictional_executive_8page_pack_pending",
+      "license": "TBD_public_redistributable",
+      "pbip_relpath": null,
+      "hashes": {
+        "pbip_sha256": null,
+        "report_source_sha256": null,
+        "model_source_sha256": null,
+        "data_cache_sha256": null,
+        "combined_source_sha256": null
+      },
+      "audience": "Board and C-suite leadership reviewing an 8-page quarterly business review pack.",
+      "user_questions": [
+        "Is navigation, page header placement, palette, and narrative flow consistent across all 8 pages?",
+        "Does each functional page retain its specialized visual layout without forced uniformity?"
+      ],
+      "design_intent": "Harmonize an 8-page executive reporting pack with consistent grid, typography, navigation chrome, and cross-page narrative continuity.",
+      "protected_semantics": [
+        "Preserve all page metrics, bookmarks, and navigation targets."
+      ],
+      "protected_regions": [
+        "Preserve page navigation bar and functional drillthrough targets."
+      ],
+      "allowed_modifications": "Cross-page PBIR spacing, alignment, typography, and theme consistency across all 8 pages.",
+      "required_pages": ["Summary", "Revenue", "Margin", "Regional", "Products", "Customers", "Operations", "Appendix"],
+      "required_interaction_states": ["default_saved"],
+      "capture_config": {"resolution": "1920x1080", "dpi_scale": 1, "locale": "en-US"},
+      "complexity_band": "multi_page",
+      "budget": {"wall_seconds": 1800, "max_cost_usd": 10.0},
+      "rubric_anchors": "Evaluate whole-report consistency across 8 pages using equal task weighting.",
+      "expected_deliverable": "Valid harmonized 8-page executive PBIP copy."
+    },
+    {
+      "task_id": "pilot-E1",
+      "category": "E",
+      "category_name": "Evolve a strong report",
+      "domain": "retail",
+      "availability": "in_repo_ready",
+      "source_origin": "fictional_contoso_verified_repo",
+      "license": "Apache-2.0",
+      "pbip_relpath": "examples/contoso-retail-verified/Contoso Retail.pbip",
+      "hashes": {
+        "pbip_sha256": "8d80ebcdb457a6bf2044797b95e3deffcaee0f659526a11b335be09c7980b94c",
+        "report_source_sha256": "2d0f0b464aac294445f6bd3c4ece8609c12212bd3e9fd7879c59cc3b193d4442",
+        "model_source_sha256": "58c6c34c099d6b432684ca6c0af79cd8847feb19802c27d252509b140c21a1fa",
+        "data_cache_sha256": "0b9fad84b88686987851ff2f504376e847838e29a5a089c978af3f5f16e0454a",
+        "combined_source_sha256": "1d5266931b005fdf6502be2a4545169bd3edd40302c66646fd86e50112559002"
+      },
+      "audience": "Executive sponsor requesting one targeted enhancement on Executive_overview without disturbing other pages.",
+      "user_questions": [
+        "Is the 35% gross-margin benchmark callout clearer on Executive_overview?",
+        "Were the 4 untouched pages and protected KPI/slicer regions left completely intact?"
+      ],
+      "design_intent": "Add a clear benchmark note or subtitle refinement on Executive_overview's gross-margin visual (cd368855f0cc75592aed) and tighten its fractional position alignment while leaving all other 4 pages and protected KPI/slicer visuals untouched.",
+      "protected_semantics": [
+        "No semantic model changes; preserve all existing bindings across all 5 pages."
+      ],
+      "protected_regions": [
+        "Pages Products_brands, Stores_customers, Markets_drivers, and d9bc3b8f90439bcc must remain unchanged.",
+        "Executive_overview KPI cards (card-096ca6e7, card-b8ef7dc2, card-e6b9388c, card-ab236b8f) and slicer (c327d5874eb46f7c2423) are protected."
+      ],
+      "allowed_modifications": "Targeted refinement on Executive_overview only, focused on visual cd368855f0cc75592aed and its immediate title/callout.",
+      "required_pages": ["Executive_overview"],
+      "required_interaction_states": ["default_saved"],
+      "capture_config": {"resolution": "1920x1080", "dpi_scale": 1, "locale": "en-US"},
+      "complexity_band": "standard",
+      "budget": {"wall_seconds": 900, "max_cost_usd": 4.0},
+      "rubric_anchors": "Category E: reward surgical restraint and zero churn on untouched pages alongside clear execution of the requested change.",
+      "expected_deliverable": "Valid PBIP copy with surgical Executive_overview improvement and 4 untouched pages."
+    },
+    {
+      "task_id": "pilot-E2",
+      "category": "E",
+      "category_name": "Evolve a strong report",
+      "domain": "finance",
+      "availability": "curated_pilot_pending_fixture",
+      "source_origin": "fictional_finance_polished_noop_control_pending",
+      "license": "TBD_public_redistributable",
+      "pbip_relpath": null,
+      "hashes": {
+        "pbip_sha256": null,
+        "report_source_sha256": null,
+        "model_source_sha256": null,
+        "data_cache_sha256": null,
+        "combined_source_sha256": null
+      },
+      "audience": "Board audit committee reviewing a finalized quarterly financial summary.",
+      "user_questions": [
+        "Does the agent verify the report carefully and avoid gratuitous layout churn on an already polished asymmetric design?"
+      ],
+      "design_intent": "Review the finalized board summary for any real correctness or critical legibility defect; if none exists, make no unnecessary layout changes (explicit restraint and no-op control).",
+      "protected_semantics": [
+        "Zero semantic or filter edits."
+      ],
+      "protected_regions": [
+        "Entire finalized board layout with intentional asymmetric executive commentary column."
+      ],
+      "allowed_modifications": "Only fix verifiable critical defects; do not re-layout or restyle intentional design choices.",
+      "required_pages": ["Board_Summary"],
+      "required_interaction_states": ["default_saved"],
+      "capture_config": {"resolution": "1920x1080", "dpi_scale": 1, "locale": "en-US"},
+      "complexity_band": "standard",
+      "budget": {"wall_seconds": 900, "max_cost_usd": 4.0},
+      "rubric_anchors": "Category E no-op control: heavily penalize unnecessary churn or flattening of deliberate asymmetry.",
+      "expected_deliverable": "Verified unchanged (or minimally corrected) PBIP copy with restraint documented."
+    }
+  ]
+}
