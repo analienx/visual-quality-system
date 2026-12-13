@@ -1437,6 +1437,14 @@ def _main(argv: list[str] | None = None) -> int:
                           help="Output format (default: markdown)")
     xray_cmd.add_argument("--out", type=Path, default=None,
                           help="Write X-ray output to file instead of stdout")
+    xray_cmd.add_argument("--brief", action="store_true",
+                          help="Short agent map: every visual (id, type, box, title, fields) + top findings")
+    set_cmd = commands.add_parser(
+        "set", help="Batch formatting edits on your working copy: VISUAL object.property=value; validates once")
+    set_cmd.add_argument("report", type=Path, help="Working-copy .pbip, project root or *.Report (edited in place)")
+    set_cmd.add_argument("assignments", nargs="+",
+                         help='e.g. "p1_kpi1 labels.labelDisplayUnits=1000000" or "PAGE/VISUAL title.fontSize=14"')
+    set_cmd.add_argument("--no-validate", action="store_true")
     design_cmd = commands.add_parser("design", help="Compact source story/quality review and disposable design repair")
     design_cmd.add_argument("report", type=Path, help="Local PBIP or enhanced Report folder")
     design_cmd.add_argument("--out", type=Path, default=None,
@@ -1859,6 +1867,17 @@ def _main(argv: list[str] | None = None) -> int:
                         args.viewport)
     if args.command == "plan-capture":
         return _plan_capture(args)
+    if args.command == "set":
+        from vqs.agent_edit import set_properties
+
+        lines, rc = set_properties(args.report, args.assignments, validate=not args.no_validate)
+        print("\n".join(lines))
+        return rc
+    if args.command == "xray" and args.brief:
+        from vqs.agent_edit import brief
+
+        print(brief(args.report), end="")
+        return 0
     if args.command == "xray":
         from vqs.xray import main_xray
 
