@@ -46,3 +46,22 @@ def test_set_writes_all_or_nothing_and_places_container_objects(tmp_path, monkey
 def test_unparseable_line_is_refused():
     out, rc = agent_edit.set_properties(FIXTURE, ["just words"])
     assert rc == 2 and "cannot parse" in out[0]
+
+
+def test_brief_is_short_and_shows_values_as_set_takes_them():
+    report = Path(__file__).parents[1] / "examples/contoso-retail"
+    candidates = sorted(report.glob("*.pbip")) if report.exists() else []
+    text = agent_edit.brief(candidates[0] if candidates else FIXTURE)
+    assert len(text) < 16_000  # ~4K tokens: the whole point is one cheap read
+    assert "vqs set REPORT" in text and "All-or-nothing" in text
+    assert not any(token.endswith(("D", "L")) and token.split("=")[-1][:-1].isdigit()
+                   for token in text.split() if "=" in token)  # 8D/1L would not round-trip through vqs set
+
+
+def test_literal_is_typeable():
+    lit = agent_edit._literal
+    assert lit({"expr": {"Literal": {"Value": "8D"}}}) == "8"
+    assert lit({"expr": {"Literal": {"Value": "1L"}}}) == "1"
+    assert lit({"expr": {"Literal": {"Value": "'solid'"}}}) == "solid"
+    assert lit({"solid": {"color": {"expr": {"Literal": {"Value": "'#1E4E79'"}}}}}) == "#1E4E79"
+    assert lit({"expr": {"Measure": {}}}) == "(expression)" and lit(None) is None

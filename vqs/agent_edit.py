@@ -64,13 +64,18 @@ def _kind(prop_type: str | None, value: str) -> str:
 
 
 def _literal(value: Any) -> str | None:
-    """Readable current value of an encoded property, for before -> after lines."""
+    """Current value as `vqs set` takes it (8D -> 8, 1L -> 1, 'solid' -> solid)."""
     try:
         if "solid" in value:
             value = value["solid"]["color"]
-        return value["expr"]["Literal"]["Value"]
+        raw = value["expr"]["Literal"]["Value"]
     except (KeyError, TypeError):
         return None if value is None else "(expression)"
+    if not isinstance(raw, str):
+        return str(raw)
+    if len(raw) > 1 and raw[0] == raw[-1] == "'":
+        return raw[1:-1]
+    return raw[:-1] if re.fullmatch(r"-?\d+(\.\d+)?[DLM]", raw) else raw
 
 
 def set_properties(report: str | Path, lines: list[str], *, validate: bool = True) -> tuple[list[str], int]:
@@ -147,6 +152,42 @@ def _fields(doc: dict) -> list[str]:
             for p in role.get("projections") or [] if isinstance(p, dict)]
 
 
+# Formatting xray audits, by visual kind, shown so agents need not open visual.json.
+_CARD = (("visualContainerObjects", "border", "radius"), ("objects", "labels", "bold"),
+         ("objects", "labels", "labelDisplayUnits"), ("objects", "labels", "labelPrecision"))
+_CHART = (("visualContainerObjects", "border", "radius"), ("visualContainerObjects", "padding", "*"),
+          ("objects", "valueAxis", "gridlineStyle"))
+_TABLE = (("visualContainerObjects", "border", "radius"), ("visualContainerObjects", "padding", "*"),
+          ("objects", "columnHeaders", "columnAdjustment"))
+
+
+def _shown(vtype: str) -> tuple:
+    from vqs.xray import _COLOR_AUDIT_TYPES, _KPI_CARD_TYPES, _TABLE_TYPES
+
+    low = vtype.lower()
+    return _CARD if low in _KPI_CARD_TYPES else _TABLE if low in _TABLE_TYPES \
+        else _CHART if low in _COLOR_AUDIT_TYPES else ()
+
+
+def _current(doc: dict, vtype: str) -> str:
+    visual = doc.get("visual") if isinstance(doc.get("visual"), dict) else {}
+    values = []
+    for section, obj, prop in _shown(vtype):
+        entries = (visual.get(section) or {}).get(obj)
+        entry = next((e for e in entries if isinstance(e, dict) and "selector" not in e), None) \
+            if isinstance(entries, list) else None
+        props = (entry or {}).get("properties") or {}
+        if prop == "*":  # padding: top,right,bottom,left
+            sides = [_literal(props.get(k)) for k in ("top", "right", "bottom", "left")]
+            if any(sides):
+                values.append(f"{obj}=" + ",".join(x or "-" for x in sides))
+            continue
+        value = _literal(props.get(prop))
+        if value is not None:
+            values.append(f"{obj}.{prop}={value}")
+    return " ".join(values)
+
+
 def brief(report: str | Path, limit: int = 30) -> str:
     """One short read: every visual (id, type, title, fields) and the top findings."""
     from vqs.xray import xray_report
@@ -166,18 +207,26 @@ def brief(report: str | Path, limit: int = 30) -> str:
         box = "x{x:.0f} y{y:.0f} w{width:.0f} h{height:.0f}".format(
             **{k: float(pos.get(k) or 0) for k in ("x", "y", "width", "height")})
         title = _title(v["doc"])
+        current = _current(v["doc"], v["type"])
         lines.append(f"  {v['name']} {v['type']} {box}" + (f' "{title}"' if title else "")
-                     + (f" | {', '.join(_fields(v['doc']))}" if _fields(v["doc"]) else ""))
+                     + (f" | {', '.join(_fields(v['doc']))}" if _fields(v["doc"]) else "")
+                     + (f" | {current}" if current else ""))
     lines.append("Findings:")
     for f in findings[:limit]:
         fix = "; ".join(f"{o['pointer'].split('/properties/')[-1].split('/expr')[0]}->{o['to']}"
                         for o in f.get("fix") or [])
         where = "/".join(x for x in (f.get("page"), f.get("visual")) if x)
+        message = str(f.get("message", "")).removeprefix(where).strip() if where else str(f.get("message", ""))
         prop = _DRIFT_PROPERTY.get(str(f.get("rule", "")).removeprefix("drift."))
-        lines.append(f"  [{f.get('severity', '?')[0]}] {where or '-'} {f.get('message', '')[:160]}"
+        lines.append(f"  [{f.get('severity', '?')[0]}] {where or '-'} {message[:150]}"
                      + (f" FIX {fix}" if fix else "") + (f" (property: {prop})" if prop else ""))
     if len(findings) > limit:
         lines.append(f"  ... {len(findings) - limit} more: vqs xray REPORT --format json")
-    lines.append('Edit: vqs set REPORT "VISUAL object.property=value" ... (validates once; '
-                 "wrong names list valid ones). Re-run vqs xray --brief after edits.")
+    lines.append("Values after '|' are current explicit settings, as vqs set takes them (absent = theme default); "
+                 "padding=top,right,bottom,left (set padding.top=8 etc.).")
+    lines.append("Meanings: labelDisplayUnits = unit divisor (1000 thousands, 1000000 millions); labelPrecision = "
+                 "decimals; columnAdjustment fitToContent|growToFit|fixedWidth; gridlineStyle solid|dashed|dotted.")
+    lines.append('Edit: vqs set REPORT "VISUAL object.property=value" ... e.g. "p1_kpi1 labels.labelPrecision=1" '
+                 '"p3_kpi1 border.radius=8". All-or-nothing: an error writes nothing; prints old -> new per edit, '
+                 "then Microsoft validation. No backup or manual check needed. Re-run vqs xray --brief after edits.")
     return "\n".join(lines) + "\n"
