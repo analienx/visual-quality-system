@@ -33,12 +33,22 @@ vqs xray REPORT --baseline BASELINE_REPORT
 vqs xray REPORT --format json
 ```
 
-Read-only static PBIR/TMDL diagnostic map across all pages: page margins, fractional positions, overlaps, cross-page style/gridline drift, semantic color conflicts and multi-color bar observations, `fitToContent` table width observations, spacing findings, and model-aware `--baseline` recapture recommendations. Fails closed (`blocked`, exit `2`) on malformed positions, unreadable baselines, or broken local model links. Static checks never certify rendered visuals or live DAX data.
+Read-only static PBIR/TMDL diagnostic map across all pages: page margins, fractional positions, overlaps, cross-page style/gridline drift, semantic color conflicts and multi-color bar observations, `fitToContent` table width observations, spacing findings, and model-aware `--baseline` recapture recommendations. It also flags a single
+KPI card filled differently from its row (advisory when the same card is
+highlighted on several pages), explicit non-zero value-axis starts on bar and
+column charts, and bars that share colours without a legend.
+
+The JSON `findings` list gives each issue a stable `id`, a `severity`
+(`review` or `advisory`) and, only where the right value is certain, an exact
+`fix`: JSON-pointer `replace` operations (`file`, `pointer`, `from`, `to`) for
+your own working copy. VQS never applies them. Apply, rerun `vqs xray`, then
+`vqs gate` against the original. Fails closed (`blocked`, exit `2`) on malformed positions, unreadable baselines, or broken local model links. Static checks never certify rendered visuals or live DAX data.
 
 
 ## Design
 
 ```console
+vqs design REPORT
 vqs design REPORT --out NEW_PRIVATE_DIR
 vqs design REPORT --out NEW_PRIVATE_DIR --propose
 vqs design REPORT --out NEW_PRIVATE_DIR --desktop
@@ -46,6 +56,8 @@ vqs design REPORT --out NEW_PRIVATE_DIR --bundle EXISTING_BUNDLE --regions EXIST
 vqs design REPORT --out NEW_PRIVATE_DIR --intent SOURCE_BOUND_INTENT_JSON
 ```
 
+Without `--out`, results go to a new `design-*` folder in the user state
+directory (see `vqs fix` below), never into the report's checkout.
 The command and corresponding MCP `vqs_design` tool
 combine source story and quality diagnosis, supported candidate-only
 geometry and explicit native padding repairs, and a bounded compact result.
@@ -70,6 +82,7 @@ result while keeping sealed stage evidence on disk. It never overwrites the orig
 ```console
 vqs doctor
 vqs fix "C:/Reports/Sales.pbip"
+vqs fix "C:/Reports/Sales.pbip" --format text
 vqs fix "C:/Reports/Sales.pbip" --run-root "C:/private/vqs-runs"
 vqs fix "C:/Reports/Sales.pbip" --report-out "C:/private/full-result.json"
 ```
@@ -78,7 +91,18 @@ By default, `vqs fix` writes private evidence under
 `%LOCALAPPDATA%/VQS/runs` on Windows, or
 `${XDG_STATE_HOME:-~/.local/state}/vqs/runs` on Unix.
 An explicit `--run-root` overrides this. Run directories are never
-automatically published or promoted.
+automatically published or promoted. `vqs triage` and a `vqs design` without
+`--out` use the same private location.
+
+`--format text` is for people: each edit (page / visual: property from -> to),
+owner questions with their options and the exact `vqs decisions template`
+command, checks VQS could not complete (with the sealed reason), how many
+whole-report `vqs xray` findings are still on the fixed copy, the fixed copy's
+folder, and the owner-only `vqs promote` command with its `--run-root`. Local
+paths appear only in this text; the default JSON summary (and MCP `vqs_run`)
+stays path-free and adds `consistency` (`subject`, `status`, `review`,
+`advisory`) for the same whole-report count. A run verdict of pass covers VQS
+review checks only, not every `vqs xray` finding.
 
 Use `vqs run ... --summary` for a compact output with explicit workflow
 flags. `vqs run` without `--summary` preserves the expert JSON contract.
@@ -241,7 +265,12 @@ separately returned workflow envelope is not bound by the stage-ledger seal.
 `vqs gate` reviews a head and a baseline revision with the same static engine
 and fails **only on findings the change introduces**. Comparison uses
 finding *subjects* (check + page/visual/cohort/pair), so pre-existing issues
-never block unrelated pull requests.
+never block unrelated pull requests. `review`-severity `vqs xray`
+findings are gated too: a change that adds a cross-page inconsistency (for
+example one KPI card with different label precision) fails, and a cross-page
+drift that spreads to another page or gains a value counts as new.
+Advisory findings never gate. Each new item carries the `decision_id` that a
+head-bound `accept` answer must name to excuse it deliberately.
 
 ```console
 vqs gate head/Sales.pbip --baseline base/Sales.pbip --sarif vqs.sarif --github

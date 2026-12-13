@@ -72,7 +72,24 @@ RUN_SUMMARY_OUTPUT_SCHEMA: dict[str, Any] = {
                                 "change_id": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
                                 "kind": {"type": "string", "enum": ["add", "delete", "modify"]},
                                 "before_sha256": _SHA256, "after_sha256": _SHA256,
-                                "json_change_count": {"type": "integer", "minimum": 0}}}}}},
+                                "json_change_count": {"type": "integer", "minimum": 0}}}},
+                        "edits": {"type": "array", "items": {
+                            "type": "object", "additionalProperties": False,
+                            "required": ["page", "visual", "property", "from", "to"],
+                            "properties": {
+                                "page": {"type": ["string", "null"]},
+                                "visual": {"type": ["string", "null"]},
+                                "property": {"type": "string"},
+                                "from": {"type": "string"},
+                                "to": {"type": "string"}}}},
+                        "edits_omitted": {"type": "integer", "minimum": 0}}},
+        "consistency": {"type": "object", "additionalProperties": False,
+                        "required": ["subject", "status", "review", "advisory"],
+                        "properties": {
+                            "subject": {"type": "string", "enum": ["candidate", "original"]},
+                            "status": {"type": "string", "enum": ["measured", "unknown"]},
+                            "review": {"type": "integer", "minimum": 0},
+                            "advisory": {"type": "integer", "minimum": 0}}},
         "counts": {"type": "object", "additionalProperties": False,
                    "required": list(_COLLECTION_NAMES),
                    "properties": {name: {"type": "integer", "minimum": 0}
@@ -209,7 +226,12 @@ TOOL_SPECS: tuple[dict[str, Any], ...] = (
          "Agent-led Power BI coordinator. Modern MCP returns the sealed, path-free "
          "vqs.run-summary/2 contract: schema, status, reason_code, result_ref, "
          "needs_review, decision_groups, evidence_blockers, counts, digests and "
-         "conditional adopt. A verified receipt is not report-level acceptance. "
+         "conditional adopt. A verified receipt is not report-level acceptance: "
+         "the verdict covers VQS review checks only, and changes.edits "
+         "lists what was edited (page, visual, property, from, to); consistency "
+         "counts the whole-report xray findings still on the candidate. Run vqs_xray "
+         "for whole-report consistency findings with exact fixes, then vqs gate "
+         "against the original. "
          "Use mode=repair to inspect, "
          "synthesize supported edits, apply only to a disposable candidate, "
          "verify the diff, and remeasure quality. Owner choices appear in "
@@ -268,7 +290,9 @@ TOOL_SPECS: tuple[dict[str, Any], ...] = (
          "Read-only static PBIR whole-report map: page layout overview, cross-page style/gridline "
          "differences, semantic color conflicts and multi-color bar observations, fitToContent table width "
          "observations, spacing audit, and optional baseline changed_pages diff (including referenced model "
-         "changes) for targeted Desktop recapture. Static only: no_static_alerts never implies good design."
+         "changes) for targeted Desktop recapture. findings[] gives each issue a stable id and, where "
+         "the correct value is certain, an exact JSON-pointer fix to apply to your own working copy; "
+         "rerun xray, then gate against the original. Static only: no_static_alerts never implies good design."
      ),
      "inputSchema": {
          "type": "object",

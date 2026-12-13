@@ -228,6 +228,12 @@ def compact_feedback(evidence, digest):
             "held": "Review held findings and missing evidence before changing the source.",
         }[repair["status"]],
     }
+    if repair["status"] == "repair_blocked":
+        # Say why, not only that: the reason is already sealed in details.json.
+        reasons = (repair.get("repair_result") or {}).get("blocked_reasons") or []
+        reason = _safe(str(reasons[0]), 300) if reasons else None
+        if reason:
+            summary["next"] = f"Repair blocked: {reason}. " + summary["next"]
     if plan["verification"].get("title_improvement_verified") and repair["status"] in (
             "proposed", "source_verified_candidate"):
         proof = plan["verification"]

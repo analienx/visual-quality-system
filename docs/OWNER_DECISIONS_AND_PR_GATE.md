@@ -230,10 +230,12 @@ vqs gate head/Sales.pbip --baseline base/Sales.pbip --sarif vqs.sarif --github
   annotations, as one `vqs.gate.blocked` error carrying the reason, so the
   most severe outcome is the one CI can actually see.
 * **Stored baselines.** `vqs gate main/Sales.pbip --emit-baseline vqs-baseline.json`
-  writes a version 2 baseline with the base source digest, effective style
-  policy digest, and complete geometry including zero measurements. Reuse it
-  with `--baseline vqs-baseline.json`. Regenerate version 1 files from the base
-  revision using the head's style policy. A successful standalone capture exits `0`.
+  writes a version 3 baseline with the base source digest, effective style
+  policy digest, complete geometry including zero measurements, and the
+  gated `vqs xray` findings. Reuse it with `--baseline vqs-baseline.json`.
+  Version 1 and 2 files block: regenerate them from the base revision using
+  the head's style policy (version 2 lacks xray findings, so every existing
+  consistency finding would otherwise read as new). A successful standalone capture exits `0`.
 * **Waivers.** `--decisions answers.json` excuses `accept` answers bound to the
   *head* revision. Answers bound to the reviewed *base* revision (you answered
   on the original and the PR head is the candidate) excuse only subjects the

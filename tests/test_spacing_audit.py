@@ -397,3 +397,18 @@ def test_multirowcard_isolated_from_single_value_kpi_card_peers():
         ],
     }]
     assert any(f["subtype"] == "inconsistent_title_font_size" for f in audit_spacing(mrc_drift)["findings"])
+
+
+def test_textbox_bottom_edge_is_not_alignment_drift_but_top_edge_still_is():
+    # Title frame bottom (92) vs slicer bottom (100): text ink is not the frame.
+    noise = [{"page": "p1", "width": 1280, "height": 720, "visuals": [
+        _visual("title", "textbox", 24, 24, 700, 68),
+        _visual("slicer", "slicer", 1000, 40, 256, 60)]}]
+    assert not [f for f in audit_spacing(noise)["findings"]
+                if f["subtype"] == "edge_alignment_drift"]
+    # Negative control: a 4px top-edge miss against a textbox is still reported.
+    top = [{"page": "p1", "width": 1280, "height": 720, "visuals": [
+        _visual("title", "textbox", 24, 24, 700, 68),
+        _visual("slicer", "slicer", 1000, 28, 256, 60)]}]
+    assert [f for f in audit_spacing(top)["findings"]
+            if f["subtype"] == "edge_alignment_drift" and f["measured_discrepancy"]["edge"] == "top"]
