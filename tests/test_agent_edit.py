@@ -143,3 +143,11 @@ def test_guide_section_is_written_once_and_keeps_existing_notes(tmp_path):
     text = (tmp_path / "AGENTS.md").read_text(encoding="utf-8")
     assert text.startswith("# Team notes\nkeep me\n") and text.count("<!-- vqs:start -->") == 1
     assert "vqs set REPORT --apply all --dry-run" in text
+
+
+def test_judgement_fixes_are_never_part_of_apply_all():
+    fixes = {"a": {"rule": "table_fit_to_content", "page": "p", "lines": ["p/t x.y=1"], "ops": []},
+             "b": {"rule": "fractional_position", "page": "p", "lines": [], "ops": [{"op": "replace"}]},
+             "c": {"rule": "drift.kpi_label_weight", "page": "p", "lines": ["p/k labels.bold=true"], "ops": []}}
+    assert [f["rule"] for f in agent_edit._select(fixes, ["all"])[0]] == ["drift.kpi_label_weight"]
+    assert [f["rule"] for f in agent_edit._select(fixes, ["table_fit_to_content"])[0]] == ["table_fit_to_content"]

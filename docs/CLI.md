@@ -61,7 +61,7 @@ never on an original. Property names and value encodings come from Microsoft's
 `powerbi-report-author` catalog; a wrong name lists the valid ones. Auto-fixes
 copy the cross-page majority for border radius, container padding, gridline
 style and KPI label weight, plus the exact `fix` operations of xray findings
-(`fractional_position` only when named, because it moves visuals). Every run is
+(`fractional_position` and `table_fit_to_content` only when named: one moves visuals, the other is a judgement the rendered table decides; the brief marks them OPTIONAL). Every run is
 all-or-nothing and prints its proof: old -> new per edit, the changed files,
 that every other report/model file is byte-identical, xray review findings
 before -> after, Microsoft validation and an undo command (exit `0` valid,

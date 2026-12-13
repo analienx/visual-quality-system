@@ -25,7 +25,8 @@ VQS quick path for Power BI report formatting (PBIR); REPORT = the .pbip or *.Re
 1. vqs xray REPORT --brief : every visual (id, type, box, title, fields, current formatting) + findings.
 2. vqs set REPORT --apply all --dry-run : the exact edits VQS makes for findings marked AUTO (cross-page
    majority style; same-kind number formats). Review, then run without --dry-run. Choose findings:
-   --apply drift.kpi_label_weight table_fit_to_content ; limit pages: --pages 01,02 (name prefixes).
+   --apply drift.kpi_label_weight ; limit pages: --pages 01,02 (name prefixes). OPTIONAL findings are
+   judgement calls: apply them by name only when the task asks for that change.
 3. Your own edits, many per call: vqs set REPORT "VISUAL object.property=value" ...
    e.g. "p1_kpi1 labels.labelPrecision=1" "p3_kpi1 border.radius=8" "p2_hubs padding.top=8"
    (PAGE/VISUAL if a name repeats; a wrong property name prints the valid ones).
@@ -45,7 +46,8 @@ _DRIFT_EDIT = ("border_radius_", "container_padding_", "kpi_label_weight", "char
 _DRIFT_PROPERTY = {"kpi_row_height_px": "position (move/resize)", "kpi_row_top_y_px": "position (move/resize)",
                    "outer_margin_bottom": "position (move/resize)", "slicer_top_y_px": "position (move/resize)",
                    "slicer_height_px": "position (move/resize)", "page_title_font_size": "header textbox text style"}
-_NOT_IN_ALL = {"fractional_position"}  # moves visuals: only when named
+# Only when named: fractional_position moves visuals; table width is a judgement the rendered table decides.
+_NOT_IN_ALL = {"fractional_position", "table_fit_to_content"}
 _ASSIGN = re.compile(r"^\s*(?P<sel>[^\s=]+)\s+(?P<obj>\w+)\.(?P<prop>\w+)\s*=\s*(?P<val>.*?)\s*$")
 
 
@@ -451,7 +453,8 @@ def brief(report: str | Path, limit: int = 30) -> str:
         where = "/".join(x for x in (f.get("page"), f.get("visual")) if x)
         message = str(f.get("message", "")).removeprefix(where).strip() if where else str(f.get("message", ""))
         fix = fixes.get(f["id"])
-        hint = (f" AUTO {f['rule']} ({len(fix['lines']) + len(fix['ops'])} edit(s))" if fix
+        hint = (f" {'OPTIONAL' if f['rule'] in _NOT_IN_ALL else 'AUTO'} {f['rule']}"
+                f" ({len(fix['lines']) + len(fix['ops'])} edit(s))" if fix
                 else f" ({_DRIFT_PROPERTY[f['rule'].removeprefix('drift.')]})"
                 if f["rule"].removeprefix("drift.") in _DRIFT_PROPERTY else "")
         lines.append(f"  [{f.get('severity', '?')[0]}] {where or '-'} {message[:150]}{hint}")
