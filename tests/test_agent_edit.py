@@ -23,12 +23,18 @@ def _visual(report, name):
     return next(report.glob(f"definition/pages/*/visuals/{name}/visual.json"))
 
 
-def test_set_writes_all_or_nothing_and_places_container_objects(tmp_path, monkeypatch):
+def _offline(tmp_path, monkeypatch):
     report = tmp_path / "R.Report"
     shutil.copytree(FIXTURE, report)
     monkeypatch.setattr(agent_edit, "_cli", _fake_cli)
     monkeypatch.setattr(agent_edit, "_report_dir", lambda r: Path(r))
+    monkeypatch.setattr(agent_edit, "_undo_root", lambda: tmp_path / "undo")
     monkeypatch.setattr(agent_edit.mscli, "validate", lambda d: {"status": "valid", "errors": [], "warnings": []})
+    return report
+
+
+def test_set_writes_all_or_nothing_and_places_container_objects(tmp_path, monkeypatch):
+    report = _offline(tmp_path, monkeypatch)
     name = _visual(report, "*").parent.name
     before = _visual(report, name).read_bytes()
 
@@ -37,7 +43,9 @@ def test_set_writes_all_or_nothing_and_places_container_objects(tmp_path, monkey
     assert _visual(report, name).read_bytes() == before  # an error anywhere writes nothing
 
     out, rc = agent_edit.set_properties(report, [f"{name} labels.fontSize=12", f"{name} border.radius=8"])
-    assert rc == 0 and out[-1].startswith("validate: valid")
+    assert rc == 0 and out[-1].startswith("Microsoft validate: valid")
+    assert any(line.startswith("all other ") and "byte-identical" in line for line in out)
+    assert any(line.startswith("xray review findings: ") for line in out)
     doc = json.loads(_visual(report, name).read_text(encoding="utf-8"))
     assert doc["visual"]["objects"]["labels"][0]["properties"]["fontSize"]["expr"]["Literal"]["Value"] == "12D"
     assert doc["visual"]["visualContainerObjects"]["border"][0]["properties"]["radius"]["expr"]["Literal"]["Value"] == "8D"
@@ -53,7 +61,7 @@ def test_brief_is_short_and_shows_values_as_set_takes_them():
     candidates = sorted(report.glob("*.pbip")) if report.exists() else []
     text = agent_edit.brief(candidates[0] if candidates else FIXTURE)
     assert len(text) < 16_000  # ~4K tokens: the whole point is one cheap read
-    assert "vqs set REPORT" in text and "All-or-nothing" in text
+    assert "vqs set REPORT --apply all --dry-run" in text and "vqs set --help" in text
     assert not any(token.endswith(("D", "L")) and token.split("=")[-1][:-1].isdigit()
                    for token in text.split() if "=" in token)  # 8D/1L would not round-trip through vqs set
 
@@ -80,3 +88,58 @@ def test_malformed_visual_json_blocks_set_and_brief(tmp_path, monkeypatch):
         assert rc == 2 and "unreadable" in out[0]
         with pytest.raises(ValueError, match="unreadable"):
             agent_edit.brief(report)
+
+
+def test_undo_restores_once_and_refuses_bad_records(tmp_path, monkeypatch):
+    report = _offline(tmp_path, monkeypatch)
+    name = _visual(report, "*").parent.name
+    original = _visual(report, name).read_bytes()
+    agent_edit.set_properties(report, [f"{name} labels.fontSize=12"])
+    assert _visual(report, name).read_bytes() != original
+    undo_dir = tmp_path / "undo"
+    record = json.loads((undo_dir / "undo.json").read_text(encoding="utf-8"))
+
+    for bad in ({**record, "files": {"../../outside.json": "0"}}, {**record, "report": str(tmp_path)}, [1]):
+        (undo_dir / "undo.json").write_text(json.dumps(bad), encoding="utf-8")
+        assert agent_edit.undo(report, undo_dir)[1] == 2  # traversal, wrong report, wrong shape: blocked
+    (undo_dir / "undo.json").write_text(json.dumps(record), encoding="utf-8")
+    assert agent_edit.undo(report, undo_dir) == (["restored 1 files"], 0)
+    assert _visual(report, name).read_bytes() == original
+    assert agent_edit.undo(report, undo_dir)[1] == 2  # changed since: never clobbers later edits
+
+
+def test_drift_edits_copy_only_a_single_safe_majority():
+    rows = [{"dimension": "chart_gridline_style", "page": "p", "visual": v, "value": val}
+            for v, val in (("a", "solid"), ("b", "default(dotted)"), ("c", "hidden"))]
+    assert agent_edit._drift_edits("chart_gridline_style", ["solid"], rows) == ["p/b valueAxis.gridlineStyle=solid"]
+    assert agent_edit._drift_edits("chart_gridline_style", ["default(dotted)"], rows) == []  # cannot write default
+    assert agent_edit._drift_edits("border_radius_card_px", [8.0, 10.0], rows) == []  # no single majority
+    pad = [{"dimension": "container_padding_chart", "page": "p", "visual": "a", "value": "unset"}]
+    assert agent_edit._drift_edits("container_padding_chart", ["8,8,8,8"], pad) == [
+        f"p/a padding.{side}=8" for side in ("top", "right", "bottom", "left")]
+    assert agent_edit._drift_edits("container_padding_chart", ["unset"], pad) == []
+    assert agent_edit._drift_edits("kpi_row_height_px", [96.0], rows) == []  # geometry is never auto-fixed
+
+
+def test_apply_refuses_unknown_finding_and_stale_fix(tmp_path, monkeypatch):
+    report = _offline(tmp_path, monkeypatch)
+    before = {p: p.read_bytes() for p in report.rglob("visual.json")}
+    out, rc = agent_edit.set_properties(report, [], apply=["nonsense"])
+    assert rc == 2 and "choose from: all" in out[0]
+    name = _visual(report, "*").parent.name
+    stale = {"x": {"rule": "r", "page": "P1", "lines": [], "ops": [{
+        "file": f"definition/pages/P1/visuals/{name}/visual.json", "op": "replace",
+        "pointer": "/position/x", "from": -12345, "to": 1}]}}
+    monkeypatch.setattr(agent_edit, "auto_fixes", lambda payload: stale)
+    out, rc = agent_edit.set_properties(report, [], apply=["r"])
+    assert rc == 2 and "changed since xray read it" in out[0]
+    assert {p: p.read_bytes() for p in report.rglob("visual.json")} == before
+
+
+def test_guide_section_is_written_once_and_keeps_existing_notes(tmp_path):
+    (tmp_path / "AGENTS.md").write_text("# Team notes\nkeep me\n", encoding="utf-8")
+    agent_edit.write_guide(tmp_path)
+    agent_edit.write_guide(tmp_path)
+    text = (tmp_path / "AGENTS.md").read_text(encoding="utf-8")
+    assert text.startswith("# Team notes\nkeep me\n") and text.count("<!-- vqs:start -->") == 1
+    assert "vqs set REPORT --apply all --dry-run" in text

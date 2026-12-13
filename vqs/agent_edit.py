@@ -1,29 +1,51 @@
-"""Token-lean agent loop: a compact report map and batch formatting edits.
+"""Token-lean agent loop: a compact report map, finished fixes and proven batch edits.
 
-Agents spent most of their tokens finding property names, reading visual.json and
-writing one-off JSON scripts. `brief` answers "what is there and what is wrong" in one
-short read; `set` turns `visual object.property=value` lines into validated PBIR edits
-using Microsoft's own formatting catalog and literal encoder.
+Agents compete with a tool when it hands them problems (they re-derive the fix) or
+promises (they re-check them). `brief` gives every visual's current formatting in one
+read; `set --apply` turns findings into the exact edits; every `set` prints the evidence
+an agent would otherwise build by hand (changed files, untouched files, xray before ->
+after, Microsoft validation, undo).
 """
 from __future__ import annotations
 
+import functools
+import hashlib
 import json
+import os
 import re
+import shutil
+import uuid
 from pathlib import Path
 from typing import Any
 
 from vqs.powerbi.author import mscli
 
+GUIDE = """\
+VQS quick path for Power BI report formatting (PBIR); REPORT = the .pbip or *.Report folder:
+1. vqs xray REPORT --brief : every visual (id, type, box, title, fields, current formatting) + findings.
+2. vqs set REPORT --apply all --dry-run : the exact edits VQS makes for findings marked AUTO (cross-page
+   majority style; same-kind number formats). Review, then run without --dry-run. Choose findings:
+   --apply drift.kpi_label_weight table_fit_to_content ; limit pages: --pages 01,02 (name prefixes).
+3. Your own edits, many per call: vqs set REPORT "VISUAL object.property=value" ...
+   e.g. "p1_kpi1 labels.labelPrecision=1" "p3_kpi1 border.radius=8" "p2_hubs padding.top=8"
+   (PAGE/VISUAL if a name repeats; a wrong property name prints the valid ones).
+Values: labelDisplayUnits = unit divisor (1000 thousands, 1000000 millions); labelPrecision = decimals;
+columnAdjustment fitToContent|growToFit|fixedWidth; gridlineStyle solid|dashed|dotted; radius/padding px.
+Every set run is all-or-nothing and prints its own proof: old -> new per edit, the changed files, that
+every other report/model file is byte-identical, xray findings before -> after, Microsoft validation,
+and an undo command. No backup copy, diff script or re-reading visual.json is needed.
+"""
+
 # Microsoft catalog property type -> `expr encode --kind`; None = infer from the value.
 _KINDS = {"bool": "bool", "integer": "integer", "numeric": "number", "formatting": "number",
           "text": "string", "enum": "string", "enumeration": "string", "fill": "color"}
-# Where `vqs set` edits each cross-page drift xray measures (others are geometry/text).
-_DRIFT_PROPERTY = {"border_radius_card_px": "border.radius", "border_radius_chart_px": "border.radius",
-                   "container_padding_chart": "padding.top/right/bottom/left",
-                   "container_padding_table": "padding.top/right/bottom/left",
-                   "chart_gridline_style": "valueAxis.gridlineStyle", "kpi_label_weight": "labels.bold",
-                   "kpi_row_height_px": "position (move/resize)", "kpi_row_top_y_px": "position (move/resize)",
-                   "outer_margin_bottom": "position (move/resize)"}
+# Drift dimensions whose majority value is safe to copy, and what xray calls each value.
+_DRIFT_EDIT = ("border_radius_", "container_padding_", "kpi_label_weight", "chart_gridline_style")
+# Other drift xray measures: geometry or text, left to the agent.
+_DRIFT_PROPERTY = {"kpi_row_height_px": "position (move/resize)", "kpi_row_top_y_px": "position (move/resize)",
+                   "outer_margin_bottom": "position (move/resize)", "slicer_top_y_px": "position (move/resize)",
+                   "slicer_height_px": "position (move/resize)", "page_title_font_size": "header textbox text style"}
+_NOT_IN_ALL = {"fractional_position"}  # moves visuals: only when named
 _ASSIGN = re.compile(r"^\s*(?P<sel>[^\s=]+)\s+(?P<obj>\w+)\.(?P<prop>\w+)\s*=\s*(?P<val>.*?)\s*$")
 
 
@@ -50,6 +72,7 @@ def _visuals(report_dir: Path) -> list[dict]:
     return rows
 
 
+@functools.lru_cache(maxsize=512)  # catalog lookups and encodings are pure; one call each per run
 def _cli(*args: str) -> dict:
     out = mscli._run([mscli.TOOL_NAME, *args], 60)
     try:
@@ -68,82 +91,281 @@ def _kind(prop_type: str | None, value: str) -> str:
     return "number" if re.fullmatch(r"-?\d+(\.\d+)?", value) else "string"
 
 
-def _literal(value: Any) -> str | None:
-    """Current value as `vqs set` takes it (8D -> 8, 1L -> 1, 'solid' -> solid)."""
-    try:
-        if "solid" in value:
-            value = value["solid"]["color"]
-        raw = value["expr"]["Literal"]["Value"]
-    except (KeyError, TypeError):
-        return None if value is None else "(expression)"
+def _typeable(raw: Any) -> str:
+    """A PBIR literal as `vqs set` takes it: 8D -> 8, 1L -> 1, 'solid' -> solid."""
     if not isinstance(raw, str):
-        return str(raw)
+        return json.dumps(raw)
     if len(raw) > 1 and raw[0] == raw[-1] == "'":
         return raw[1:-1]
     return raw[:-1] if re.fullmatch(r"-?\d+(\.\d+)?[DLM]", raw) else raw
 
 
-def set_properties(report: str | Path, lines: list[str], *, validate: bool = True) -> tuple[list[str], int]:
-    """Apply all assignments or none; validate once. Returns (output lines, exit code)."""
+def _literal(value: Any) -> str | None:
+    try:
+        if "solid" in value:
+            value = value["solid"]["color"]
+        return _typeable(value["expr"]["Literal"]["Value"])
+    except (KeyError, TypeError):
+        return None if value is None else "(expression)"
+
+
+def _number(value: Any) -> str:
+    return f"{float(value):g}"
+
+
+def _drift_edits(dimension: str, usual: Any, rows: list[dict]) -> list[str]:
+    """`VISUAL object.property=value` lines that copy the majority style, or [] if not safe."""
+    if not (dimension.startswith(_DRIFT_EDIT) and isinstance(usual, list) and len(usual) == 1):
+        return []
+    want = usual[0]
+    if dimension.startswith("border_radius_"):
+        assigns = [("border.radius", _number(want))]
+    elif dimension.startswith("container_padding_"):
+        sides = str(want).split(",")
+        if want == "unset" or len(sides) != 4:
+            return []
+        assigns = [(f"padding.{side}", value) for side, value in zip(("top", "right", "bottom", "left"), sides)]
+    elif dimension == "kpi_label_weight":
+        if want not in ("bold", "normal"):
+            return []
+        assigns = [("labels.bold", "true" if want == "bold" else "false")]
+    else:
+        if want not in ("solid", "dashed", "dotted"):
+            return []  # theme default cannot be written back as a value
+        assigns = [("valueAxis.gridlineStyle", want)]
+    return [f"{r['page']}/{r['visual']} {prop}={value}"
+            for r in rows if r["dimension"] == dimension and r["value"] != want
+            and not (dimension == "chart_gridline_style" and r["value"] == "hidden")  # hidden on purpose
+            for prop, value in assigns]
+
+
+def auto_fixes(payload: dict) -> dict[str, dict]:
+    """finding id -> {"rule", "lines": set lines, "ops": JSON-pointer ops} for every finding VQS can fix."""
+    from vqs.xray import _mode_value
+
+    rows = payload.get("style_by_visual") or []
+    drift = {f"xray.drift.{d['dimension']}": d for d in payload.get("cross_page_drift") or []}
+    fixes = {}
+    for f in payload.get("findings") or []:
+        d = drift.get(f["id"])
+        lines = _drift_edits(d["dimension"], _mode_value(list(d["values_by_page"].values())), rows) if d else []
+        if lines or f.get("fix"):
+            fixes[f["id"]] = {"rule": f["rule"], "page": f.get("page"), "lines": lines, "ops": f.get("fix") or []}
+    return fixes
+
+
+def _select(fixes: dict[str, dict], tokens: list[str]) -> tuple[list[dict], list[str]]:
+    chosen, errors = {}, []
+    for token in tokens:
+        key = token.removeprefix("xray.")
+        hits = {i: f for i, f in fixes.items()
+                if (key == "all" and f["rule"] not in _NOT_IN_ALL) or i.removeprefix("xray.") == key or f["rule"] == key}
+        if not hits:
+            errors.append(f"--apply {token}: no auto-fixable finding; choose from: all, "
+                          + ", ".join(sorted({f['rule'] for f in fixes.values()})))
+        chosen.update(hits)
+    return list(chosen.values()), errors
+
+
+def _resolve(line: str, visuals: list[dict]) -> tuple[tuple | None, str | None]:
+    m = _ASSIGN.match(line)
+    if not m:
+        return None, f"cannot parse {line!r}; use: VISUAL object.property=value (or PAGE/VISUAL ...)"
+    sel, obj, prop, value = m["sel"], m["obj"], m["prop"], m["val"].strip("\"'")
+    page, _, name = sel.rpartition("/")
+    hits = [v for v in visuals if v["name"] == name and (not page or v["page"] == page)]
+    if len(hits) != 1:
+        where = ", ".join(f"{v['page']}/{v['name']}" for v in hits)
+        return None, f"{sel}: {'ambiguous: ' + where if hits else 'no such visual'}"
+    target = hits[0]
+    info = _cli("formatting", "describe-property", target["type"], obj, prop)
+    if "error" in info:
+        avail = (info["error"].get("details") or {}).get("availableProperties")
+        return None, f"{sel} {obj}.{prop}: {info['error'].get('message')}" + (
+            f" Available: {', '.join(avail)}" if avail else "")
+    data = info.get("data") or {}
+    kind = _kind((data.get("property") or {}).get("type"), value)
+    encoded = _cli("expr", "encode", "--kind", kind, value)
+    if "data" not in encoded:
+        return None, f"{sel} {obj}.{prop}={value}: {(encoded.get('error') or {}).get('message')}"
+    section = "visualContainerObjects" if data.get("_source") == "visualContainerObjects" else "objects"
+    return (target, section, obj, prop, encoded["data"]), None
+
+
+def _apply_assign(target: dict, section: str, obj: str, prop: str, encoded: Any) -> str:
+    visual = target["doc"].setdefault("visual", {})
+    entries = visual.setdefault(section, {}).setdefault(obj, [])
+    entry = next((e for e in entries if isinstance(e, dict) and "selector" not in e), None)
+    if entry is None:
+        entry = {"properties": {}}
+        entries.insert(0, entry)
+    props = entry.setdefault("properties", {})
+    before = _literal(props.get(prop))
+    props[prop] = encoded
+    return f"{target['page']}/{target['name']} {obj}.{prop}: {before or 'default'} -> {_literal(encoded)}"
+
+
+def _apply_op(op: dict, by_path: dict[str, dict]) -> tuple[str | None, str | None]:
+    """One xray JSON-pointer replace; refuses if the source changed since xray read it."""
+    target = by_path.get(str(op.get("file")))
+    parts = [p.replace("~1", "/").replace("~0", "~") for p in str(op.get("pointer", "")).split("/")[1:]]
+    if target is None or op.get("op") != "replace" or not parts:
+        return None, f"cannot apply fix to {op.get('file')}{op.get('pointer')}"
+    node = target["doc"]
+    for part in parts[:-1]:
+        node = node[int(part)] if isinstance(node, list) and part.isdigit() else (
+            node.get(part) if isinstance(node, dict) else None)
+        if node is None:
+            return None, f"{target['page']}/{target['name']}: {op['pointer']} no longer exists"
+    leaf = int(parts[-1]) if isinstance(node, list) and parts[-1].isdigit() else parts[-1]
+    current = node[leaf] if isinstance(node, list) else node.get(leaf)
+    if current != op.get("from"):
+        return None, f"{target['page']}/{target['name']}: {op['pointer']} changed since xray read it"
+    node[leaf] = op["to"]
+    name = op["pointer"].split("/properties/")[-1].split("/expr")[0].replace("/position/", "position.")
+    return f"{target['page']}/{target['name']} {name}: {_typeable(op['from'])} -> {_typeable(op['to'])}", None
+
+
+def _project_files(report_dir: Path) -> dict[str, str]:
+    """sha256 of every report and semantic-model file (local caches excluded)."""
+    roots = [report_dir, *report_dir.parent.glob(report_dir.name.removesuffix(".Report") + ".SemanticModel")]
+    out = {}
+    for root in roots:
+        for f in root.rglob("*"):
+            if f.is_file() and ".pbi" not in f.relative_to(root).parts[:-1]:
+                out[str(f.relative_to(report_dir.parent))] = hashlib.sha256(f.read_bytes()).hexdigest()
+    return out
+
+
+def _undo_root() -> Path:
+    from vqs.cli import _private_run_root
+
+    return _private_run_root() / f"set-{uuid.uuid4().hex[:12]}"
+
+
+def _review_ids(payload: dict) -> set[str]:
+    return {f["id"] for f in payload.get("findings") or [] if f.get("severity") == "review"}
+
+
+def set_properties(report: str | Path, lines: list[str], *, validate: bool = True, apply: list[str] | None = None,
+                   pages: list[str] | None = None, dry_run: bool = False) -> tuple[list[str], int]:
+    """Apply assignments and auto-fixes all-or-nothing, then prove the result. Returns (lines, exit code)."""
+    from vqs.xray import xray_report
+
     report_dir = _report_dir(report)
     try:
         visuals = _visuals(report_dir)
     except ValueError as exc:
         return [f"error: {exc}", "nothing was written"], 2
-    errors, plan = [], []
-    for line in lines:
-        m = _ASSIGN.match(line)
-        if not m:
-            errors.append(f"cannot parse {line!r}; use: VISUAL object.property=value (or PAGE/VISUAL ...)")
-            continue
-        sel, obj, prop, value = m["sel"], m["obj"], m["prop"], m["val"].strip("\"'")
-        page, _, name = sel.rpartition("/")
-        hits = [v for v in visuals if v["name"] == name and (not page or v["page"] == page)]
-        if len(hits) != 1:
-            where = ", ".join(f"{v['page']}/{v['name']}" for v in hits)
-            errors.append(f"{sel}: {'ambiguous: ' + where if hits else 'no such visual'}")
-            continue
-        target = hits[0]
-        info = _cli("formatting", "describe-property", target["type"], obj, prop)
-        if "error" in info:
-            avail = (info["error"].get("details") or {}).get("availableProperties")
-            errors.append(f"{sel} {obj}.{prop}: {info['error'].get('message')}"
-                          + (f" Available: {', '.join(avail)}" if avail else ""))
-            continue
-        data = info.get("data") or {}
-        kind = _kind((data.get("property") or {}).get("type"), value)
-        encoded = _cli("expr", "encode", "--kind", kind, value)
-        if "data" not in encoded:
-            errors.append(f"{sel} {obj}.{prop}={value}: {(encoded.get('error') or {}).get('message')}")
-            continue
-        section = "visualContainerObjects" if data.get("_source") == "visualContainerObjects" else "objects"
-        plan.append((target, section, obj, prop, encoded["data"]))
+    before = xray_report(report_dir, style_rows=True)
+    if before.get("status") == "blocked":
+        return [f"error: xray blocked: {before.get('reason')}", "nothing was written"], 2
+    errors, ops = [], []
+    lines = list(lines)
+    if apply:
+        chosen, errors = _select(auto_fixes(before), apply)
+        def on_page(page: str | None) -> bool:
+            return not pages or any(str(page or "").startswith(prefix) for prefix in pages)
+
+        lines += [ln for f in chosen for ln in f["lines"] if on_page(ln.split("/", 1)[0])]
+        ops = [op for f in chosen if on_page(f["page"]) for op in f["ops"]]
+    plan = []
+    for line in dict.fromkeys(lines):
+        item, error = _resolve(line, visuals)
+        if error:
+            errors.append(error)
+        else:
+            plan.append(item)
     if errors:
         return [f"error: {e}" for e in errors] + ["nothing was written"], 2
+    if not plan and not ops:
+        return ["nothing to change"], 0
 
+    hashes_before = _project_files(report_dir)
+    originals = {t["path"]: t["path"].read_bytes() for t in visuals}
+    by_path = {str(t["path"].relative_to(report_dir)).replace("\\", "/"): t for t in visuals}
     out, touched = [], {}
     for target, section, obj, prop, encoded in plan:
-        visual = target["doc"].setdefault("visual", {})
-        entries = visual.setdefault(section, {}).setdefault(obj, [])
-        entry = next((e for e in entries if isinstance(e, dict) and "selector" not in e), None)
-        if entry is None:
-            entry = {"properties": {}}
-            entries.insert(0, entry)
-        props = entry.setdefault("properties", {})
-        before = _literal(props.get(prop))
-        props[prop] = encoded
+        out.append(_apply_assign(target, section, obj, prop, encoded))
         touched[target["path"]] = target["doc"]
-        out.append(f"{target['page']}/{target['name']} {obj}.{prop}: {before or 'default'} -> {_literal(encoded)}")
+    for op in ops:
+        text, error = _apply_op(op, by_path)
+        if error:
+            return [f"error: {error}", "nothing was written"], 2
+        out.append(text)
+        touched[by_path[op["file"]]["path"]] = by_path[op["file"]]["doc"]
+    if dry_run:
+        return [*out, f"dry run: {len(out)} edits in {len(touched)} files; nothing was written"], 0
+
+    undo = _undo_root()
+    for path in touched:
+        rel = path.relative_to(report_dir)
+        (undo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (undo / rel).write_bytes(originals[path])
     for path, doc in touched.items():
         path.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    (undo / "undo.json").write_text(json.dumps({
+        "report": str(report_dir.resolve()),
+        "files": {str(p.relative_to(report_dir)).replace("\\", "/"): hashlib.sha256(p.read_bytes()).hexdigest()
+                  for p in touched}}, indent=1), encoding="utf-8")
+
+    hashes_after = _project_files(report_dir)
+    changed = sorted(k for k in hashes_after.keys() | hashes_before.keys()
+                     if hashes_after.get(k) != hashes_before.get(k))
+    expected = {str(p.relative_to(report_dir.parent)) for p in touched}
+    out.append(f"changed {len(changed)} files: " + ", ".join(
+        Path(c).parent.name if c.endswith("visual.json") else c for c in changed))
+    unexpected = sorted(set(changed) - expected)
+    out.append(f"all other {len(hashes_after) - len(changed)} report/model files byte-identical"
+               if not unexpected else f"UNEXPECTED changes: {unexpected}")
+    after = xray_report(report_dir)
+    fixed, new = _review_ids(before) - _review_ids(after), _review_ids(after) - _review_ids(before)
+    out.append(f"xray review findings: {len(_review_ids(before))} -> {len(_review_ids(after))} "
+               f"(fixed {len(fixed)}, new {len(new)})")
+    out += [f"  new: {i.removeprefix('xray.')}" for i in sorted(new)]
+    out.append(f'undo: vqs set "{report}" --undo "{undo}"')
     if not validate:
-        return [*out, "not validated (--no-validate)"], 0
+        return [*out, "not validated (--no-validate)"], 1 if unexpected else 0
     result = mscli.validate(report_dir)
     problems = [*(result.get("errors") or []), *(result.get("warnings") or [])]
-    out.append(f"validate: {result.get('status')}, {len(result.get('errors') or [])} errors, "
+    out.append(f"Microsoft validate: {result.get('status')}, {len(result.get('errors') or [])} errors, "
                f"{len(result.get('warnings') or [])} warnings")
     out += [f"  {p}"[:240] for p in problems[:10]]
-    return out, 0 if result.get("status") == "valid" and not problems else 1
+    return out, 0 if result.get("status") == "valid" and not problems and not unexpected else 1
+
+
+def undo(report: str | Path, undo_dir: str | Path) -> tuple[list[str], int]:
+    """Restore files saved by one `vqs set`, only if nothing edited them since."""
+    report_dir = _report_dir(report)
+    undo_dir = Path(undo_dir)
+    try:
+        record = json.loads((undo_dir / "undo.json").read_text(encoding="utf-8"))
+        files = record["files"]
+        if not isinstance(files, dict) or not os.path.samefile(record["report"], report_dir):
+            return [f"error: {undo_dir} belongs to {record.get('report')}, not {report_dir}"], 2
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return [f"error: unreadable undo record or report: {exc}"], 2
+    root = report_dir.resolve()
+    for rel, digest in files.items():
+        dest = (report_dir / rel).resolve()
+        if root not in dest.parents or not (undo_dir / rel).is_file():
+            return [f"error: undo record lists {rel!r} outside the report"], 2
+        if not dest.is_file() or hashlib.sha256(dest.read_bytes()).hexdigest() != digest:
+            return [f"error: {rel} changed after that vqs set; nothing restored"], 2
+    for rel in files:
+        shutil.copyfile(undo_dir / rel, report_dir / rel)
+    return [f"restored {len(files)} files"], 0
+
+
+def write_guide(folder: str | Path) -> Path:
+    """Put GUIDE in folder/AGENTS.md (agents read it before their first step); idempotent."""
+    path = Path(folder) / "AGENTS.md"
+    text = path.read_text(encoding="utf-8") if path.exists() else ""
+    block = f"<!-- vqs:start -->\n## VQS\n{GUIDE}<!-- vqs:end -->\n"
+    text = re.sub(r"<!-- vqs:start -->.*?<!-- vqs:end -->\n?", lambda _: block, text, flags=re.DOTALL) \
+        if "<!-- vqs:start -->" in text else (text + ("\n" if text and not text.endswith("\n") else "") + block)
+    path.write_text(text, encoding="utf-8")
+    return path
 
 
 def _title(doc: dict) -> str:
@@ -197,17 +419,22 @@ def _current(doc: dict, vtype: str) -> str:
 
 
 def brief(report: str | Path, limit: int = 30) -> str:
-    """One short read: every visual (id, type, title, fields) and the top findings."""
+    """One short read: every visual (id, type, box, title, fields, formatting) and the findings."""
     from vqs.xray import xray_report
 
     report_dir = _report_dir(report)
-    payload = xray_report(str(report))
+    visuals = _visuals(report_dir)
+    payload = xray_report(str(report), style_rows=True)
     findings = payload.get("findings") or []
+    fixes = auto_fixes(payload)
     review = [f for f in findings if f.get("severity") == "review"]
-    lines = [(f"{report_dir.name}: {len({v['page'] for v in _visuals(report_dir)})} pages; "
-              f"{len(review)} review + {len(findings) - len(review)} advisory findings")]
+    edits = sum(len(f["lines"]) + len(f["ops"]) for f in fixes.values() if f["rule"] not in _NOT_IN_ALL)
+    lines = [(f"{report_dir.name}: {len({v['page'] for v in visuals})} pages; "
+              f"{len(review)} review + {len(findings) - len(review)} advisory findings; "
+              f"{sum(f['rule'] not in _NOT_IN_ALL for f in fixes.values())} AUTO-fixable ({edits} edits): "
+              "vqs set REPORT --apply all --dry-run")]
     page = None
-    for v in _visuals(report_dir):
+    for v in visuals:
         if v["page"] != page:
             page = v["page"]
             lines.append(f"[{page}]")
@@ -219,22 +446,17 @@ def brief(report: str | Path, limit: int = 30) -> str:
         lines.append(f"  {v['name']} {v['type']} {box}" + (f' "{title}"' if title else "")
                      + (f" | {', '.join(_fields(v['doc']))}" if _fields(v["doc"]) else "")
                      + (f" | {current}" if current else ""))
-    lines.append("Findings:")
+    lines.append("Findings ([r]eview/[a]dvisory; AUTO = vqs set --apply RULE makes the edit):")
     for f in findings[:limit]:
-        fix = "; ".join(f"{o['pointer'].split('/properties/')[-1].split('/expr')[0]}->{o['to']}"
-                        for o in f.get("fix") or [])
         where = "/".join(x for x in (f.get("page"), f.get("visual")) if x)
         message = str(f.get("message", "")).removeprefix(where).strip() if where else str(f.get("message", ""))
-        prop = _DRIFT_PROPERTY.get(str(f.get("rule", "")).removeprefix("drift."))
-        lines.append(f"  [{f.get('severity', '?')[0]}] {where or '-'} {message[:150]}"
-                     + (f" FIX {fix}" if fix else "") + (f" (property: {prop})" if prop else ""))
+        fix = fixes.get(f["id"])
+        hint = (f" AUTO {f['rule']} ({len(fix['lines']) + len(fix['ops'])} edit(s))" if fix
+                else f" ({_DRIFT_PROPERTY[f['rule'].removeprefix('drift.')]})"
+                if f["rule"].removeprefix("drift.") in _DRIFT_PROPERTY else "")
+        lines.append(f"  [{f.get('severity', '?')[0]}] {where or '-'} {message[:150]}{hint}")
     if len(findings) > limit:
         lines.append(f"  ... {len(findings) - limit} more: vqs xray REPORT --format json")
-    lines.append("Values after '|' are current explicit settings, as vqs set takes them (absent = theme default); "
-                 "padding=top,right,bottom,left (set padding.top=8 etc.).")
-    lines.append("Meanings: labelDisplayUnits = unit divisor (1000 thousands, 1000000 millions); labelPrecision = "
-                 "decimals; columnAdjustment fitToContent|growToFit|fixedWidth; gridlineStyle solid|dashed|dotted.")
-    lines.append('Edit: vqs set REPORT "VISUAL object.property=value" ... e.g. "p1_kpi1 labels.labelPrecision=1" '
-                 '"p3_kpi1 border.radius=8". All-or-nothing: an error writes nothing; prints old -> new per edit, '
-                 "then Microsoft validation. No backup or manual check needed. Re-run vqs xray --brief after edits.")
+    lines.append("Values after '|' are current explicit settings as vqs set takes them (absent = theme default); "
+                 "padding=top,right,bottom,left. How to edit: vqs set --help.")
     return "\n".join(lines) + "\n"
