@@ -1876,7 +1876,11 @@ def _main(argv: list[str] | None = None) -> int:
     if args.command == "xray" and args.brief:
         from vqs.agent_edit import brief
 
-        print(brief(args.report), end="")
+        try:
+            print(brief(args.report), end="")
+        except ValueError as exc:  # malformed visual.json blocks, never crashes
+            print(f"blocked: {exc}")
+            return 2
         return 0
     if args.command == "xray":
         from vqs.xray import main_xray

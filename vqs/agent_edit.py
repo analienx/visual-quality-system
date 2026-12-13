@@ -37,7 +37,12 @@ def _report_dir(report: str | Path) -> Path:
 def _visuals(report_dir: Path) -> list[dict]:
     rows = []
     for vj in sorted((report_dir / "definition" / "pages").glob("*/visuals/*/visual.json")):
-        doc = json.loads(vj.read_text(encoding="utf-8-sig"))
+        try:
+            doc = json.loads(vj.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError) as exc:
+            raise ValueError(f"unreadable {vj.relative_to(report_dir)}: {exc}") from exc
+        if not isinstance(doc, dict):
+            raise ValueError(f"unreadable {vj.relative_to(report_dir)}: top level is not an object")  # noqa: TRY004 - one blocked-input error type for callers
         visual = doc.get("visual") if isinstance(doc.get("visual"), dict) else {}
         rows.append({"page": vj.parents[2].name, "name": doc.get("name") or vj.parent.name,
                      "type": visual.get("visualType") or ("group" if "visualGroup" in doc else "?"),
@@ -81,7 +86,10 @@ def _literal(value: Any) -> str | None:
 def set_properties(report: str | Path, lines: list[str], *, validate: bool = True) -> tuple[list[str], int]:
     """Apply all assignments or none; validate once. Returns (output lines, exit code)."""
     report_dir = _report_dir(report)
-    visuals = _visuals(report_dir)
+    try:
+        visuals = _visuals(report_dir)
+    except ValueError as exc:
+        return [f"error: {exc}", "nothing was written"], 2
     errors, plan = [], []
     for line in lines:
         m = _ASSIGN.match(line)

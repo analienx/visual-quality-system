@@ -65,3 +65,18 @@ def test_literal_is_typeable():
     assert lit({"expr": {"Literal": {"Value": "'solid'"}}}) == "solid"
     assert lit({"solid": {"color": {"expr": {"Literal": {"Value": "'#1E4E79'"}}}}}) == "#1E4E79"
     assert lit({"expr": {"Measure": {}}}) == "(expression)" and lit(None) is None
+
+
+def test_malformed_visual_json_blocks_set_and_brief(tmp_path, monkeypatch):
+    import pytest
+
+    report = tmp_path / "R.Report"
+    shutil.copytree(FIXTURE, report)
+    monkeypatch.setattr(agent_edit, "_report_dir", lambda r: Path(r))
+    target = _visual(report, "*")
+    for bad in ("{not json", "[1, 2]"):
+        target.write_text(bad, encoding="utf-8")
+        out, rc = agent_edit.set_properties(report, ["any labels.fontSize=9"])
+        assert rc == 2 and "unreadable" in out[0]
+        with pytest.raises(ValueError, match="unreadable"):
+            agent_edit.brief(report)
