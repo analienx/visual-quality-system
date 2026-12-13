@@ -102,8 +102,11 @@ def test_verified_opaque_changes_and_drift_refusal(tmp_path):
     projected = summarize_verified(envelope, root)
     assert projected["status"] == "verified"
     (change,) = projected["changes"]["files"]
-    assert set(change) == {"change_id", "kind", "before_sha256", "after_sha256", "json_change_count"}
+    assert set(change) == {"change_id", "kind", "before_sha256", "after_sha256", "json_change_count", "edits"}
     assert change["json_change_count"] == 1 and change["kind"] == "modify"
+    (edit,) = change["edits"]
+    assert (edit["page"], edit["visual"], edit["property"]) == ("P1", "slicerb", "position.x")
+    assert edit["from"] != edit["to"] and edit["from"] != "(not shown)"
     assert rel.as_posix() not in json.dumps(projected)
     assert projected["source_sha256"]
     payload = read_result(root / "overlap", current=True)
@@ -113,3 +116,18 @@ def test_verified_opaque_changes_and_drift_refusal(tmp_path):
     candidate.write_bytes(candidate.read_bytes() + b"\n")
     blocked = summarize_verified(envelope, root)
     assert blocked["reason_code"] == "receipt_unverifiable" and blocked["adopt"] is None
+
+
+def test_edit_rows_hide_path_like_values_and_cap_per_file():
+    from vqs.compact_result import _edits
+
+    item = {"path": "definition/pages/P1/visuals/v1/visual.json", "json_changes": [
+        {"pointer": f"/visual/objects/title/0/properties/text{i}/expr/Literal/Value",
+         "before": {"present": True, "value": "'C:/private/data.csv'"},
+         "after": {"present": False}} for i in range(20)]}
+    rows = _edits(item)
+    assert len(rows) == 12
+    assert rows[0] == {"page": "P1", "visual": "v1", "property": "objects.title.text0",
+                       "from": "(not shown)", "to": "(removed)"}
+    # A non-visual file keeps its property rows but names no page or visual.
+    assert _edits({"path": "definition/report.json", "json_changes": item["json_changes"][:1]})[0]["page"] is None

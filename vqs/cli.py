@@ -654,7 +654,9 @@ def _gate(args) -> int:
                  "source_sha256": result["source_sha256"],
                  "policy": result["policy"], "geometry": result["geometry"],
                 "items": sorted(({"subject": i["subject"], "check": i["check"],
-                                  "status": i["status"]} for i in items),
+                                  "status": i["status"],
+                                  **({"magnitude": i["magnitude"]} if "magnitude" in i else {})}
+                                 for i in items),
                                 key=lambda i: i["subject"])},
                 sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n",
                 encoding="utf-8")
@@ -1712,7 +1714,7 @@ def _main(argv: list[str] | None = None) -> int:
         "gate", help="PR gate: fail only on findings a change introduces (SARIF/GitHub)")
     gate_cmd.add_argument("report", type=Path, help="Head .pbip, project root or *.Report")
     gate_cmd.add_argument("--baseline", type=Path, default=None,
-                          help="Base revision (.pbip/*.Report) or vqs.gate-baseline/2 JSON; "
+                          help="Base revision (.pbip/*.Report) or vqs.gate-baseline/3 JSON; "
                                "without it every current finding is new")
     gate_cmd.add_argument("--model", type=Path, default=None)
     gate_cmd.add_argument("--config", type=Path, default=None)

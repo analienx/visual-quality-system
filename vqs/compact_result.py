@@ -1,6 +1,7 @@
 """Path-free compact CLI and MCP projection of a current sealed result."""
 from __future__ import annotations
 
+import json
 import re
 import unicodedata
 from pathlib import Path
@@ -116,6 +117,34 @@ def _adoption(payload: dict, questions: list[dict], blockers: list[dict], triage
     return None
 
 
+_EDITS_PER_FILE = 12
+_SKIP_SEGMENTS = {"visual", "properties", "expr", "Literal", "Value", "solid", "color", "0"}
+
+
+def _shown(value: object) -> str:
+    text = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    text = text if len(text) <= 60 else text[:57] + "..."
+    return text if _displayable(text) else "(not shown)"
+
+
+def _edits(item: dict) -> list[dict]:
+    """Readable page/visual/property rows; the path itself never leaves the receipt."""
+    parts = str(item.get("path") or "").split("/")
+    page = parts[2] if len(parts) > 2 and parts[:2] == ["definition", "pages"] else None
+    visual = parts[4] if len(parts) > 4 and parts[3] == "visuals" else None
+    rows = []
+    for change in item["json_changes"][:_EDITS_PER_FILE]:
+        segments = [s for s in change["pointer"].split("/")[1:] if s not in _SKIP_SEGMENTS]
+        prop = ".".join(segments) or "(document)"
+        before, after = change["before"], change["after"]
+        rows.append({"page": page if page and _displayable(page) else None,
+                     "visual": visual if visual and _displayable(visual) else None,
+                     "property": prop if _displayable(prop) else "(not shown)",
+                     "from": _shown(before["value"]) if before["present"] else "(absent)",
+                     "to": _shown(after["value"]) if after["present"] else "(removed)"})
+    return rows
+
+
 def _project(payload: dict, reference: dict) -> dict:
     envelope = payload["envelope"]
     summary = envelope["summary"]
@@ -132,7 +161,8 @@ def _project(payload: dict, reference: dict) -> dict:
                        for item in blockers), key=lambda item: item["blocker_id"])
     verification = payload["changes"]["verification"]
     files = [{key: item[key] for key in ("kind", "before_sha256", "after_sha256")}
-             | {"change_id": _hash(item), "json_change_count": len(item["json_changes"])}
+             | {"change_id": _hash(item), "json_change_count": len(item["json_changes"]),
+                "edits": _edits(item)}
              for item in payload["changes"]["files"]] if verification == "verified" else []
     verdict, outcome = envelope["verdict"], envelope["outcome"]
     source = payload["identities"]["run_start"]

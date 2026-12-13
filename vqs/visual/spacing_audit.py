@@ -284,6 +284,11 @@ def _check_outer_layout(
             if a["parent_group"] != b["parent_group"]:
                 continue
             for edge, axis in (("x", "left"), ("right", "right"), ("y", "top"), ("bottom", "bottom")):
+                # A textbox frame's bottom is not where its text ends, so a
+                # title-vs-slicer bottom "drift" is invisible noise.
+                if edge == "bottom" and any(
+                        str(item["type"] or "").casefold() == "textbox" for item in (a, b)):
+                    continue
                 # Only compare left/right alignment for vertically stacked peers,
                 # and top/bottom alignment for horizontally adjacent peers.
                 if edge in ("x", "right"):
