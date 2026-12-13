@@ -187,6 +187,9 @@ def _project(payload: dict, reference: dict) -> dict:
               "counts": {name: len(rows) for name, rows in collections.items()},
               "digests": {name: _hash(rows) for name, rows in collections.items()},
               "adopt": _adoption(payload, questions, blockers, triage)}
+    consistency = summary.get("consistency_after")
+    if isinstance(consistency, dict):
+        result["consistency"] = {key: consistency.get(key) for key in ("subject", "status", "review", "advisory")}
     if not all(_displayable(value) for value in _display_values(needs_review + groups + evidence)):
         status, reason = "private_details_required", "unsafe_display_fields"
     else:

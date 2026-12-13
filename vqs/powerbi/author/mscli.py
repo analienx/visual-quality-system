@@ -10,6 +10,7 @@ import json
 import re
 import shutil
 import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +21,9 @@ PROBE_TIMEOUT = 60
 RAW_TAIL_LIMIT = 8192
 DIAGNOSTIC_LINE_LIMIT = 50
 FULL_DIAGNOSTIC_CHAR_LIMIT = 4096
+SCHEMA_UNREACHABLE = "PBIR_SCHEMA_UNREACHABLE"
+# The schema host is flaky; a retry re-runs the full check, it never skips it.
+SCHEMA_RETRY_DELAYS = (3, 10)
 
 
 def _run(argv: list[str], timeout: int) -> dict[str, Any]:
@@ -167,7 +171,15 @@ def validate(report_dir: str | Path, timeout: int = 300,
     if path is None:
         record.update(status="missing", note="not on PATH")
         return record
-    result = _run([path, "validate", str(report_dir)], timeout)
+    for attempt, delay in enumerate((0, *SCHEMA_RETRY_DELAYS)):
+        if delay:
+            time.sleep(delay)
+        result = _run([path, "validate", str(report_dir)], timeout)
+        warnings = (_structured(result["stdout"], result["returncode"]).get("warnings")
+                    if result["returncode"] is not None else None)
+        if not (warnings and all(w.startswith(SCHEMA_UNREACHABLE) for w in warnings)):
+            break
+    record["schema_retries"] = attempt
     record["returncode"] = result["returncode"]
     combined = result["stdout"] + ("\n" + result["stderr"] if result["stderr"] else "")
     record["raw_tail"] = combined[-RAW_TAIL_LIMIT:]

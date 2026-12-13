@@ -1415,7 +1415,10 @@ def format_xray_markdown(payload: Mapping[str, Any]) -> str:
         if len(fixable) > 25:
             lines.append(f"- ... ({len(fixable) - 25} more in `--format json`)")
 
-    lines.extend(["", "## Static Limitations"])
+    lines.extend(["", "## Next",
+                  "- Safe automatic edits on a copy: `vqs fix REPORT --format text`",
+                  "- After any edit: `vqs xray EDITED_REPORT`, then `vqs gate EDITED_REPORT --baseline ORIGINAL_REPORT`",
+                  "", "## Static Limitations"])
     for lim in payload.get("limitations") or LIMITATIONS:
         lines.append(f"- {lim}")
 

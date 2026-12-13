@@ -27,6 +27,12 @@ NONDATA_TYPES = frozenset({"slicer", "textbox", "shape", "basicshape",
                            "line", "image", "button", "actionbutton"})
 
 
+
+def _brief(evidence) -> str:
+    """One readable line; the full evidence stays in --format json."""
+    text = json.dumps(evidence, ensure_ascii=False)
+    return text if len(text) <= 200 else text[:197] + "... (full evidence in --format json)"
+
 def contract_template(context: Mapping[str, Any]) -> dict[str, Any]:
     """Draft intent fields are explicit and empty; not inferred user approval."""
     return {"schema": SCHEMA, "source_sha256": context["source_sha256"],
@@ -536,7 +542,7 @@ def markdown(result: Mapping[str, Any]) -> str:
     for index, item in enumerate(result["top_three"], 1):
         lines += ["", f"{index}. **{item['rule']}** — page `{item['page_id']}`",
                   f"   - Visuals: {', '.join(item['visual_ids'])}",
-                  f"   - Evidence: {json.dumps(item['evidence'], ensure_ascii=False)}",
+                  f"   - Evidence: {_brief(item['evidence'])}",
                   f"   - Action: {item['recommendation']}"]
     lines += ["", "## Page measurements", ""]
     for page in result["pages"]:

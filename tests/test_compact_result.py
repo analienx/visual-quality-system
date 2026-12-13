@@ -157,3 +157,22 @@ def test_many_edits_are_trimmed_to_budget_not_overflowed(tmp_path):
     assert _compact_bytes(projected) <= COMPACT_BUDGET_BYTES
     assert projected["changes"]["edits_omitted"] > 0
     assert len(projected["changes"]["edits"]) + projected["changes"]["edits_omitted"] == 60
+
+
+def test_consistency_counts_whole_report_findings_and_fails_soft(tmp_path, monkeypatch):
+    from vqs import coordinator, xray
+
+    assert coordinator._consistency({}) is None  # facts-only run: nothing measured
+    report = tmp_path / "r.Report"
+    report.mkdir()
+    monkeypatch.setattr(xray, "xray_report", lambda path: {"status": "ok", "findings": [
+        {"severity": "review"}, {"severity": "review"}, {"severity": "advisory"}]})
+    assert coordinator._consistency({"report_dir": str(report)}) == {
+        "subject": "original", "status": "measured", "review": 2, "advisory": 1}
+    assert coordinator._consistency({"candidate": str(report), "report_dir": "x"})["subject"] == "candidate"
+
+    def boom(path):
+        raise ValueError("unreadable")
+    monkeypatch.setattr(xray, "xray_report", boom)
+    # An unmeasurable report is unknown, never a clean zero.
+    assert coordinator._consistency({"report_dir": str(report)})["status"] == "unknown"

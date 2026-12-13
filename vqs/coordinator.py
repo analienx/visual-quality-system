@@ -352,7 +352,7 @@ def _execute_run(run_dir: Path, rid: str, params: dict, digest: dict, start: dic
     ctx: dict[str, Any] = {"run_root": run_root, "digest": digest, "merged_sha256": None,
                           "verified_repair_id": verified_repair_id}
     stages: list[dict] = []
-    state: dict[str, Any] = {"adopted": adopted, "answers": answers,
+    state: dict[str, Any] = {"adopted": adopted, "answers": answers, "report_dir": report_dir,
                              "config": config, "start": start, "prior_plan": prior_plan,
                              "source_sha256": digest["source_sha256"]}
 
@@ -2230,6 +2230,27 @@ def _next_actions(verdict: str, rid: str, scope: str,
               f"{', '.join(summary['failed_stages'])}")]
 
 
+def _consistency(state: dict) -> dict | None:
+    """Whole-report xray findings left on the candidate (or the original): the
+    run verdict covers review checks only, so say what it does not cover."""
+    candidate = state.get("candidate")
+    path = candidate if isinstance(candidate, str) and Path(candidate).is_dir() else state.get("report_dir")
+    if not isinstance(path, str):
+        return None
+    from vqs.xray import xray_report
+
+    try:
+        found = xray_report(path)
+    except Exception:  # noqa: BLE001 - an unmeasured report is reported, never a crash
+        return {"subject": "candidate" if path == candidate else "original", "status": "unknown",
+                "review": 0, "advisory": 0}
+    findings = found.get("findings") or []
+    return {"subject": "candidate" if path == candidate else "original",
+            "status": "unknown" if found.get("status") == "blocked" else "measured",
+            "review": sum(f.get("severity") == "review" for f in findings),
+            "advisory": sum(f.get("severity") == "advisory" for f in findings)}
+
+
 def _finish(run_dir: Any, rid: str, stages: list, state: dict,
             mode: str, scope: str, run_root: str) -> dict:
     """Seal the ledger and return the vqs.run envelope; never raises."""
@@ -2400,6 +2421,7 @@ def _finish(run_dir: Any, rid: str, stages: list, state: dict,
                                         "run_dir": entry.get("run_dir")}
                        for entry in stages if entry.get("run_id")},
         "candidate": state.get("candidate"),
+        "consistency_after": _consistency(state),
         "waived_findings": waived,
         "unwaivable_findings": sorted(unwaivable),
         "owner_decisions": ({

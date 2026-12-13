@@ -442,6 +442,57 @@ def _visual_qa(args: argparse.Namespace) -> int:
     return {"pass": 0, "fail": 1, "blocked": 2}.get(envelope.get("verdict", "blocked"), 2)
 
 
+def _fix_text(summary: dict, envelope: dict, run_root: Path) -> str:
+    """Terminal view of a fix: what changed, what is left, where the copy is, what next.
+
+    Local CLI only: the candidate path is shown here, never in the path-free MCP summary."""
+    verdict, outcome = summary.get("verdict"), summary.get("outcome")
+    lines = [f"VQS fix: {outcome or verdict} ({verdict})", ""]
+    edits = (summary.get("changes") or {}).get("edits") or []
+    if edits:
+        lines.append(f"Edited on a copy ({len(edits)} change(s)):")
+        lines += [f"  - {e['page'] or '-'} / {e['visual'] or '-'}: {e['property']} {e['from']} -> {e['to']}"
+                  for e in edits]
+        omitted = summary["changes"].get("edits_omitted") or 0
+        if omitted:
+            lines.append(f"  (+{omitted} more in the sealed result)")
+    else:
+        lines.append("No safe automatic edit was made.")
+    questions = summary.get("needs_review") or []
+    for item in questions:
+        lines.append(f"Owner decision {item['decision_id']}: {item['question']}")
+        lines += [f"    option {o['id']}: {o['label']}" for o in item.get("options") or []]
+    blockers = summary.get("evidence_blockers") or []
+    if blockers:
+        lines.append("Needs evidence VQS cannot get from source files (never waivable): "
+                     + ", ".join(sorted({b["check"] for b in blockers})))
+    reasons = envelope.get("blocked_reasons") or []
+    if verdict == "blocked" and reasons:
+        lines.append(f"Blocked: {reasons[0]}")
+    consistency = summary.get("consistency")
+    candidate = ((envelope.get("summary") or {}).get("candidate")
+                 if summary.get("status") == "verified" else None)
+    lines.append("")
+    if consistency and consistency["status"] == "measured":
+        left = consistency["review"]
+        lines.append(f"Still on the {consistency['subject']}: {left} whole-report consistency finding(s)"
+                     + (f", {consistency['advisory']} advisory" if consistency["advisory"] else "")
+                     + (". The verdict above covers VQS review checks only." if left else "."))
+    if candidate:
+        lines.append(f"Fixed copy: {candidate}")
+        lines.append(f'Next: vqs xray "{candidate}"   (each finding lists an exact fix where one is certain)')
+    if questions and summary.get("run_id"):
+        lines.append(f'Answer (owner only): vqs decisions template --run-root "{run_root}" '
+                     f'--run-id {summary["run_id"]} --out answers.json, edit it, then '
+                     f'rerun vqs fix with --decisions answers.json')
+    adopt = summary.get("adopt")
+    if adopt:
+        lines.append(f'Adopt (owner only, replaces the original, keeps a backup): vqs promote '
+                     f'--run-root "{run_root}" --run-id {adopt["run_id"]} --owner-approval "<name and reason>"')
+    lines.append("Static source checks only; not a rendered or data review.")
+    return "\n".join(lines) + "\n"
+
+
 def _verdict_exit(envelope: dict) -> int:
     """Print a tool envelope; exit 0/1/2 for pass/fail/blocked."""
     print(json.dumps(envelope, indent=2, ensure_ascii=False, default=str))
@@ -884,7 +935,12 @@ def _run(args) -> int:
                 import sys
                 print("VQS: private report export failed; use the existing result reference.", file=sys.stderr)
                 export_failed = True
-        code = _verdict_exit(summarize_verified(envelope, args.run_root) if compact else envelope)
+        if getattr(args, "format", "json") == "text":
+            summary = summarize_verified(envelope, args.run_root)
+            print(_fix_text(summary, envelope, Path(args.run_root)), end="")
+            code = {"pass": 0, "fail": 1, "blocked": 2}[summary["verdict"]]
+        else:
+            code = _verdict_exit(summarize_verified(envelope, args.run_root) if compact else envelope)
         return 2 if export_failed else code
 
     if args.report_out is not None:
@@ -1247,7 +1303,12 @@ def main(argv: list[str] | None = None) -> int:
 def _main(argv: list[str] | None = None) -> int:
     from .theme import palette_presets
 
-    parser = argparse.ArgumentParser(prog="vqs", description="Visual Quality System ? Power BI quality and safe candidate repairs")
+    parser = argparse.ArgumentParser(
+        prog="vqs", description="Visual Quality System - Power BI quality and safe candidate repairs",
+        epilog=("Start here: `vqs xray REPORT` (what is wrong, with exact fixes), "
+                "`vqs fix REPORT --format text` (safe edits on a copy), "
+                "`vqs gate HEAD --baseline BASE` (did a change make it worse). "
+                "Everything else is for agents, CI or Desktop evidence."))
     parser.add_argument("--version", action="version",
                         version=f"vqs {package_version() or 'unknown'}")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -1290,7 +1351,7 @@ def _main(argv: list[str] | None = None) -> int:
                         help="Optional semantic model definition path")
     triage.add_argument("--config", type=Path, default=None,
                         help="Project configuration file (default: ./vqs.json if present)")
-    triage.add_argument("--run-root", type=Path, default=Path(".vqs-runs"))
+    triage.add_argument("--run-root", type=Path, default=_private_run_root())
     triage.add_argument("--run-id", default=None)
     triage.add_argument("--format", choices=("markdown", "json"), default="markdown")
     triage.add_argument("--out", type=Path, default=None)
@@ -1376,7 +1437,8 @@ def _main(argv: list[str] | None = None) -> int:
                           help="Write X-ray output to file instead of stdout")
     design_cmd = commands.add_parser("design", help="Compact source story/quality review and disposable design repair")
     design_cmd.add_argument("report", type=Path, help="Local PBIP or enhanced Report folder")
-    design_cmd.add_argument("--out", type=Path, required=True, help="New private result directory")
+    design_cmd.add_argument("--out", type=Path, default=None,
+                            help="New private result directory (default: a new folder in the user state directory)")
     design_cmd.add_argument("--propose", action="store_true", help="Only plan, never materialize candidate")
     design_cmd.add_argument("--bundle", type=Path, default=None, help="Reuse an existing verified image bundle")
     design_cmd.add_argument("--regions", type=Path, default=None, help="Reuse verified regions of that bundle")
@@ -1615,7 +1677,8 @@ def _main(argv: list[str] | None = None) -> int:
     runtime_cmd.add_argument("--runtime-run-id", default=None,
                              help="Sealed id for the runtime run (else generated)")
     promote_cmd = commands.add_parser("promote", help="Promote a verified candidate with owner approval (tool vqs.promote)")
-    promote_cmd.add_argument("--run-root", type=Path, default=Path(".vqs-runs"))
+    promote_cmd.add_argument("--run-root", type=Path, default=_private_run_root(),
+                             help="Where `vqs fix` sealed the run (default: user state directory)")
     promote_cmd.add_argument("--run-id", required=True,
                              help="Sealed completed vqs.repair run id")
     promote_cmd.add_argument("--owner-approval", required=True,
@@ -1696,6 +1759,8 @@ def _main(argv: list[str] | None = None) -> int:
         "fix", help="Inspect and safely repair a PBIP to an isolated candidate")
     fix_cmd.add_argument("report", type=Path, help=".pbip, *.Report or project root")
     fix_cmd.add_argument("--model", type=Path, default=None)
+    fix_cmd.add_argument("--format", choices=("json", "text"), default="json",
+                         help="json (default, path-free summary for agents) or text (for people)")
     fix_cmd.add_argument("--scope", choices=("static", "desktop", "release"),
                          default="static")
     fix_cmd.add_argument("--config", type=Path, default=None)
@@ -1813,6 +1878,10 @@ def _main(argv: list[str] | None = None) -> int:
             print(_bytes({"schema": "vqs.design/1", "tool": "vqs.design",
                           "verdict": "blocked", "outcome": "invalid_intent"}).decode("utf-8"))
             return 2
+        if args.out is None:
+            import uuid
+
+            args.out = _private_run_root() / f"design-{uuid.uuid4().hex[:12]}"
         result = run_design(args.report, args.out, propose=args.propose,
                             bundle_dir=args.bundle, regions_dir=args.regions,
                             intent_contract=intent,desktop=args.desktop)

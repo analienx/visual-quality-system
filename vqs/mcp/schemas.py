@@ -83,6 +83,13 @@ RUN_SUMMARY_OUTPUT_SCHEMA: dict[str, Any] = {
                                 "from": {"type": "string"},
                                 "to": {"type": "string"}}}},
                         "edits_omitted": {"type": "integer", "minimum": 0}}},
+        "consistency": {"type": "object", "additionalProperties": False,
+                        "required": ["subject", "status", "review", "advisory"],
+                        "properties": {
+                            "subject": {"type": "string", "enum": ["candidate", "original"]},
+                            "status": {"type": "string", "enum": ["measured", "unknown"]},
+                            "review": {"type": "integer", "minimum": 0},
+                            "advisory": {"type": "integer", "minimum": 0}}},
         "counts": {"type": "object", "additionalProperties": False,
                    "required": list(_COLLECTION_NAMES),
                    "properties": {name: {"type": "integer", "minimum": 0}
@@ -221,7 +228,8 @@ TOOL_SPECS: tuple[dict[str, Any], ...] = (
          "needs_review, decision_groups, evidence_blockers, counts, digests and "
          "conditional adopt. A verified receipt is not report-level acceptance: "
          "the verdict covers VQS review checks only, and changes.edits "
-         "lists what was edited (page, visual, property, from, to). Run vqs_xray "
+         "lists what was edited (page, visual, property, from, to); consistency "
+         "counts the whole-report xray findings still on the candidate. Run vqs_xray "
          "for whole-report consistency findings with exact fixes, then vqs gate "
          "against the original. "
          "Use mode=repair to inspect, "
