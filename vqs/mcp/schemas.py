@@ -72,16 +72,17 @@ RUN_SUMMARY_OUTPUT_SCHEMA: dict[str, Any] = {
                                 "change_id": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
                                 "kind": {"type": "string", "enum": ["add", "delete", "modify"]},
                                 "before_sha256": _SHA256, "after_sha256": _SHA256,
-                                "json_change_count": {"type": "integer", "minimum": 0},
-                                "edits": {"type": "array", "maxItems": 12, "items": {
-                                    "type": "object", "additionalProperties": False,
-                                    "required": ["page", "visual", "property", "from", "to"],
-                                    "properties": {
-                                        "page": {"type": ["string", "null"]},
-                                        "visual": {"type": ["string", "null"]},
-                                        "property": {"type": "string"},
-                                        "from": {"type": "string"},
-                                        "to": {"type": "string"}}}}}}}}},
+                                "json_change_count": {"type": "integer", "minimum": 0}}}},
+                        "edits": {"type": "array", "items": {
+                            "type": "object", "additionalProperties": False,
+                            "required": ["page", "visual", "property", "from", "to"],
+                            "properties": {
+                                "page": {"type": ["string", "null"]},
+                                "visual": {"type": ["string", "null"]},
+                                "property": {"type": "string"},
+                                "from": {"type": "string"},
+                                "to": {"type": "string"}}}},
+                        "edits_omitted": {"type": "integer", "minimum": 0}}},
         "counts": {"type": "object", "additionalProperties": False,
                    "required": list(_COLLECTION_NAMES),
                    "properties": {name: {"type": "integer", "minimum": 0}
@@ -219,7 +220,7 @@ TOOL_SPECS: tuple[dict[str, Any], ...] = (
          "vqs.run-summary/2 contract: schema, status, reason_code, result_ref, "
          "needs_review, decision_groups, evidence_blockers, counts, digests and "
          "conditional adopt. A verified receipt is not report-level acceptance: "
-         "the verdict covers VQS review checks only, and changes.files[].edits "
+         "the verdict covers VQS review checks only, and changes.edits "
          "lists what was edited (page, visual, property, from, to). Run vqs_xray "
          "for whole-report consistency findings with exact fixes, then vqs gate "
          "against the original. "

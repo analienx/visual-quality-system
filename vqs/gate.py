@@ -216,11 +216,15 @@ def _xray_items(xray: dict[str, Any]) -> list[dict[str, Any]]:
     return items
 
 
+def _magnitude_ok(value: Any) -> bool:
+    return (isinstance(value, list) and len(value) == 2
+            and all(type(n) is int and n >= 0 for n in value))
+
+
 def _drift_worsened(item: dict[str, Any], before: dict[str, Any] | None) -> bool:
     """Cross-page drift that gained a value or an off-majority page is a regression."""
     now, was = item.get("magnitude"), (before or {}).get("magnitude")
-    if not (isinstance(now, list) and isinstance(was, list) and len(now) == len(was) == 2
-            and all(type(n) is int for n in now + was)):
+    if not (_magnitude_ok(now) and _magnitude_ok(was)):
         return False
     return now[0] > was[0] or now[1] > was[1]
 
@@ -312,7 +316,10 @@ def load_baseline(path: Path, config: dict[str, Any] | None = None
                        for item in data["items"])):
             return {"status": "blocked", "items": [],
                     "reason": f"baseline JSON must be {BASELINE_SCHEMA}"}
-        issue = _validate_baseline_v2(data)
+        issue = _validate_baseline_v2(data) or next(
+            ("baseline drift magnitude is missing or malformed"
+             for item in data["items"] if item["subject"].startswith("xray.drift.")
+             and not _magnitude_ok(item.get("magnitude"))), None)
         if issue:
             return {"status": "blocked", "items": [], "reason": issue}
         return {"status": "ok", "items": data["items"], "report": data.get("report"),
@@ -344,11 +351,12 @@ def compare(head: dict[str, Any], baseline: dict[str, Any] | None,
     for item in head["items"]:
         if item["subject"] in regression:
             continue
+        # A base-bound answer predates the worsening, so it cannot excuse it.
+        worsened = item["subject"] in known and _drift_worsened(item, known_items[item["subject"]])
         if item["status"] == "fail" and (item["subject"] in allowed
-                                        or item["subject"] in prior):
+                                        or (item["subject"] in prior and not worsened)):
             excused.append(item)
-        elif baseline is not None and item["subject"] in known and not _drift_worsened(
-                item, known_items[item["subject"]]):
+        elif baseline is not None and item["subject"] in known and not worsened:
             unchanged.append(item)
         else:
             new.append(item)
@@ -662,6 +670,13 @@ def run(head: str, *, baseline: Path | None = None, model: str | None = None,
                 "reason": str(exc)}
     verdict = "fail" if result["new"] else "pass"
     stale = len(set(waived) - set(head_matched) - set(base_matched))
+    from vqs.repair.decisions import decision_id
+
+    # The id an owner's head-bound `accept` answer must name to excuse a new finding.
+    for item in result["new"]:
+        if item.get("status") == "fail":
+            item["decision_id"] = decision_id(item["subject"], head_eval["source_sha256"],
+                                              head_eval["policy"]["sha256"])
     return {"tool": "vqs.gate", "verdict": verdict,
             "report": head_eval["report"],
             "source_sha256": head_eval["source_sha256"],

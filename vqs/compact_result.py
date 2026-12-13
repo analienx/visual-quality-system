@@ -117,7 +117,6 @@ def _adoption(payload: dict, questions: list[dict], blockers: list[dict], triage
     return None
 
 
-_EDITS_PER_FILE = 12
 _SKIP_SEGMENTS = {"visual", "properties", "expr", "Literal", "Value", "solid", "color", "0"}
 
 
@@ -133,7 +132,7 @@ def _edits(item: dict) -> list[dict]:
     page = parts[2] if len(parts) > 2 and parts[:2] == ["definition", "pages"] else None
     visual = parts[4] if len(parts) > 4 and parts[3] == "visuals" else None
     rows = []
-    for change in item["json_changes"][:_EDITS_PER_FILE]:
+    for change in item["json_changes"]:
         segments = [s for s in change["pointer"].split("/")[1:] if s not in _SKIP_SEGMENTS]
         prop = ".".join(segments) or "(document)"
         before, after = change["before"], change["after"]
@@ -161,8 +160,7 @@ def _project(payload: dict, reference: dict) -> dict:
                        for item in blockers), key=lambda item: item["blocker_id"])
     verification = payload["changes"]["verification"]
     files = [{key: item[key] for key in ("kind", "before_sha256", "after_sha256")}
-             | {"change_id": _hash(item), "json_change_count": len(item["json_changes"]),
-                "edits": _edits(item)}
+             | {"change_id": _hash(item), "json_change_count": len(item["json_changes"])}
              for item in payload["changes"]["files"]] if verification == "verified" else []
     verdict, outcome = envelope["verdict"], envelope["outcome"]
     source = payload["identities"]["run_start"]
@@ -176,22 +174,29 @@ def _project(payload: dict, reference: dict) -> dict:
                                   and decision_source is not None
                                   and decision_source != source_sha256):
         raise ValueError("unsupported result projection shape")
+    edits = ([row for item in payload["changes"]["files"] for row in _edits(item)]
+             if verification == "verified" else [])
     collections = dict(zip(_COLLECTIONS, (needs_review, groups, evidence, files), strict=True))
     result = {"schema": SCHEMA, "tool": "vqs.run", "status": "verified", "reason_code": None,
               "verdict": verdict, "outcome": outcome, "run_id": reference["run_id"], "result_ref": reference,
               "source_sha256": source_sha256, "model_sha256": model_sha256,
               "decision_source_sha256": decision_source, "needs_review": needs_review,
               "decision_groups": groups, "evidence_blockers": evidence,
-              "changes": {"verification": verification, "files": files},
+              "changes": {"verification": verification, "files": files, "edits": edits,
+                          "edits_omitted": 0},
               "counts": {name: len(rows) for name, rows in collections.items()},
               "digests": {name: _hash(rows) for name, rows in collections.items()},
               "adopt": _adoption(payload, questions, blockers, triage)}
     if not all(_displayable(value) for value in _display_values(needs_review + groups + evidence)):
         status, reason = "private_details_required", "unsafe_display_fields"
-    elif _compact_bytes(result) > COMPACT_BUDGET_BYTES:
-        status, reason = "compact_overflow", "response_over_budget"
     else:
-        return result
+        # Edit rows are a readable convenience: trim them to fit, never overflow a verified run.
+        while edits and _compact_bytes(result) > COMPACT_BUDGET_BYTES:
+            edits.pop()
+            result["changes"]["edits_omitted"] += 1
+        if _compact_bytes(result) <= COMPACT_BUDGET_BYTES:
+            return result
+        status, reason = "compact_overflow", "response_over_budget"
     return {**result, **_empty_details(), "status": status, "reason_code": reason,
             "verdict": "blocked", "outcome": "blocked"}
 

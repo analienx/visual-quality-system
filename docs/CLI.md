@@ -254,7 +254,8 @@ never block unrelated pull requests. `review`-severity `vqs xray`
 findings are gated too: a change that adds a cross-page inconsistency (for
 example one KPI card with different label precision) fails, and a cross-page
 drift that spreads to another page or gains a value counts as new.
-Advisory findings never gate.
+Advisory findings never gate. Each new item carries the `decision_id` that a
+head-bound `accept` answer must name to excuse it deliberately.
 
 ```console
 vqs gate head/Sales.pbip --baseline base/Sales.pbip --sarif vqs.sarif --github

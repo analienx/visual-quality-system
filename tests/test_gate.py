@@ -489,6 +489,12 @@ def test_new_xray_inconsistency_fails_the_gate(tmp_path: Path) -> None:
     result = _run(str(head), baseline=base)
     assert result["verdict"] == "fail"
     assert [i["check"] for i in result["new"]] == ["xray.kpi_fill_outlier"]
+    # The owner can accept exactly this finding with a head-bound answer.
+    (new,) = result["new"]
+    answers = {"schema": ANSWERS_SCHEMA, "owner": "owner", "source_sha256": result["source_sha256"],
+               "answers": [{"decision_id": new["decision_id"], "option": "accept"}]}
+    accepted = _run(str(head), baseline=base, decisions=answers)
+    assert accepted["verdict"] == "pass" and accepted["counts"]["waived"] == 1
     # Negative control: the same edit on both revisions is not new.
     _fill_card(base, cards[0], "#EAF1F8")
     assert _run(str(head), baseline=base)["verdict"] == "pass"
@@ -519,8 +525,27 @@ def test_drift_that_spreads_to_another_page_is_new_and_fixing_one_is_not():
     assert gate.compare({"items": [_drift_item([3, 1])]}, base)["new"]
     assert not gate.compare({"items": [_drift_item([2, 1])]}, base)["new"]
     assert not gate.compare({"items": [_drift_item([2, 0])]}, {"items": [_drift_item([2, 1])]})["new"]
-    # Wrong-shaped magnitudes never crash; they fall back to subject identity.
-    assert not gate.compare({"items": [_drift_item(["x", None])]}, base)["new"]
+    # A base-bound acknowledgement predates the spread, so it cannot excuse it.
+    worse = gate.compare({"items": [_drift_item([2, 2])]}, base,
+                         acknowledged=["xray.drift.kpi_row_height_px"])
+    assert worse["new"] and not worse["waived"]
+
+
+@pytest.mark.parametrize("magnitude", [None, ["x", 1], [1], [-1, 0], [True, 1]])
+def test_stored_baseline_with_malformed_drift_magnitude_blocks(tmp_path, capsys, magnitude):
+    base = _copy(tmp_path, "base")
+    stored = tmp_path / "baseline.json"
+    assert main(["gate", str(base), "--emit-baseline", str(stored)]) == 0
+    capsys.readouterr()
+    data = json.loads(stored.read_text(encoding="utf-8"))
+    drift = next(i for i in data["items"] if i["subject"].startswith("xray.drift."))
+    if magnitude is None:
+        del drift["magnitude"]
+    else:
+        drift["magnitude"] = magnitude
+    stored.write_text(json.dumps(data), encoding="utf-8")
+    result = _run(str(base), baseline=stored)
+    assert result["verdict"] == "blocked" and "magnitude" in result["reason"]
 
 
 def test_spreading_drift_fails_the_gate_end_to_end(tmp_path: Path) -> None:

@@ -102,9 +102,10 @@ def test_verified_opaque_changes_and_drift_refusal(tmp_path):
     projected = summarize_verified(envelope, root)
     assert projected["status"] == "verified"
     (change,) = projected["changes"]["files"]
-    assert set(change) == {"change_id", "kind", "before_sha256", "after_sha256", "json_change_count", "edits"}
+    assert set(change) == {"change_id", "kind", "before_sha256", "after_sha256", "json_change_count"}
     assert change["json_change_count"] == 1 and change["kind"] == "modify"
-    (edit,) = change["edits"]
+    (edit,) = projected["changes"]["edits"]
+    assert projected["changes"]["edits_omitted"] == 0
     assert (edit["page"], edit["visual"], edit["property"]) == ("P1", "slicerb", "position.x")
     assert edit["from"] != edit["to"] and edit["from"] != "(not shown)"
     assert rel.as_posix() not in json.dumps(projected)
@@ -126,8 +127,33 @@ def test_edit_rows_hide_path_like_values_and_cap_per_file():
          "before": {"present": True, "value": "'C:/private/data.csv'"},
          "after": {"present": False}} for i in range(20)]}
     rows = _edits(item)
-    assert len(rows) == 12
+    assert len(rows) == 20
     assert rows[0] == {"page": "P1", "visual": "v1", "property": "objects.title.text0",
                        "from": "(not shown)", "to": "(removed)"}
     # A non-visual file keeps its property rows but names no page or visual.
     assert _edits({"path": "definition/report.json", "json_changes": item["json_changes"][:1]})[0]["page"] is None
+
+
+def test_many_edits_are_trimmed_to_budget_not_overflowed(tmp_path):
+    from vqs.agent_summary import COMPACT_BUDGET_BYTES, _compact_bytes
+
+    report = tmp_path / "Overlap.Report"
+    shutil.copytree(FIXTURE, report)
+    rel = Path("definition/pages/P1/visuals/slicerb/visual.json")
+    doc = json.loads((report / rel).read_bytes())
+    doc["position"]["x"] = 900
+    (report / rel).write_bytes(canonical(doc))
+    root = tmp_path / "runs"
+    envelope = coordinator.run_workflow(report_dir=str(report), mode="repair", authoring_backend="direct",
+                                        run_root=str(root), run_id="overlap")
+    payload = read_result(root / "overlap", current=True)
+    payload["changes"]["files"] = [
+        dict(payload["changes"]["files"][0], path=f"definition/pages/P{n}/visuals/v{n}/visual.json",
+             json_changes=[{"pointer": f"/position/k{i:02d}", "before": {"present": True, "value": i},
+                            "after": {"present": True, "value": i + 1}} for i in range(12)])
+        for n in range(5)]
+    projected = _project(payload, envelope["result_ref"])
+    assert projected["status"] == "verified"
+    assert _compact_bytes(projected) <= COMPACT_BUDGET_BYTES
+    assert projected["changes"]["edits_omitted"] > 0
+    assert len(projected["changes"]["edits"]) + projected["changes"]["edits_omitted"] == 60
