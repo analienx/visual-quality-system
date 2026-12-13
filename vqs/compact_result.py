@@ -182,8 +182,8 @@ def _project(payload: dict, reference: dict) -> dict:
               "source_sha256": source_sha256, "model_sha256": model_sha256,
               "decision_source_sha256": decision_source, "needs_review": needs_review,
               "decision_groups": groups, "evidence_blockers": evidence,
-              "changes": {"verification": verification, "files": files, "edits": edits,
-                          "edits_omitted": 0},
+              "changes": {"verification": verification, "files": files,
+                          **({"edits": edits, "edits_omitted": 0} if edits else {})},
               "counts": {name: len(rows) for name, rows in collections.items()},
               "digests": {name: _hash(rows) for name, rows in collections.items()},
               "adopt": _adoption(payload, questions, blockers, triage)}
@@ -197,6 +197,9 @@ def _project(payload: dict, reference: dict) -> dict:
         while edits and _compact_bytes(result) > COMPACT_BUDGET_BYTES:
             edits.pop()
             result["changes"]["edits_omitted"] += 1
+        if _compact_bytes(result) > COMPACT_BUDGET_BYTES:
+            # Also a convenience: vqs_xray gives the same count; never block a verified run for it.
+            result.pop("consistency", None)
         if _compact_bytes(result) <= COMPACT_BUDGET_BYTES:
             return result
         status, reason = "compact_overflow", "response_over_budget"

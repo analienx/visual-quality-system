@@ -194,7 +194,7 @@ def run_backend(candidate: str | Path, *, policy: str = "auto",
                               if warnings else "")),
                 "record": record}
     if status == "valid":
-        offline = all(str(w).startswith("PBIR_SCHEMA_UNREACHABLE") for w in warnings)
+        offline = any(str(w).startswith("PBIR_SCHEMA_UNREACHABLE") for w in warnings)
         return {"backend": "microsoft", "policy": policy,
                 "verdict": "blocked",
                 "reason": ("microsoft_schemas_unreachable: validation incomplete because "

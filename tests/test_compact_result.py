@@ -176,3 +176,4 @@ def test_consistency_counts_whole_report_findings_and_fails_soft(tmp_path, monke
     monkeypatch.setattr(xray, "xray_report", boom)
     # An unmeasurable report is unknown, never a clean zero.
     assert coordinator._consistency({"report_dir": str(report)})["status"] == "unknown"
+

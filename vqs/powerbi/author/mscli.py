@@ -177,7 +177,8 @@ def validate(report_dir: str | Path, timeout: int = 300,
         result = _run([path, "validate", str(report_dir)], timeout)
         warnings = (_structured(result["stdout"], result["returncode"]).get("warnings")
                     if result["returncode"] is not None else None)
-        if not (warnings and all(w.startswith(SCHEMA_UNREACHABLE) for w in warnings)):
+        # Retry while any schema fetch failed: a real warning beside it must not hide the outage.
+        if not (warnings and any(w.startswith(SCHEMA_UNREACHABLE) for w in warnings)):
             break
     record["schema_retries"] = attempt
     record["returncode"] = result["returncode"]

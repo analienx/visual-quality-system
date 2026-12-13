@@ -347,7 +347,13 @@ def test_mscli_validate_argv_pinned(tmp_path: Path) -> None:
         "validate", str(tmp_path)]
 
 
-def _schema_result(unreachable: bool) -> dict:
+def _schema_result(unreachable) -> dict:
+    if unreachable == "mixed":  # a real warning beside a failed schema fetch
+        out = {"data": {"result": "succeededWithWarnings", "errorCount": 0, "warningCount": 2,
+                        "diagnostics": {
+                            "PBIR_SCHEMA_UNREACHABLE": {"severity": "warning", "items": [{"message": "x"}]},
+                            "PBIR_OTHER": {"severity": "warning", "items": [{"message": "real"}]}}}}
+        return {"returncode": 0, "stdout": json.dumps(out), "stderr": "", "note": None}
     if not unreachable:
         out = {"data": {"result": "succeeded", "errorCount": 0, "warningCount": 0}}
     else:
@@ -361,6 +367,7 @@ def _schema_result(unreachable: bool) -> dict:
     ([True, False], "valid", 1, False),        # transient: second run is clean
     ([True, True, True], "valid", 2, True),     # still offline: warning kept, never a silent pass
     ([False], "valid", 0, False),
+    (["mixed", False], "valid", 1, False),     # an outage is retried even beside a real warning
 ])
 def test_mscli_retries_only_unreachable_schemas(monkeypatch, sequence, status, retries, warned):
     calls = iter(sequence)
