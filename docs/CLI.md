@@ -48,6 +48,7 @@ your own working copy. VQS never applies them. Apply, rerun `vqs xray`, then
 ## Design
 
 ```console
+vqs design REPORT
 vqs design REPORT --out NEW_PRIVATE_DIR
 vqs design REPORT --out NEW_PRIVATE_DIR --propose
 vqs design REPORT --out NEW_PRIVATE_DIR --desktop
@@ -55,6 +56,8 @@ vqs design REPORT --out NEW_PRIVATE_DIR --bundle EXISTING_BUNDLE --regions EXIST
 vqs design REPORT --out NEW_PRIVATE_DIR --intent SOURCE_BOUND_INTENT_JSON
 ```
 
+Without `--out`, results go to a new `design-*` folder in the user state
+directory (see `vqs fix` below), never into the report's checkout.
 The command and corresponding MCP `vqs_design` tool
 combine source story and quality diagnosis, supported candidate-only
 geometry and explicit native padding repairs, and a bounded compact result.
@@ -79,6 +82,7 @@ result while keeping sealed stage evidence on disk. It never overwrites the orig
 ```console
 vqs doctor
 vqs fix "C:/Reports/Sales.pbip"
+vqs fix "C:/Reports/Sales.pbip" --format text
 vqs fix "C:/Reports/Sales.pbip" --run-root "C:/private/vqs-runs"
 vqs fix "C:/Reports/Sales.pbip" --report-out "C:/private/full-result.json"
 ```
@@ -87,7 +91,18 @@ By default, `vqs fix` writes private evidence under
 `%LOCALAPPDATA%/VQS/runs` on Windows, or
 `${XDG_STATE_HOME:-~/.local/state}/vqs/runs` on Unix.
 An explicit `--run-root` overrides this. Run directories are never
-automatically published or promoted.
+automatically published or promoted. `vqs triage` and a `vqs design` without
+`--out` use the same private location.
+
+`--format text` is for people: each edit (page / visual: property from -> to),
+owner questions with their options and the exact `vqs decisions template`
+command, checks VQS could not complete (with the sealed reason), how many
+whole-report `vqs xray` findings are still on the fixed copy, the fixed copy's
+folder, and the owner-only `vqs promote` command with its `--run-root`. Local
+paths appear only in this text; the default JSON summary (and MCP `vqs_run`)
+stays path-free and adds `consistency` (`subject`, `status`, `review`,
+`advisory`) for the same whole-report count. A run verdict of pass covers VQS
+review checks only, not every `vqs xray` finding.
 
 Use `vqs run ... --summary` for a compact output with explicit workflow
 flags. `vqs run` without `--summary` preserves the expert JSON contract.

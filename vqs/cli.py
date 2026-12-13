@@ -462,10 +462,12 @@ def _fix_text(summary: dict, envelope: dict, run_root: Path) -> str:
     for item in questions:
         lines.append(f"Owner decision {item['decision_id']}: {item['question']}")
         lines += [f"    option {o['id']}: {o['label']}" for o in item.get("options") or []]
-    blockers = summary.get("evidence_blockers") or []
-    if blockers:
-        lines.append("Needs evidence VQS cannot get from source files (never waivable): "
-                     + ", ".join(sorted({b["check"] for b in blockers})))
+    if summary.get("evidence_blockers"):
+        sealed = ((envelope.get("summary") or {}).get("repair_triage") or {}).get("evidence_blockers") or []
+        reasons = sorted({(b.get("check"), b.get("reason")) for b in sealed if isinstance(b, dict)},
+                         key=str) or [(b["check"], None) for b in summary["evidence_blockers"]]
+        lines.append("VQS cannot complete these checks on this report (never waivable):")
+        lines += [f"  - {check}: {reason or 'see the sealed result'}" for check, reason in reasons]
     reasons = envelope.get("blocked_reasons") or []
     if verdict == "blocked" and reasons:
         lines.append(f"Blocked: {reasons[0]}")
@@ -1677,8 +1679,8 @@ def _main(argv: list[str] | None = None) -> int:
     runtime_cmd.add_argument("--runtime-run-id", default=None,
                              help="Sealed id for the runtime run (else generated)")
     promote_cmd = commands.add_parser("promote", help="Promote a verified candidate with owner approval (tool vqs.promote)")
-    promote_cmd.add_argument("--run-root", type=Path, default=_private_run_root(),
-                             help="Where `vqs fix` sealed the run (default: user state directory)")
+    promote_cmd.add_argument("--run-root", type=Path, default=Path(".vqs-runs"),
+                             help="Run root the run used (`vqs fix` prints its own)")
     promote_cmd.add_argument("--run-id", required=True,
                              help="Sealed completed vqs.repair run id")
     promote_cmd.add_argument("--owner-approval", required=True,
@@ -1882,6 +1884,7 @@ def _main(argv: list[str] | None = None) -> int:
             import uuid
 
             args.out = _private_run_root() / f"design-{uuid.uuid4().hex[:12]}"
+            args.out.parent.mkdir(parents=True, exist_ok=True)
         result = run_design(args.report, args.out, propose=args.propose,
                             bundle_dir=args.bundle, regions_dir=args.regions,
                             intent_contract=intent,desktop=args.desktop)
