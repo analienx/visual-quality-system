@@ -196,12 +196,17 @@ def _resolve(line: str, visuals: list[dict]) -> tuple[tuple | None, str | None]:
 
 def _apply_assign(target: dict, section: str, obj: str, prop: str, encoded: Any) -> str:
     visual = target["doc"].setdefault("visual", {})
-    entries = visual.setdefault(section, {}).setdefault(obj, [])
+    objects = visual.setdefault(section, {}) if isinstance(visual, dict) else None
+    entries = objects.setdefault(obj, []) if isinstance(objects, dict) else None
+    if not isinstance(entries, list):
+        raise ValueError(f"{target['page']}/{target['name']}: visual.{section}.{obj} is not a list")  # noqa: TRY004 - caller reports one blocked-input type
     entry = next((e for e in entries if isinstance(e, dict) and "selector" not in e), None)
     if entry is None:
         entry = {"properties": {}}
         entries.insert(0, entry)
     props = entry.setdefault("properties", {})
+    if not isinstance(props, dict):
+        raise ValueError(f"{target['page']}/{target['name']}: {obj} properties is not an object")  # noqa: TRY004 - caller reports one blocked-input type
     before = _literal(props.get(prop))
     props[prop] = encoded
     return f"{target['page']}/{target['name']} {obj}.{prop}: {before or 'default'} -> {_literal(encoded)}"
@@ -220,6 +225,8 @@ def _apply_op(op: dict, by_path: dict[str, dict]) -> tuple[str | None, str | Non
         if node is None:
             return None, f"{target['page']}/{target['name']}: {op['pointer']} no longer exists"
     leaf = int(parts[-1]) if isinstance(node, list) and parts[-1].isdigit() else parts[-1]
+    if not (isinstance(node, dict) or (isinstance(leaf, int) and leaf < len(node))) or "to" not in op:
+        return None, f"{target['page']}/{target['name']}: {op['pointer']} no longer exists"
     current = node[leaf] if isinstance(node, list) else node.get(leaf)
     if current != op.get("from"):
         return None, f"{target['page']}/{target['name']}: {op['pointer']} changed since xray read it"
@@ -278,6 +285,10 @@ def set_properties(report: str | Path, lines: list[str], *, validate: bool = Tru
             errors.append(error)
         else:
             plan.append(item)
+    seen = {}
+    for target, section, obj, prop, encoded in plan:
+        if seen.setdefault((target["path"], section, obj, prop), encoded) != encoded:
+            errors.append(f"{target['page']}/{target['name']} {obj}.{prop}: set to two different values")
     if errors:
         return [f"error: {e}" for e in errors] + ["nothing was written"], 2
     if not plan and not ops:
@@ -288,7 +299,10 @@ def set_properties(report: str | Path, lines: list[str], *, validate: bool = Tru
     by_path = {str(t["path"].relative_to(report_dir)).replace("\\", "/"): t for t in visuals}
     out, touched = [], {}
     for target, section, obj, prop, encoded in plan:
-        out.append(_apply_assign(target, section, obj, prop, encoded))
+        try:
+            out.append(_apply_assign(target, section, obj, prop, encoded))
+        except ValueError as exc:
+            return [f"error: {exc}", "nothing was written"], 2
         touched[target["path"]] = target["doc"]
     for op in ops:
         text, error = _apply_op(op, by_path)
@@ -299,17 +313,26 @@ def set_properties(report: str | Path, lines: list[str], *, validate: bool = Tru
     if dry_run:
         return [*out, f"dry run: {len(out)} edits in {len(touched)} files; nothing was written"], 0
 
+    new_bytes = {p: (json.dumps(doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+                 for p, doc in touched.items()}
     undo = _undo_root()
     for path in touched:
         rel = path.relative_to(report_dir)
         (undo / rel).parent.mkdir(parents=True, exist_ok=True)
         (undo / rel).write_bytes(originals[path])
-    for path, doc in touched.items():
-        path.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    (undo / "undo.json").write_text(json.dumps({
+    (undo / "undo.json").write_text(json.dumps({  # written first, so a failed write below is still undoable
         "report": str(report_dir.resolve()),
-        "files": {str(p.relative_to(report_dir)).replace("\\", "/"): hashlib.sha256(p.read_bytes()).hexdigest()
-                  for p in touched}}, indent=1), encoding="utf-8")
+        "files": {str(p.relative_to(report_dir)).replace("\\", "/"): hashlib.sha256(b).hexdigest()
+                  for p, b in new_bytes.items()}}, indent=1), encoding="utf-8")
+    written = []
+    try:
+        for path, data in new_bytes.items():
+            path.write_bytes(data)
+            written.append(path)
+    except OSError as exc:  # e.g. a file locked by Desktop: put back what was already written
+        for path in written:
+            path.write_bytes(originals[path])
+        return [f"error: could not write {path.name}: {exc}", "nothing was changed (partial writes restored)"], 2
 
     hashes_after = _project_files(report_dir)
     changed = sorted(k for k in hashes_after.keys() | hashes_before.keys()

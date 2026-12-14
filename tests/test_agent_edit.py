@@ -151,3 +151,43 @@ def test_judgement_fixes_are_never_part_of_apply_all():
              "c": {"rule": "drift.kpi_label_weight", "page": "p", "lines": ["p/k labels.bold=true"], "ops": []}}
     assert [f["rule"] for f in agent_edit._select(fixes, ["all"])[0]] == ["drift.kpi_label_weight"]
     assert [f["rule"] for f in agent_edit._select(fixes, ["table_fit_to_content"])[0]] == ["table_fit_to_content"]
+
+
+def test_wrong_shaped_objects_block_and_failed_write_restores(tmp_path, monkeypatch):
+    report = _offline(tmp_path, monkeypatch)
+    vj = _visual(report, "*")
+    name = vj.parent.name
+    original = vj.read_bytes()
+    doc = json.loads(original.decode("utf-8-sig"))
+    doc.setdefault("visual", {})["objects"] = ["not", "a", "dict"]
+    vj.write_text(json.dumps(doc), encoding="utf-8")
+    snapshot = {p: p.read_bytes() for p in report.rglob("visual.json")}
+    out, rc = agent_edit.set_properties(report, [f"{name} labels.fontSize=12"])
+    assert rc == 2 and "nothing was written" in out[-1]
+    assert {p: p.read_bytes() for p in report.rglob("visual.json")} == snapshot
+
+    vj.write_bytes(original)
+    snapshot[vj] = original
+    others = [p for p in report.rglob("visual.json") if p.parent.name != name][:2]
+    lines = [f"{p.parent.name} border.radius=8" for p in others]
+    real_write = Path.write_bytes
+    calls = []
+
+    def flaky(self, data):
+        if report in self.parents:
+            calls.append(self)
+        if report in self.parents and len(calls) == 2:
+            raise PermissionError("locked")
+        return real_write(self, data)
+
+    monkeypatch.setattr(Path, "write_bytes", flaky)
+    out, rc = agent_edit.set_properties(report, lines)
+    assert rc == 2 and "partial writes restored" in out[-1]
+    assert {p: p.read_bytes() for p in report.rglob("visual.json")} == snapshot
+
+
+def test_contradictory_assignments_are_refused(tmp_path, monkeypatch):
+    report = _offline(tmp_path, monkeypatch)
+    name = _visual(report, "*").parent.name
+    out, rc = agent_edit.set_properties(report, [f"{name} labels.fontSize=12", f"{name} labels.fontSize=14"])
+    assert rc == 2 and "two different values" in out[0]
