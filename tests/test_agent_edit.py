@@ -142,7 +142,7 @@ def test_guide_section_is_written_once_and_keeps_existing_notes(tmp_path):
     agent_edit.write_guide(tmp_path)
     text = (tmp_path / "AGENTS.md").read_text(encoding="utf-8")
     assert text.startswith("# Team notes\nkeep me\n") and text.count("<!-- vqs:start -->") == 1
-    assert "vqs set REPORT --apply all --dry-run" in text
+    assert "vqs set REPORT --apply all --dry-run" in text and "describe-property" in text
 
 
 def test_judgement_fixes_are_never_part_of_apply_all():

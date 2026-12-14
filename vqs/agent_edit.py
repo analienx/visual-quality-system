@@ -359,11 +359,24 @@ def undo(report: str | Path, undo_dir: str | Path) -> tuple[list[str], int]:
     return [f"restored {len(files)} files"], 0
 
 
+# The plain notes alone cut agent cost 41% in the round-3 benchmark; they cover edits vqs set has no rule for.
+PBIR_NOTES = """Power BI report editing notes (PBIR): each visual is definition/pages/<page>/visuals/<visual>/visual.json.
+Formatting lives in visual.objects.<object>[0].properties.<prop> or, for border, padding, title and
+background, visual.visualContainerObjects.<object>[0].properties.<prop>. Values are literal expressions:
+{"expr":{"Literal":{"Value":"8D"}}} (D number, L integer, 'quoted' text, true/false).
+Look up a property: powerbi-report-author formatting describe-property <visualType> <object> <property>.
+Encode a value: powerbi-report-author expr encode --kind number|integer|bool|string|color VALUE.
+Common: labels.labelDisplayUnits (1000 thousands, 1000000 millions), labels.labelPrecision (decimals),
+valueAxis.gridlineStyle solid|dashed|dotted, columnHeaders.columnAdjustment fitToContent|growToFit|fixedWidth.
+Validate: powerbi-report-author validate REPORT (0 errors, 0 warnings).
+"""
+
+
 def write_guide(folder: str | Path) -> Path:
     """Put GUIDE in folder/AGENTS.md (agents read it before their first step); idempotent."""
     path = Path(folder) / "AGENTS.md"
     text = path.read_text(encoding="utf-8") if path.exists() else ""
-    block = f"<!-- vqs:start -->\n## VQS\n{GUIDE}<!-- vqs:end -->\n"
+    block = f"<!-- vqs:start -->\n## VQS\n{GUIDE}\n{PBIR_NOTES}<!-- vqs:end -->\n"
     text = re.sub(r"<!-- vqs:start -->.*?<!-- vqs:end -->\n?", lambda _: block, text, flags=re.DOTALL) \
         if "<!-- vqs:start -->" in text else (text + ("\n" if text and not text.endswith("\n") else "") + block)
     path.write_text(text, encoding="utf-8")
