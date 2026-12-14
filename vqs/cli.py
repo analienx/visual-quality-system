@@ -1437,6 +1437,24 @@ def _main(argv: list[str] | None = None) -> int:
                           help="Output format (default: markdown)")
     xray_cmd.add_argument("--out", type=Path, default=None,
                           help="Write X-ray output to file instead of stdout")
+    xray_cmd.add_argument("--brief", action="store_true",
+                          help="Short agent map: every visual (id, type, box, title, fields) + top findings")
+    from vqs.agent_edit import GUIDE
+
+    set_cmd = commands.add_parser(
+        "set", help="Formatting edits on your working copy (auto-fixes or VISUAL object.property=value), with proof",
+        description=GUIDE, formatter_class=argparse.RawDescriptionHelpFormatter)
+    set_cmd.add_argument("report", type=Path, help="Working-copy .pbip, project root or *.Report (edited in place)")
+    set_cmd.add_argument("assignments", nargs="*",
+                         help='e.g. "p1_kpi1 labels.labelDisplayUnits=1000000" or "PAGE/VISUAL title.fontSize=14"')
+    set_cmd.add_argument("--apply", nargs="+", metavar="FINDING",
+                         help="all, a rule (drift.kpi_label_weight, table_fit_to_content) or a finding id")
+    set_cmd.add_argument("--pages", help="Comma-separated page-name prefixes the auto-fixes may touch")
+    set_cmd.add_argument("--dry-run", action="store_true", help="Print the edits; write nothing")
+    set_cmd.add_argument("--undo", metavar="DIR", help="Restore the files one earlier vqs set changed")
+    set_cmd.add_argument("--no-validate", action="store_true")
+    guide_cmd = commands.add_parser("agents-md", help="Write the VQS quick path into FOLDER/AGENTS.md for agents")
+    guide_cmd.add_argument("folder", type=Path, nargs="?", default=Path("."))
     design_cmd = commands.add_parser("design", help="Compact source story/quality review and disposable design repair")
     design_cmd.add_argument("report", type=Path, help="Local PBIP or enhanced Report folder")
     design_cmd.add_argument("--out", type=Path, default=None,
@@ -1859,6 +1877,34 @@ def _main(argv: list[str] | None = None) -> int:
                         args.viewport)
     if args.command == "plan-capture":
         return _plan_capture(args)
+    if args.command == "set":
+        from vqs.agent_edit import set_properties, undo
+
+        if args.undo:
+            lines, rc = undo(args.report, args.undo)
+        elif not args.assignments and not args.apply:
+            lines, rc = ['give assignments ("VISUAL object.property=value") or --apply all; see vqs set --help'], 2
+        else:
+            lines, rc = set_properties(args.report, args.assignments, validate=not args.no_validate,
+                                       apply=args.apply, dry_run=args.dry_run,
+                                       pages=[p.strip() for p in args.pages.split(",") if p.strip()]
+                                       if args.pages else None)
+        print("\n".join(lines))
+        return rc
+    if args.command == "agents-md":
+        from vqs.agent_edit import write_guide
+
+        print(f"wrote {write_guide(args.folder)}")
+        return 0
+    if args.command == "xray" and args.brief:
+        from vqs.agent_edit import brief
+
+        try:
+            print(brief(args.report), end="")
+        except ValueError as exc:  # malformed visual.json blocks, never crashes
+            print(f"blocked: {exc}")
+            return 2
+        return 0
     if args.command == "xray":
         from vqs.xray import main_xray
 

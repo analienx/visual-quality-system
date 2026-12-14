@@ -41,9 +41,34 @@ column charts, and bars that share colours without a legend.
 The JSON `findings` list gives each issue a stable `id`, a `severity`
 (`review` or `advisory`) and, only where the right value is certain, an exact
 `fix`: JSON-pointer `replace` operations (`file`, `pointer`, `from`, `to`) for
-your own working copy. VQS never applies them. Apply, rerun `vqs xray`, then
-`vqs gate` against the original. Fails closed (`blocked`, exit `2`) on malformed positions, unreadable baselines, or broken local model links. Static checks never certify rendered visuals or live DAX data.
+your own working copy. `vqs xray` never applies them; `vqs set --apply` does,
+on the copy you name. Apply, rerun `vqs xray`, then `vqs gate` against the original. Fails closed (`blocked`, exit `2`) on malformed positions, unreadable baselines, or broken local model links. Static checks never certify rendered visuals or live DAX data.
 
+
+## Formatting edits on a working copy (`vqs set`)
+
+```console
+vqs xray REPORT --brief                       # every visual + current formatting + findings (AUTO = fixable)
+vqs set REPORT --apply all --dry-run          # the exact edits VQS would make
+vqs set REPORT --apply all --pages 01,02      # apply, limited to page-name prefixes
+vqs set REPORT "p1_kpi1 labels.labelPrecision=1" "p3_kpi1 border.radius=8"
+vqs set REPORT --undo DIR                     # restore what one earlier run changed
+vqs agents-md FOLDER                          # write this quick path into FOLDER/AGENTS.md
+```
+
+`vqs set` edits the report you name **in place**: use it on a working copy,
+never on an original. Property names and value encodings come from Microsoft's
+`powerbi-report-author` catalog; a wrong name lists the valid ones. Auto-fixes
+copy the cross-page majority for border radius, container padding, gridline
+style and KPI label weight, plus the exact `fix` operations of xray findings
+(`fractional_position` and `table_fit_to_content` only when named: one moves visuals, the other is a judgement the rendered table decides; the brief marks them OPTIONAL). Every run is
+all-or-nothing and prints its proof: old -> new per edit, the changed files,
+that every other report/model file is byte-identical, xray review findings
+before -> after, Microsoft validation and an undo command (exit `0` valid,
+`1` validation problems or unexpected changes, `2` refused, nothing written).
+Display-unit differences between KPI cards are advisory, and unit/precision
+peers are compared only between measures of the same kind (count, percent,
+currency), because units follow each value's magnitude.
 
 ## Design
 

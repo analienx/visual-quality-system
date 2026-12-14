@@ -1,0 +1,193 @@
+"""vqs set: all-or-nothing batch edits encoded by Microsoft's catalog; xray --brief stays short."""
+import json
+import shutil
+from pathlib import Path
+
+from vqs import agent_edit
+
+FIXTURE = Path(__file__).parent / "powerbi/fixtures/mini_report"
+
+
+def _fake_cli(*args):
+    if args[:2] == ("formatting", "describe-property"):
+        _, _, _vtype, obj, prop = args
+        if prop == "missing":
+            return {"error": {"message": "not found", "details": {"availableProperties": ["fontSize"]}}}
+        source = {"_source": "visualContainerObjects"} if obj == "border" else {}
+        return {"data": {"property": {"type": "numeric"}, **source}}
+    kind, value = args[3], args[4]
+    return {"data": {"expr": {"Literal": {"Value": f"{value}{'D' if kind == 'number' else ''}"}}}}
+
+
+def _visual(report, name):
+    return next(report.glob(f"definition/pages/*/visuals/{name}/visual.json"))
+
+
+def _offline(tmp_path, monkeypatch):
+    report = tmp_path / "R.Report"
+    shutil.copytree(FIXTURE, report)
+    monkeypatch.setattr(agent_edit, "_cli", _fake_cli)
+    monkeypatch.setattr(agent_edit, "_report_dir", lambda r: Path(r))
+    monkeypatch.setattr(agent_edit, "_undo_root", lambda: tmp_path / "undo")
+    monkeypatch.setattr(agent_edit.mscli, "validate", lambda d: {"status": "valid", "errors": [], "warnings": []})
+    return report
+
+
+def test_set_writes_all_or_nothing_and_places_container_objects(tmp_path, monkeypatch):
+    report = _offline(tmp_path, monkeypatch)
+    name = _visual(report, "*").parent.name
+    before = _visual(report, name).read_bytes()
+
+    out, rc = agent_edit.set_properties(report, [f"{name} labels.missing=1", "ghost labels.fontSize=9"])
+    assert rc == 2 and "Available: fontSize" in out[0] and "no such visual" in out[1]
+    assert _visual(report, name).read_bytes() == before  # an error anywhere writes nothing
+
+    out, rc = agent_edit.set_properties(report, [f"{name} labels.fontSize=12", f"{name} border.radius=8"])
+    assert rc == 0 and out[-1].startswith("Microsoft validate: valid")
+    assert any(line.startswith("all other ") and "byte-identical" in line for line in out)
+    assert any(line.startswith("xray review findings: ") for line in out)
+    doc = json.loads(_visual(report, name).read_text(encoding="utf-8"))
+    assert doc["visual"]["objects"]["labels"][0]["properties"]["fontSize"]["expr"]["Literal"]["Value"] == "12D"
+    assert doc["visual"]["visualContainerObjects"]["border"][0]["properties"]["radius"]["expr"]["Literal"]["Value"] == "8D"
+
+
+def test_unparseable_line_is_refused():
+    out, rc = agent_edit.set_properties(FIXTURE, ["just words"])
+    assert rc == 2 and "cannot parse" in out[0]
+
+
+def test_brief_is_short_and_shows_values_as_set_takes_them():
+    report = Path(__file__).parents[1] / "examples/contoso-retail"
+    candidates = sorted(report.glob("*.pbip")) if report.exists() else []
+    text = agent_edit.brief(candidates[0] if candidates else FIXTURE)
+    assert len(text) < 16_000  # ~4K tokens: the whole point is one cheap read
+    assert "vqs set REPORT --apply all --dry-run" in text and "vqs set --help" in text
+    assert not any(token.endswith(("D", "L")) and token.split("=")[-1][:-1].isdigit()
+                   for token in text.split() if "=" in token)  # 8D/1L would not round-trip through vqs set
+
+
+def test_literal_is_typeable():
+    lit = agent_edit._literal
+    assert lit({"expr": {"Literal": {"Value": "8D"}}}) == "8"
+    assert lit({"expr": {"Literal": {"Value": "1L"}}}) == "1"
+    assert lit({"expr": {"Literal": {"Value": "'solid'"}}}) == "solid"
+    assert lit({"solid": {"color": {"expr": {"Literal": {"Value": "'#1E4E79'"}}}}}) == "#1E4E79"
+    assert lit({"expr": {"Measure": {}}}) == "(expression)" and lit(None) is None
+
+
+def test_malformed_visual_json_blocks_set_and_brief(tmp_path, monkeypatch):
+    import pytest
+
+    report = tmp_path / "R.Report"
+    shutil.copytree(FIXTURE, report)
+    monkeypatch.setattr(agent_edit, "_report_dir", lambda r: Path(r))
+    target = _visual(report, "*")
+    for bad in ("{not json", "[1, 2]"):
+        target.write_text(bad, encoding="utf-8")
+        out, rc = agent_edit.set_properties(report, ["any labels.fontSize=9"])
+        assert rc == 2 and "unreadable" in out[0]
+        with pytest.raises(ValueError, match="unreadable"):
+            agent_edit.brief(report)
+
+
+def test_undo_restores_once_and_refuses_bad_records(tmp_path, monkeypatch):
+    report = _offline(tmp_path, monkeypatch)
+    name = _visual(report, "*").parent.name
+    original = _visual(report, name).read_bytes()
+    agent_edit.set_properties(report, [f"{name} labels.fontSize=12"])
+    assert _visual(report, name).read_bytes() != original
+    undo_dir = tmp_path / "undo"
+    record = json.loads((undo_dir / "undo.json").read_text(encoding="utf-8"))
+
+    for bad in ({**record, "files": {"../../outside.json": "0"}}, {**record, "report": str(tmp_path)}, [1]):
+        (undo_dir / "undo.json").write_text(json.dumps(bad), encoding="utf-8")
+        assert agent_edit.undo(report, undo_dir)[1] == 2  # traversal, wrong report, wrong shape: blocked
+    (undo_dir / "undo.json").write_text(json.dumps(record), encoding="utf-8")
+    assert agent_edit.undo(report, undo_dir) == (["restored 1 files"], 0)
+    assert _visual(report, name).read_bytes() == original
+    assert agent_edit.undo(report, undo_dir)[1] == 2  # changed since: never clobbers later edits
+
+
+def test_drift_edits_copy_only_a_single_safe_majority():
+    rows = [{"dimension": "chart_gridline_style", "page": "p", "visual": v, "value": val}
+            for v, val in (("a", "solid"), ("b", "default(dotted)"), ("c", "hidden"))]
+    assert agent_edit._drift_edits("chart_gridline_style", ["solid"], rows) == ["p/b valueAxis.gridlineStyle=solid"]
+    assert agent_edit._drift_edits("chart_gridline_style", ["default(dotted)"], rows) == []  # cannot write default
+    assert agent_edit._drift_edits("border_radius_card_px", [8.0, 10.0], rows) == []  # no single majority
+    pad = [{"dimension": "container_padding_chart", "page": "p", "visual": "a", "value": "unset"}]
+    assert agent_edit._drift_edits("container_padding_chart", ["8,8,8,8"], pad) == [
+        f"p/a padding.{side}=8" for side in ("top", "right", "bottom", "left")]
+    assert agent_edit._drift_edits("container_padding_chart", ["unset"], pad) == []
+    assert agent_edit._drift_edits("kpi_row_height_px", [96.0], rows) == []  # geometry is never auto-fixed
+
+
+def test_apply_refuses_unknown_finding_and_stale_fix(tmp_path, monkeypatch):
+    report = _offline(tmp_path, monkeypatch)
+    before = {p: p.read_bytes() for p in report.rglob("visual.json")}
+    out, rc = agent_edit.set_properties(report, [], apply=["nonsense"])
+    assert rc == 2 and "choose from: all" in out[0]
+    name = _visual(report, "*").parent.name
+    stale = {"x": {"rule": "r", "page": "P1", "lines": [], "ops": [{
+        "file": f"definition/pages/P1/visuals/{name}/visual.json", "op": "replace",
+        "pointer": "/position/x", "from": -12345, "to": 1}]}}
+    monkeypatch.setattr(agent_edit, "auto_fixes", lambda payload: stale)
+    out, rc = agent_edit.set_properties(report, [], apply=["r"])
+    assert rc == 2 and "changed since xray read it" in out[0]
+    assert {p: p.read_bytes() for p in report.rglob("visual.json")} == before
+
+
+def test_guide_section_is_written_once_and_keeps_existing_notes(tmp_path):
+    (tmp_path / "AGENTS.md").write_text("# Team notes\nkeep me\n", encoding="utf-8")
+    agent_edit.write_guide(tmp_path)
+    agent_edit.write_guide(tmp_path)
+    text = (tmp_path / "AGENTS.md").read_text(encoding="utf-8")
+    assert text.startswith("# Team notes\nkeep me\n") and text.count("<!-- vqs:start -->") == 1
+    assert "vqs set REPORT --apply all --dry-run" in text and "describe-property" in text
+
+
+def test_judgement_fixes_are_never_part_of_apply_all():
+    fixes = {"a": {"rule": "table_fit_to_content", "page": "p", "lines": ["p/t x.y=1"], "ops": []},
+             "b": {"rule": "fractional_position", "page": "p", "lines": [], "ops": [{"op": "replace"}]},
+             "c": {"rule": "drift.kpi_label_weight", "page": "p", "lines": ["p/k labels.bold=true"], "ops": []}}
+    assert [f["rule"] for f in agent_edit._select(fixes, ["all"])[0]] == ["drift.kpi_label_weight"]
+    assert [f["rule"] for f in agent_edit._select(fixes, ["table_fit_to_content"])[0]] == ["table_fit_to_content"]
+
+
+def test_wrong_shaped_objects_block_and_failed_write_restores(tmp_path, monkeypatch):
+    report = _offline(tmp_path, monkeypatch)
+    vj = _visual(report, "*")
+    name = vj.parent.name
+    original = vj.read_bytes()
+    doc = json.loads(original.decode("utf-8-sig"))
+    doc.setdefault("visual", {})["objects"] = ["not", "a", "dict"]
+    vj.write_text(json.dumps(doc), encoding="utf-8")
+    snapshot = {p: p.read_bytes() for p in report.rglob("visual.json")}
+    out, rc = agent_edit.set_properties(report, [f"{name} labels.fontSize=12"])
+    assert rc == 2 and "nothing was written" in out[-1]
+    assert {p: p.read_bytes() for p in report.rglob("visual.json")} == snapshot
+
+    vj.write_bytes(original)
+    snapshot[vj] = original
+    others = [p for p in report.rglob("visual.json") if p.parent.name != name][:2]
+    lines = [f"{p.parent.name} border.radius=8" for p in others]
+    real_write = Path.write_bytes
+    calls = []
+
+    def flaky(self, data):
+        if report in self.parents:
+            calls.append(self)
+        if report in self.parents and len(calls) == 2:
+            raise PermissionError("locked")
+        return real_write(self, data)
+
+    monkeypatch.setattr(Path, "write_bytes", flaky)
+    out, rc = agent_edit.set_properties(report, lines)
+    assert rc == 2 and "partial writes restored" in out[-1]
+    assert {p: p.read_bytes() for p in report.rglob("visual.json")} == snapshot
+
+
+def test_contradictory_assignments_are_refused(tmp_path, monkeypatch):
+    report = _offline(tmp_path, monkeypatch)
+    name = _visual(report, "*").parent.name
+    out, rc = agent_edit.set_properties(report, [f"{name} labels.fontSize=12", f"{name} labels.fontSize=14"])
+    assert rc == 2 and "two different values" in out[0]
