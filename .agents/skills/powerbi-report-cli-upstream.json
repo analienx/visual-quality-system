@@ -1,11 +1,11 @@
 {
   "cli_package": "@microsoft/powerbi-report-authoring-cli",
   "cli_version": "0.5.0",
-  "commit": "bc42aaf734771bf752c1d7082dd91e5a6ca72b9f",
+  "commit": "8f482d7765591d86cdcdd295a55a1de1a4c74710",
   "file_count": 88,
   "hash_algorithm": "sha256-lf-v1",
   "path": "skills/powerbi-report-cli",
-  "sha256": "82a19935d88def4600522430fa61cbdcee689f9d3e76db2a57b1eea0983b1eda",
+  "sha256": "fdceb3ef14264471fe1b023d25058a322b5f63a13c702b30f3257e8e011d455a",
   "upstream": "https://github.com/microsoft/skills-for-fabric",
   "version": "1.0.5"
 }
