@@ -32,6 +32,20 @@ than inventing one. The VQS v0.6.0 MCP server provides thirteen tools including
 `vqs_xray`, `vqs_visual_qa` and `vqs_theme`, preserves legacy compatibility and requires a separate
 candidate for theme application. Promotion requires separate authorization.
 
+## Fastest path for formatting and consistency work
+
+For "make these pages consistent", "fix the KPI formats" and similar formatting work, the cheapest route is static and needs no Desktop:
+
+```bash
+vqs agents-md "C:/Reports/Sales"                      # once: writes the quick path into the project's AGENTS.md
+vqs xray "C:/Reports/Sales/Sales.pbip" --brief        # every visual, current formatting, AUTO fixes
+vqs set "C:/Copies/Sales/Sales.pbip" --apply all --dry-run
+vqs set "C:/Copies/Sales/Sales.pbip" --apply all      # proof: changed files, others byte-identical, validation, undo
+vqs gate "C:/Copies/Sales/Sales.pbip" --baseline "C:/Reports/Sales/Sales.pbip"
+```
+
+`vqs set` edits the report you name in place, so point it at a working copy. In a Codex `gpt-6.2-sol` benchmark on a synthetic 8-page report (one run per arm), an agent with this path cost 32% less than one without VQS on a task that named the formatting to fix (effort high). Plain editing notes alone saved 17%, which is why `vqs agents-md` writes both. On an open "polish it for leadership" task the VQS agent cost 36% more than plain notes but fixed more problems that VQS's own checks find. Nothing was rendered or judged by a person. Use `vqs fix` or `mode=repair` below when you need a sealed candidate with owner decisions or Desktop evidence.
+
 <a id="1-install-the-local-vqs-engine-once"></a>
 
 ## 1. Check prerequisites and results

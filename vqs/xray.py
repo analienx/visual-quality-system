@@ -1425,7 +1425,7 @@ def format_xray_markdown(payload: Mapping[str, Any]) -> str:
     fixable = [f for f in payload.get("findings") or [] if f.get("fix")]
     if fixable:
         lines.extend(["", f"## Exact Fixes ({len(fixable)} of {len(payload.get('findings') or [])} findings)",
-                      "Apply to your own working copy (JSON-pointer replace), then rerun `vqs xray` and `vqs gate`."])
+                      "`vqs set COPY --apply RULE` makes these on a working copy, with proof and undo."])
         for f in fixable[:25]:
             ops = "; ".join(f"`{o['pointer']}` {o['from']!r} -> {o['to']!r}" for o in f["fix"])
             lines.append(f"- `{f['id']}`: `{f['fix'][0]['file']}` {ops}")
@@ -1433,8 +1433,9 @@ def format_xray_markdown(payload: Mapping[str, Any]) -> str:
             lines.append(f"- ... ({len(fixable) - 25} more in `--format json`)")
 
     lines.extend(["", "## Next",
-                  "- Safe automatic edits on a copy: `vqs fix REPORT --format text`",
-                  "- After any edit: `vqs xray EDITED_REPORT`, then `vqs gate EDITED_REPORT --baseline ORIGINAL_REPORT`",
+                  "- Compact view for agents (every visual, current formatting, AUTO fixes): `vqs xray REPORT --brief`",
+                  "- Fix on a working copy: `vqs set COPY --apply all --dry-run`, then without `--dry-run` (proof + undo)",
+                  "- After any edit: `vqs gate EDITED_REPORT --baseline ORIGINAL_REPORT`",
                   "", "## Static Limitations"])
     for lim in payload.get("limitations") or LIMITATIONS:
         lines.append(f"- {lim}")

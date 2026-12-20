@@ -1307,10 +1307,11 @@ def _main(argv: list[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(
         prog="vqs", description="Visual Quality System - Power BI quality and safe candidate repairs",
-        epilog=("Start here: `vqs xray REPORT` (what is wrong, with exact fixes), "
-                "`vqs fix REPORT --format text` (safe edits on a copy), "
+        epilog=("Start here: `vqs xray REPORT` (what is wrong; --brief for agents), "
+                "`vqs set COPY --apply all --dry-run` (exact fixes on a working copy, with proof and undo), "
                 "`vqs gate HEAD --baseline BASE` (did a change make it worse). "
-                "Everything else is for agents, CI or Desktop evidence."))
+                "Agents: `vqs agents-md FOLDER` writes this path into AGENTS.md. "
+                "`vqs fix`/`vqs run` are the candidate-copy repair and Desktop evidence workflows."))
     parser.add_argument("--version", action="version",
                         version=f"vqs {package_version() or 'unknown'}")
     commands = parser.add_subparsers(dest="command", required=True)
