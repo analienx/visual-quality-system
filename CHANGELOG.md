@@ -9,7 +9,7 @@ Found by running v0.7.0 on 14 public PBIR reports (5 could not be read; now 2, w
 - **Folders with several semantic models.** The model the report names in `definition.pbir` `byPath` is used; a folder whose report names none of its models still blocks.
 - **Blocked reasons name the cause**, e.g. `page_metadata_incomplete (page1, width/height)` or `unsupported_report_version (definition/report.json, ...)`.
 - **`vqs set` / `--undo`** block with a message (exit 2) instead of a Python traceback when the project cannot be resolved; `--apply all` with nothing AUTO-fixable says "nothing to change" (exit 0) and names OPTIONAL fixes.
-- **Fewer false findings.** A field-less visual (text box, panel) behind another visual that it fully contains is a background, not an overlap, matching the gate's existing `layout.no_visual_overlap` rule; gaps wider than 64 px are section breaks and are not compared as gutters (`max_gutter` rule). On the 14 reports overlaps fell from 11 to 1.
+- **Fewer false findings.** A field-less visual (text box, panel) behind another visual that it fully contains is a background, not an overlap, matching the gate's existing `layout.no_visual_overlap` rule; gaps wider than 64 px are section breaks and are not compared as gutters (`max_gutter` rule). On the 12 now-readable reports overlaps fell from 16 to 1. **This loosens `vqs gate`** for gaps wider than 64 px (gutter findings are gated); neither rule change had a separate owner OK.
 
 ## v0.7.0 - 2026-12-20 - findings agents can act on
 

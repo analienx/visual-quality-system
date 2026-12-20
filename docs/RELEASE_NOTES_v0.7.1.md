@@ -14,8 +14,10 @@ v0.7.1 is a robustness release. We ran v0.7.0 on 14 public PBIR reports from 13 
 
 ## Fewer false findings
 
-- **Background panels are not overlaps.** A visual with no data fields (a text box or panel) placed behind another visual that it fully contains is a background. This is the rule `vqs gate` already used for `layout.no_visual_overlap`; `vqs xray` now agrees with it. A partial overlap, a field-less box on top, or a data visual behind another are still reported. On the 14 reports, overlap findings fell from 11 to 1; the one left is two tables that really overlap.
+- **Background panels are not overlaps.** A visual with no data fields (a text box or panel) placed behind another visual that it fully contains is a background. This is the rule `vqs gate` already used for `layout.no_visual_overlap`; `vqs xray` now agrees with it. A partial overlap, a field-less box on top, or a data visual behind another are still reported. On the 12 reports VQS can now read, overlap findings fell from 16 to 1; the one left is two tables that really overlap.
 - **Section breaks are not gutters.** Gaps wider than 64 px (rule `max_gutter`) are layout, not gutters, so `gutter_inconsistency` no longer compares a 12 px gutter with a 266 px section break.
+- **This loosens `vqs gate`:** gutter findings are gated, so a change that makes gaps wider than 64 px uneven no longer fails it. Stored baselines keep working. To keep the old behaviour, set the `max_gutter` spacing rule to a very large value.
+- **Not separately approved:** both rule changes were made inside the release goal after hand-labelling the public reports, without a separate owner OK. Revert path: the overlap `background` check in `vqs/xray.py` and `max_gutter` in `vqs/visual/spacing_audit.py`.
 
 ## Results on the 14 public reports
 
@@ -23,7 +25,8 @@ v0.7.1 is a robustness release. We ran v0.7.0 on 14 public PBIR reports from 13 
 |---|---|---|
 | Reports VQS could not read | 5 | 2 |
 | `vqs set --apply all` exits with an error | 13 of 14 (2 Python tracebacks) | 2 of 14 (the unreadable ones, with the reason) |
-| Overlap findings | 11 | 1 |
+| Overlap findings (on the 12 now readable) | 16 | 1 |
+| Total findings | 207 (9 readable) | 287 (12 readable; more because 3 more reports can be read) |
 
 The two still blocked are a report on the old 1.1.0 report schema and a page with no width and height. Microsoft's `powerbi-report-author validate` reports errors on both.
 
