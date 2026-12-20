@@ -125,7 +125,7 @@ def test_apply_refuses_unknown_finding_and_stale_fix(tmp_path, monkeypatch):
     report = _offline(tmp_path, monkeypatch)
     before = {p: p.read_bytes() for p in report.rglob("visual.json")}
     out, rc = agent_edit.set_properties(report, [], apply=["nonsense"])
-    assert rc == 2 and "choose from: all" in out[0]
+    assert rc == 2 and "no such fix; available:" in out[0]
     name = _visual(report, "*").parent.name
     stale = {"x": {"rule": "r", "page": "P1", "lines": [], "ops": [{
         "file": f"definition/pages/P1/visuals/{name}/visual.json", "op": "replace",
@@ -206,3 +206,34 @@ def test_agent_docs_teach_the_same_quick_path_as_the_guide():
         assert step in skill and step in quickstart, step
     assert "OPTIONAL" in skill and "OPTIONAL" in agent_edit.GUIDE
     assert "working copy" in agent_edit.GUIDE  # the AGENTS.md text must not invite editing the original
+
+
+def test_apply_all_with_nothing_to_fix_is_not_blocked(tmp_path, monkeypatch):
+    report = _offline(tmp_path, monkeypatch)
+    monkeypatch.setattr(agent_edit, "auto_fixes", lambda payload: {
+        "o": {"rule": "table_fit_to_content", "page": "P1", "lines": [], "ops": [{"op": "replace"}]}})
+    out, rc = agent_edit.set_properties(report, [], apply=["all"])
+    assert rc == 0 and out[0].startswith("nothing to change") and "table_fit_to_content" in out[0]
+
+
+def test_blocked_report_never_reads_as_zero_findings(tmp_path, monkeypatch):
+    report = _offline(tmp_path, monkeypatch)
+    page = next(report.glob("definition/pages/*/page.json"))
+    doc = json.loads(page.read_text(encoding="utf-8"))
+    doc.pop("width")  # a page without a canvas size is unmeasurable
+    page.write_text(json.dumps(doc), encoding="utf-8")
+    try:
+        agent_edit.brief(report)
+    except ValueError as exc:
+        assert "blocked" in str(exc) and "page_metadata_incomplete" in str(exc)
+    else:
+        raise AssertionError("brief must refuse a blocked report")
+    out, rc = agent_edit.set_properties(report, [], apply=["all"])
+    assert rc == 2 and "blocked" in out[0]
+
+
+def test_unresolvable_project_blocks_set_and_undo_without_traceback(tmp_path):
+    out, rc = agent_edit.set_properties(tmp_path / "missing.pbip", [], apply=["all"])
+    assert rc == 2 and out[-1] == "nothing was written"
+    out, rc = agent_edit.undo(tmp_path / "missing.pbip", tmp_path)
+    assert rc == 2 and out[-1] == "nothing was restored"

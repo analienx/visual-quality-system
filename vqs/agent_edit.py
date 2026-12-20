@@ -169,9 +169,10 @@ def _select(fixes: dict[str, dict], tokens: list[str]) -> tuple[list[dict], list
         key = token.removeprefix("xray.")
         hits = {i: f for i, f in fixes.items()
                 if (key == "all" and _in_all(f)) or i.removeprefix("xray.") == key or f["rule"] == key}
-        if not hits:
-            errors.append(f"--apply {token}: no auto-fixable finding; choose from: all, "
-                          + ", ".join(sorted({f['rule'] for f in fixes.values()})))
+        if not hits and key != "all":
+            optional = sorted({f["rule"] for f in fixes.values()})
+            errors.append(f"--apply {token}: no such fix; available: "
+                          + (", ".join(["all", *optional]) if optional else "none (no finding has an exact fix)"))
         chosen.update(hits)
     return list(chosen.values()), errors
 
@@ -268,8 +269,8 @@ def set_properties(report: str | Path, lines: list[str], *, validate: bool = Tru
     """Apply assignments and auto-fixes all-or-nothing, then prove the result. Returns (lines, exit code)."""
     from vqs.xray import xray_report
 
-    report_dir = _report_dir(report)
     try:
+        report_dir = _report_dir(report)
         visuals = _visuals(report_dir)
     except ValueError as exc:
         return [f"error: {exc}", "nothing was written"], 2
@@ -299,7 +300,9 @@ def set_properties(report: str | Path, lines: list[str], *, validate: bool = Tru
     if errors:
         return [f"error: {e}" for e in errors] + ["nothing was written"], 2
     if not plan and not ops:
-        return ["nothing to change"], 0
+        optional = sorted({f["rule"] for f in auto_fixes(before).values() if not _in_all(f)})
+        return ["nothing to change: no AUTO fix applies"
+                + (f"; OPTIONAL fixes (apply by name if the task asks): {', '.join(optional)}" if optional else "")], 0
 
     hashes_before = _project_files(report_dir)
     originals = {t["path"]: t["path"].read_bytes() for t in visuals}
@@ -368,7 +371,10 @@ def set_properties(report: str | Path, lines: list[str], *, validate: bool = Tru
 
 def undo(report: str | Path, undo_dir: str | Path) -> tuple[list[str], int]:
     """Restore files saved by one `vqs set`, only if nothing edited them since."""
-    report_dir = _report_dir(report)
+    try:
+        report_dir = _report_dir(report)
+    except ValueError as exc:
+        return [f"error: {exc}", "nothing was restored"], 2
     undo_dir = Path(undo_dir)
     try:
         record = json.loads((undo_dir / "undo.json").read_text(encoding="utf-8"))
@@ -470,6 +476,8 @@ def brief(report: str | Path, limit: int = 30) -> str:
     report_dir = _report_dir(report)
     visuals = _visuals(report_dir)
     payload = xray_report(str(report), style_rows=True)
+    if payload.get("status") == "blocked":
+        raise ValueError(f"xray blocked: {payload.get('reason')}")
     findings = payload.get("findings") or []
     fixes = auto_fixes(payload)
     review = [f for f in findings if f.get("severity") == "review"]

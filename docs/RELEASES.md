@@ -6,9 +6,15 @@
 
 ## Published versions
 
-### v0.7.0 — latest
+### v0.7.1 — latest
 
-**Prepared 20 December 2026.** Agent quick path for formatting work (`vqs xray --brief`, all-or-nothing `vqs set` with proof and undo, `vqs agents-md`), a `vqs gate` that fails on new whole-report consistency findings (baseline v3), new KPI/axis/colour xray checks and fewer KPI format false alarms (PRs #225 and #227). Static/synthetic CI only; author-side review only; no report-level G2/G4/G6 acceptance.
+**Prepared 20 December 2026.** Robustness release from running VQS on 14 public PBIR reports: Microsoft's `bookmarks.json` `items` format, multi-model project folders resolved through `definition.pbir`, blocked reasons that name the rule, `xray --brief` and `vqs set` never hiding a blocked report, fewer false overlap and gutter findings. Static/synthetic CI only; author-side review only; no report-level G2/G4/G6 acceptance.
+
+[Download v0.7.1](https://github.com/analienx/visual-quality-system/releases/tag/v0.7.1) · [SHA-256 checksums](https://github.com/analienx/visual-quality-system/releases/download/v0.7.1/SHA256SUMS) · [Release notes and limits](RELEASE_NOTES_v0.7.1.md)
+
+### v0.7.0
+
+**Published 20 December 2026.** Agent quick path for formatting work (`vqs xray --brief`, all-or-nothing `vqs set` with proof and undo, `vqs agents-md`), a `vqs gate` that fails on new whole-report consistency findings (baseline v3), new KPI/axis/colour xray checks and fewer KPI format false alarms (PRs #225 and #227). Static/synthetic CI only; author-side review only; no report-level G2/G4/G6 acceptance.
 
 [Download v0.7.0](https://github.com/analienx/visual-quality-system/releases/tag/v0.7.0) · [SHA-256 checksums](https://github.com/analienx/visual-quality-system/releases/download/v0.7.0/SHA256SUMS) · [Release notes and limits](RELEASE_NOTES_v0.7.0.md)
 
