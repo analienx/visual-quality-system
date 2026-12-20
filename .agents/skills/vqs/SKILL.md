@@ -10,6 +10,20 @@ description: Deterministic Power BI quality review, source/model/render evidence
 - `vqs run --mode review|propose|repair --scope static|desktop|release`: orchestrated end-to-end VQS coordinator workflow.
 - `vqs gate "<edited>" --baseline "<baseline>"`: static PR/candidate regression gate.
 - `vqs doctor`: checks external tool capabilities without installing anything.
+- `vqs xray "<report>" --brief`: compact agent view (every visual, its current formatting as `vqs set` takes it, findings marked AUTO or OPTIONAL).
+- `vqs set "<copy>" --apply all|RULE [--pages 01,02] [--dry-run]` and `vqs set "<copy>" "VISUAL object.property=value" ...`: all-or-nothing formatting edits on a working copy with printed proof (changed files, every other file byte-identical, xray before -> after, Microsoft validation) and `--undo`.
+- `vqs agents-md FOLDER`: writes the quick path below plus PBIR editing notes into `FOLDER/AGENTS.md` (a delimited block; existing notes are kept). Do not run it on the VQS repository itself.
+
+## Cheapest effective path for formatting and consistency work
+
+Measured with Codex `gpt-6.2-sol` on a synthetic 8-page report (one run per arm, API-equivalent prices; see the release notes). On a task that names the formatting to fix, this path cost 32% less than no VQS at effort high (55% at xhigh). On an open "polish it" task it cost 36% more than plain instructions but fixed more by VQS's own checks. Most of the saving comes from the instructions themselves, so give agents `vqs agents-md` first.
+
+1. `vqs xray REPORT --brief`: read this instead of opening `visual.json` files.
+2. `vqs set COPY --apply all --dry-run`, then the same without `--dry-run`. Trust its proof lines; do not re-verify with your own scripts or a backup copy.
+3. Your own edits, many per call: `vqs set COPY "p1_kpi1 labels.labelPrecision=1" ...`. A wrong property name lists the valid ones.
+4. `vqs gate COPY --baseline ORIGINAL` before finishing. A new finding is a regression unless the owner accepts it by its decision id.
+
+OPTIONAL findings (table column width, fractional positions, a single highlighted KPI card, advisory findings) are judgement calls: apply them by name only when the task asks for that change. Display units and decimals follow each value's magnitude, so VQS compares them only between KPIs of the same kind (count, percent, currency) and, for decimals, the same units. This path is static: it never shows how a page renders, so the rendered-review rules below still apply.
 
 Details: `docs/CLI.md`, `docs/JOURNEY.md`, `docs/ACCEPTANCE_MATRIX.md`.
 

@@ -19,7 +19,7 @@ def test_first_run_path_is_readable_honest_and_points_onward(tmp_path, capsys):
 
     assert main(["xray", pbip]) in (0, 1)
     xray = capsys.readouterr().out
-    assert "## Next" in xray and "vqs fix" in xray
+    assert "## Next" in xray and "vqs set COPY --apply all --dry-run" in xray and "--brief" in xray
 
     code = main(["fix", pbip, "--format", "text", "--run-root", str(runs),
                  "--authoring-backend", "direct"])

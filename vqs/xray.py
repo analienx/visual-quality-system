@@ -577,8 +577,13 @@ def xray_report(
     report: str | Path,
     *,
     baseline: str | Path | None = None,
+    style_rows: bool = False,
 ) -> dict[str, Any]:
-    """Run deterministic, single-read whole-report X-ray on a PBIP or *.Report folder."""
+    """Run deterministic, single-read whole-report X-ray on a PBIP or *.Report folder.
+
+    ``style_rows`` adds ``style_by_visual``: which visual produced each cross-page style
+    value, so ``vqs set --apply`` can turn a drift finding into exact edits.
+    """
     try:
         resolved_report, _model_path = resolve_project_input(report, None)
         report_path = Path(resolved_report)
@@ -650,6 +655,7 @@ def xray_report(
     kpi_h_by_page: dict[str, set[float]] = defaultdict(set)
     kpi_bold_by_page: dict[str, set[str]] = defaultdict(set)
     radii_by_role_page: dict[str, dict[str, set[float]]] = defaultdict(lambda: defaultdict(set))
+    style_by_visual: list[dict[str, Any]] = []
     padding_by_role_page: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
     gridline_by_page: dict[str, set[str]] = defaultdict(set)
 
@@ -750,6 +756,8 @@ def xray_report(
                     brad = _parse_pbi_num(_literal_value(bprops.get("radius")))
                     if bshow is True and brad is not None and role_bucket in ("card", "chart", "table", "slicer"):
                         radii_by_role_page[role_bucket][pid].add(round(brad, 1))
+                        style_by_visual.append({"dimension": f"border_radius_{role_bucket}_px", "page": pid,
+                                                "visual": vid, "value": round(brad, 1)})
 
             pad_list = vco.get("padding") if isinstance(vco.get("padding"), list) else []
             if not is_tooltip and role_bucket in ("chart", "table", "multi_row_card"):
@@ -760,13 +768,14 @@ def xray_report(
                         for s in ("top", "right", "bottom", "left")
                     )
                     if any(s is not None for s in sides):
-                        padding_by_role_page[role_bucket][pid].add(
-                            ",".join(str(int(s)) if s is not None and s.is_integer() else str(s) for s in sides),
-                        )
+                        pad_value = ",".join(str(int(s)) if s is not None and s.is_integer() else str(s) for s in sides)
                     else:
-                        padding_by_role_page[role_bucket][pid].add("unset")
+                        pad_value = "unset"
                 else:
-                    padding_by_role_page[role_bucket][pid].add("unset")
+                    pad_value = "unset"
+                padding_by_role_page[role_bucket][pid].add(pad_value)
+                style_by_visual.append({"dimension": f"container_padding_{role_bucket}", "page": pid,
+                                        "visual": vid, "value": pad_value})
 
             # Header textboxes (proportional top 16% of canvas height, works on 720p and 1080p+)
             if vlow == "textbox" and y <= ch * 0.16:
@@ -802,6 +811,8 @@ def xray_report(
                     kpi_y_by_page[pid].add(round(y, 1))
                     kpi_h_by_page[pid].add(round(h, 1))
                     kpi_bold_by_page[pid].add(bold_state)
+                    style_by_visual.append({"dimension": "kpi_label_weight", "page": pid, "visual": vid,
+                                            "value": bold_state})
 
             # Chart gridlines (cartesian charts)
             if not is_tooltip and vlow in _CARTESIAN_GRID_TYPES:
@@ -816,6 +827,8 @@ def xray_report(
                     elif gs_raw:
                         gstyle = gs_raw.lower()
                 gridline_by_page[pid].add(gstyle)
+                style_by_visual.append({"dimension": "chart_gridline_style", "page": pid, "visual": vid,
+                                        "value": gstyle})
 
             # Bars encode length from zero: an explicit non-zero start exaggerates differences.
             if vlow in _BAR_TYPES:
@@ -1173,6 +1186,8 @@ def xray_report(
         "limitations": list(LIMITATIONS),
     }
     result["findings"] = flat_findings(result, visuals_docs)
+    if style_rows:
+        result["style_by_visual"] = style_by_visual
     return result
 
 
@@ -1268,8 +1283,10 @@ def flat_findings(payload: Mapping[str, Any], visuals_docs: Mapping[tuple[str, s
             old = _at(doc, pointer)
             if isinstance(old, str):
                 fix = _literal_fix(doc, pid, vid, pointer, _number_literal(float(measured["peer_mode"]), old))
+        # Display units follow each value's magnitude ($16M total vs $40 per shipment), which static source cannot see.
         add(str(f.get("subtype")), pid, vid, str(f.get("detail")), fix=fix,
-            extra="".join(f"|with={r}" for r in related))
+            extra="".join(f"|with={r}" for r in related),
+            severity="advisory" if f.get("subtype") == "inconsistent_display_units" else "review")
     return sorted(out.values(), key=lambda item: item["id"])
 
 
@@ -1408,7 +1425,7 @@ def format_xray_markdown(payload: Mapping[str, Any]) -> str:
     fixable = [f for f in payload.get("findings") or [] if f.get("fix")]
     if fixable:
         lines.extend(["", f"## Exact Fixes ({len(fixable)} of {len(payload.get('findings') or [])} findings)",
-                      "Apply to your own working copy (JSON-pointer replace), then rerun `vqs xray` and `vqs gate`."])
+                      "`vqs set COPY --apply RULE` makes these on a working copy, with proof and undo."])
         for f in fixable[:25]:
             ops = "; ".join(f"`{o['pointer']}` {o['from']!r} -> {o['to']!r}" for o in f["fix"])
             lines.append(f"- `{f['id']}`: `{f['fix'][0]['file']}` {ops}")
@@ -1416,8 +1433,9 @@ def format_xray_markdown(payload: Mapping[str, Any]) -> str:
             lines.append(f"- ... ({len(fixable) - 25} more in `--format json`)")
 
     lines.extend(["", "## Next",
-                  "- Safe automatic edits on a copy: `vqs fix REPORT --format text`",
-                  "- After any edit: `vqs xray EDITED_REPORT`, then `vqs gate EDITED_REPORT --baseline ORIGINAL_REPORT`",
+                  "- Compact view for agents (every visual, current formatting, AUTO fixes): `vqs xray REPORT --brief`",
+                  "- Fix on a working copy: `vqs set COPY --apply all --dry-run`, then without `--dry-run` (proof + undo)",
+                  "- After any edit: `vqs gate EDITED_REPORT --baseline ORIGINAL_REPORT`",
                   "", "## Static Limitations"])
     for lim in payload.get("limitations") or LIMITATIONS:
         lines.append(f"- {lim}")

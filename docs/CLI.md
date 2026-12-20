@@ -8,7 +8,7 @@ supports explicit `release_scope=powerbi-core|word-docx|combined`;
 this field is **not** a documented CLI flag. See
 [architecture](ARCHITECTURE.md) and [acceptance](ACCEPTANCE_MATRIX.md).
 
-Install the [v0.6.0 release wheel](https://github.com/analienx/visual-quality-system/releases/tag/v0.6.0) with `pip install <wheel-file>` (use `pip install -e .` only for development) to expose the `vqs`
+Install the [v0.7.0 release wheel](https://github.com/analienx/visual-quality-system/releases/tag/v0.7.0) with `pip install <wheel-file>` (use `pip install -e .` only for development) to expose the `vqs`
 entry point. Every command below was executed against synthetic fixtures
 during development; see `tests/test_pipeline.py` and
 `tests/test_validate_commands.py` for runnable shapes.
@@ -41,9 +41,34 @@ column charts, and bars that share colours without a legend.
 The JSON `findings` list gives each issue a stable `id`, a `severity`
 (`review` or `advisory`) and, only where the right value is certain, an exact
 `fix`: JSON-pointer `replace` operations (`file`, `pointer`, `from`, `to`) for
-your own working copy. VQS never applies them. Apply, rerun `vqs xray`, then
-`vqs gate` against the original. Fails closed (`blocked`, exit `2`) on malformed positions, unreadable baselines, or broken local model links. Static checks never certify rendered visuals or live DAX data.
+your own working copy. `vqs xray` never applies them; `vqs set --apply` does,
+on the copy you name. Apply, rerun `vqs xray`, then `vqs gate` against the original. Fails closed (`blocked`, exit `2`) on malformed positions, unreadable baselines, or broken local model links. Static checks never certify rendered visuals or live DAX data.
 
+
+## Formatting edits on a working copy (`vqs set`)
+
+```console
+vqs xray REPORT --brief                       # every visual + current formatting + findings (AUTO = fixable)
+vqs set REPORT --apply all --dry-run          # the exact edits VQS would make
+vqs set REPORT --apply all --pages 01,02      # apply, limited to page-name prefixes
+vqs set REPORT "p1_kpi1 labels.labelPrecision=1" "p3_kpi1 border.radius=8"
+vqs set REPORT --undo DIR                     # restore what one earlier run changed
+vqs agents-md FOLDER                          # write this quick path into FOLDER/AGENTS.md
+```
+
+`vqs set` edits the report you name **in place**: use it on a working copy,
+never on an original. Property names and value encodings come from Microsoft's
+`powerbi-report-author` catalog; a wrong name lists the valid ones. Auto-fixes
+copy the cross-page majority for border radius, container padding, gridline
+style and KPI label weight, plus the exact `fix` operations of xray findings
+(`fractional_position`, `table_fit_to_content`, `kpi_fill_outlier` and advisory findings only when named: they move visuals or are design judgements; the brief marks them OPTIONAL). Every run is
+all-or-nothing and prints its proof: old -> new per edit, the changed files,
+that every other report/model file is byte-identical, xray review findings
+before -> after, Microsoft validation and an undo command (exit `0` valid,
+`1` validation problems or unexpected changes, `2` refused, nothing written).
+Display-unit differences between KPI cards are advisory, and unit/precision
+peers are compared only between measures of the same kind (count, percent,
+currency), because units follow each value's magnitude.
 
 ## Design
 
@@ -312,10 +337,10 @@ The runner image and package index remain external inputs; a locked mirror or
 verified release wheel is needed if your environment requires stronger supply
 chain reproducibility.
 
-The gate and composite GitHub Action ship in v0.3.0 and continue in v0.6.0. VQS is not currently published
+The gate and composite GitHub Action ship in v0.3.0 and continue in v0.7.0. VQS is not currently published
 as a PyPI distribution. Select and review the source commit yourself, or use a
-[published release artifact](https://github.com/analienx/visual-quality-system/releases/tag/v0.6.0)
-after verifying its [SHA-256 digest](https://github.com/analienx/visual-quality-system/releases/download/v0.6.0/SHA256SUMS)
+[published release artifact](https://github.com/analienx/visual-quality-system/releases/tag/v0.7.0)
+after verifying its [SHA-256 digest](https://github.com/analienx/visual-quality-system/releases/download/v0.7.0/SHA256SUMS)
 and supported capabilities.
 
 The job deliberately uses `pull_request`, read-only repository permissions,
