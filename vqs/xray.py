@@ -208,6 +208,18 @@ def _load_theme_data_colors(report_root: Path, report_doc: Mapping[str, Any] | N
     return []
 
 
+def _first_issue(issues: list) -> str:
+    """': rule (where: detail)' for the first blocking reader issue, or ''."""
+    if not issues:
+        return ""
+    first = issues[0]
+    where = first.get("path") or first.get("page") or ""
+    detail = first.get("missing") or first.get("schema") or first.get("detail") or ""
+    extra = ", ".join(str(x) for x in (where, detail) if x)
+    more = f" (+{len(issues) - 1} more)" if len(issues) > 1 else ""
+    return f": {first.get('rule')}" + (f" ({extra})"[:240] if extra else "") + more
+
+
 def _off_canvas(pos: Any, width: Any, height: Any) -> bool:
     """Finite geometry lying (partly) outside a finite canvas; malformed input is not excused."""
     if not (isinstance(pos, Mapping) and _finite(width) and _finite(height)
@@ -555,7 +567,29 @@ def _diff_against_baseline(
     }
 
 
-def _check_overlaps_canvas(rects: list[tuple[str, float, float, float, float]]) -> list[dict[str, Any]]:
+def _finite_or(*values: Any) -> float | None:
+    return next((float(v) for v in values if _finite(v)), None)
+
+
+def _bound(vis: Mapping) -> bool:
+    """True when the visual shows data fields (any query projection)."""
+    qs = (vis.get("query") or {}).get("queryState") if isinstance(vis.get("query"), Mapping) else None
+    return isinstance(qs, Mapping) and any(
+        isinstance(b, Mapping) and isinstance(b.get("projections"), list) and b["projections"]
+        for b in qs.values())
+
+
+def _check_overlaps_canvas(rects: list[tuple[str, float, float, float, float]],
+                           layers: Mapping[str, tuple[float | None, bool]] | None = None) -> list[dict[str, Any]]:
+    """Visible overlaps. Like the gate's layout.no_visual_overlap, a field-less visual
+    behind (lower z) another that it fully contains is a background panel, not an overlap."""
+    layers = layers or {}
+
+    def background(back, front) -> bool:
+        (bz, bound), (fz, _) = layers.get(back[0], (None, True)), layers.get(front[0], (None, True))
+        return (not bound and bz is not None and fz is not None and bz < fz
+                and back[1] <= front[1] and back[2] <= front[2] and back[3] >= front[3] and back[4] >= front[4])
+
     hits: list[dict[str, Any]] = []
     for i in range(len(rects)):
         id1, x1a, y1a, x1b, y1b = rects[i]
@@ -563,7 +597,7 @@ def _check_overlaps_canvas(rects: list[tuple[str, float, float, float, float]]) 
             id2, x2a, y2a, x2b, y2b = rects[j]
             ox = min(x1b, x2b) - max(x1a, x2a)
             oy = min(y1b, y2b) - max(y1a, y2a)
-            if ox > 0.5 and oy > 0.5:
+            if ox > 0.5 and oy > 0.5 and not (background(rects[i], rects[j]) or background(rects[j], rects[i])):
                 hits.append({
                     "visual_a": id1,
                     "visual_b": id2,
@@ -612,7 +646,7 @@ def xray_report(
             "status": "blocked",
             "source_sha256": before_digest,
             "source_issues": issues,
-            "reason": "report unreadable or missing valid pages",
+            "reason": "report unreadable or missing valid pages" + _first_issue(fatal),
             "limitations": list(LIMITATIONS),
         }
 
@@ -687,6 +721,7 @@ def xray_report(
         visible_count = 0
         hidden_count = 0
         visible_rects: list[tuple[str, float, float, float, float]] = []
+        layers: dict[str, tuple[float | None, bool]] = {}
         fractional: list[dict[str, Any]] = []
         off_canvas: list[dict[str, Any]] = []
         top_textboxes: list[dict[str, Any]] = []
@@ -733,6 +768,8 @@ def xray_report(
                 })
             if vlow not in _DECORATIVE_TYPES:
                 visible_rects.append((vid, x, y, x + w, y + h))
+                pos = vdoc.get("position") if isinstance(vdoc.get("position"), Mapping) else {}
+                layers[vid] = (_finite_or(cpos.get("z"), pos.get("z")), _bound(vis))
 
             # Style properties (border radius, container padding)
             vco = vis.get("visualContainerObjects") if isinstance(vis.get("visualContainerObjects"), Mapping) else {}
@@ -921,7 +958,7 @@ def xray_report(
                              f"{len(kpi_cards) - 1} cards ({mode_fill}); keep it only if the emphasis is meant.")})
 
         # Compute page outer margins & visible overlaps
-        overlaps = _check_overlaps_canvas(visible_rects)
+        overlaps = _check_overlaps_canvas(visible_rects, layers)
         if visible_rects:
             margins = {
                 "left": round(min(r[1] for r in visible_rects), 1),

@@ -1,6 +1,6 @@
 # VQS documentation
 
-Choose a path based on what you want to do. The **latest release (v0.7.0)** adds the agent quick path (`vqs xray --brief`, all-or-nothing `vqs set` with proof and undo, `vqs agents-md`) and a `vqs gate` that fails on new whole-report consistency findings, alongside `vqs design`, visual QA and the candidate-repair workflow. [Release notes](RELEASE_NOTES_v0.7.0.md) · [Release history](RELEASES.md) · [Download](https://github.com/analienx/visual-quality-system/releases/tag/v0.7.0) · [SHA-256 checksums](https://github.com/analienx/visual-quality-system/releases/download/v0.7.0/SHA256SUMS)
+Choose a path based on what you want to do. The **latest release (v0.7.1)** fixes reading real-world reports (bookmarks, multi-model folders, blocked reasons) on top of v0.7.0, which added the agent quick path (`vqs xray --brief`, all-or-nothing `vqs set` with proof and undo, `vqs agents-md`) and a `vqs gate` that fails on new whole-report consistency findings, alongside `vqs design`, visual QA and the candidate-repair workflow. [Release notes](RELEASE_NOTES_v0.7.1.md) · [Release history](RELEASES.md) · [Download](https://github.com/analienx/visual-quality-system/releases/tag/v0.7.1) · [SHA-256 checksums](https://github.com/analienx/visual-quality-system/releases/download/v0.7.1/SHA256SUMS)
 
 <a id="start-here"></a>
 <a id="the-everyday-loop"></a>

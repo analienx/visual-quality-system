@@ -178,11 +178,16 @@ def _finding(
     }
 
 
-def _contiguous_gutter_chains(gaps: list[tuple[str, str, float]]) -> list[list[tuple[str, str, float]]]:
-    """Never join measured gaps across a skipped or overlapping neighbor."""
+def _contiguous_gutter_chains(gaps: list[tuple[str, str, float]],
+                              max_gutter: float = float("inf")) -> list[list[tuple[str, str, float]]]:
+    """Never join measured gaps across a skipped or overlapping neighbor, or across a
+    section break (a gap wider than max_gutter is layout, not a gutter)."""
     chains: list[list[tuple[str, str, float]]] = []
     for gap in gaps:
-        if not chains or chains[-1][-1][1] != gap[0]:
+        if gap[2] > max_gutter + 1e-6:
+            chains.append([])
+            continue
+        if not chains or not chains[-1] or chains[-1][-1][1] != gap[0]:
             chains.append([])
         chains[-1].append(gap)
     return chains
@@ -330,6 +335,7 @@ def _check_outer_layout(
     gutter_min_sev = "fail" if "min_gutter" in rules else "review"
     gutter_min_basis = "source_policy_violation" if "min_gutter" in rules else "measured_source_signal"
     max_gutter_var = rules.get("max_gutter_variance", 8.0)
+    max_gutter = rules.get("max_gutter", 64.0)
     gutter_var_sev = "fail" if "max_gutter_variance" in rules else "review"
     gutter_var_basis = "source_policy_violation" if "max_gutter_variance" in rules else "measured_source_signal"
 
@@ -383,7 +389,7 @@ def _check_outer_layout(
                         measured={"axis": "horizontal", "gap_px": round(gap, 2), "min_gutter_px": min_gutter},
                         remediation_hint="Increase horizontal gutter between neighboring visuals.",
                     ))
-            for chain in _contiguous_gutter_chains(gaps):
+            for chain in _contiguous_gutter_chains(gaps, max_gutter):
                 if len(chain) < 2:
                     continue
                 chain_ids = [chain[0][0], *(g[1] for g in chain)]
@@ -522,7 +528,7 @@ def _check_outer_layout(
                         measured={"axis": "vertical", "gap_px": round(gap, 2), "min_gutter_px": min_gutter},
                         remediation_hint="Increase vertical gutter between stacked visuals.",
                     ))
-            for chain in _contiguous_gutter_chains(vgaps):
+            for chain in _contiguous_gutter_chains(vgaps, max_gutter):
                 if len(chain) < 2:
                     continue
                 chain_ids = [chain[0][0], *(g[1] for g in chain)]

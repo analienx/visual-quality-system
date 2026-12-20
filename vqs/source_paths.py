@@ -51,8 +51,15 @@ def resolve_project_input(report: str, model: str | None = None) -> tuple[str, s
               if p.is_dir() and (p / "definition").is_dir()]
     if len(models) == 1:
         return str(selected.resolve()), str(models[0].resolve())
-    # Multi-model sources require explicit selection; do not silently
-    # validate a report against a randomly selected semantic model.
+    # Multi-model sources: the report's own definition.pbir byPath names its
+    # model (F09/D1). Never pick one at random when it does not.
     if len(models) > 1:
-        raise ValueError("multiple semantic models present; supply --model/model_dir")
+        from vqs.pbir import resolve_model_dir
+
+        named = resolve_model_dir(selected)
+        resolved = {m.resolve() for m in models}
+        if named is not None and Path(named).resolve() in resolved:
+            return str(selected.resolve()), str(Path(named).resolve())
+        raise ValueError("multiple semantic models present and definition.pbir names none of them; "
+                         "supply --model/model_dir")
     return str(selected.resolve()), None

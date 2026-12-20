@@ -5,7 +5,7 @@
 [![CI](https://github.com/analienx/visual-quality-system/actions/workflows/ci.yml/badge.svg)](https://github.com/analienx/visual-quality-system/actions/workflows/ci.yml) [![Latest Release](https://img.shields.io/github/v/release/analienx/visual-quality-system?label=release)](https://github.com/analienx/visual-quality-system/releases/latest) [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB)](pyproject.toml) [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-18977A)](LICENSE)
 
 **On this page:** [Capabilities](#power-bi-visual-qa-and-repair-capabilities) · [Quickstart](#quickstart) · [How it works](#how-vqs-works) · [Showcase](#real-power-bi-showcase) · [Documentation](#documentation)<br>
-**Direct links:** [Download v0.7.0](https://github.com/analienx/visual-quality-system/releases/latest) · [AI agent setup](docs/AI_AGENT_QUICKSTART.md) · [Release notes](docs/RELEASE_NOTES_v0.7.0.md) · [CLI](docs/CLI.md) · [Issues](https://github.com/analienx/visual-quality-system/issues)
+**Direct links:** [Download v0.7.1](https://github.com/analienx/visual-quality-system/releases/latest) · [AI agent setup](docs/AI_AGENT_QUICKSTART.md) · [Release notes](docs/RELEASE_NOTES_v0.7.1.md) · [CLI](docs/CLI.md) · [Issues](https://github.com/analienx/visual-quality-system/issues)
 
 [![Visual Quality System (VQS) Power BI Desktop report with Organic Dark theme](docs/images/adaptive-showcase/organic-palette-dark/executive-overview.webp)](docs/REAL_THEME_SHOWCASE.md#organic-palette)
 
@@ -24,10 +24,10 @@ An AI agent can inspect screenshots and edit a Power BI report on its own, but d
 
 ## Quickstart
 
-Python 3.11+. [Download v0.7.0 and verify SHA-256 checksums](https://github.com/analienx/visual-quality-system/releases/latest).
+Python 3.11+. [Download v0.7.1 and verify SHA-256 checksums](https://github.com/analienx/visual-quality-system/releases/latest).
 
 ```bash
-python -m pip install ./visual_quality_system-0.7.0-py3-none-any.whl
+python -m pip install ./visual_quality_system-0.7.1-py3-none-any.whl
 vqs xray "Sales.pbip"
 ```
 
@@ -37,7 +37,7 @@ Connect an agent over **MCP** with `vqs-mcp`, or follow the [CLI and MCP quickst
 
 `Inspect PBIP/PBIR` -> `Repair a copy` -> `Render affected pages (opt-in)` -> `Compare diffs` -> `Review`
 
-**New in v0.7.0:** a cheaper agent path for formatting work: `vqs xray --brief` shows every visual and its problems, `vqs set` makes exact all-or-nothing edits on a working copy with proof and undo, and `vqs agents-md` writes that path into a project's `AGENTS.md`. `vqs gate` now fails on new whole-report consistency findings. In one-run Codex benchmarks this cost 32% less than no VQS on a named formatting task, and more on an open polish task while fixing more. Static checks do not certify Desktop renders; `vqs design` candidate repair remains available.
+**New in v0.7.1:** works on more real-world reports: Microsoft's bookmark format, folders with several semantic models and clearer blocked reasons; fewer false overlap and gutter findings. **Since v0.7.0:** a cheaper agent path for formatting work: `vqs xray --brief` shows every visual and its problems, `vqs set` makes exact all-or-nothing edits on a working copy with proof and undo, and `vqs agents-md` writes that path into a project's `AGENTS.md`. `vqs gate` now fails on new whole-report consistency findings. In one-run Codex benchmarks this cost 32% less than no VQS on a named formatting task, and more on an open polish task while fixing more. Static checks do not certify Desktop renders; `vqs design` candidate repair remains available.
 
 The original report stays untouched unless the owner explicitly adopts a candidate. Missing evidence is reported, not treated as a pass, and no report-level G2/G4/G6 acceptance is claimed. [Capabilities and limits](docs/CAPABILITIES.md) · [Adoption guide](docs/OWNER_DECISIONS_AND_PR_GATE.md).
 
@@ -59,6 +59,6 @@ The original report stays untouched unless the owner explicitly adopts a candida
 | **Connect an AI agent (MCP)** | [AI agent quickstart](docs/AI_AGENT_QUICKSTART.md) · [Auto-fix architecture](docs/AGENT_AUTOFIX_ARCHITECTURE.md) |
 | **Run local CLI and themes** | [User guide](docs/USER_GUIDE.md) · [CLI reference](docs/CLI.md) · [Theme gallery](docs/REAL_THEME_SHOWCASE.md) |
 | **Gate PRs and review limits** | [Owner decisions and PR gate](docs/OWNER_DECISIONS_AND_PR_GATE.md) · [Capabilities and limits](docs/CAPABILITIES.md) |
-| **Track releases and roadmap** | [v0.7.0 release notes](docs/RELEASE_NOTES_v0.7.0.md) · [All releases](docs/RELEASES.md) · [Roadmap](roadmap/README.md) · [All docs](docs/README.md) |
+| **Track releases and roadmap** | [v0.7.1 release notes](docs/RELEASE_NOTES_v0.7.1.md) · [All releases](docs/RELEASES.md) · [Roadmap](roadmap/README.md) · [All docs](docs/README.md) |
 
 **Acronyms:** VQS (Visual Quality System), PBIP (Power BI Project), PBIR (Power BI Enhanced Report), TMDL (Tabular Model Definition Language), DAX (Data Analysis Expressions), MCP (Model Context Protocol), CLI (Command-Line Interface), QA (Quality Assurance), CI (Continuous Integration). [Contributing](CONTRIBUTING.md) · [Apache 2.0](LICENSE)

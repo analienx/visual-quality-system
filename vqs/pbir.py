@@ -571,11 +571,13 @@ def read_report_files(report_dir: str | Path) -> dict[str, Any]:
                 issues.append({"rule": "bookmark_index_unreadable",
                                "path": "definition/bookmarks/bookmarks.json",
                                "detail": error})
-            elif not isinstance(data.get("groups"), list):
+            # Microsoft's bookmarksMetadata uses "items" (children are bookmark names);
+            # the legacy "groups" shape is still accepted.
+            elif not isinstance(data.get("items", data.get("groups")), list):
                 issues.append({"rule": "bookmark_index_invalid",
                                "path": "definition/bookmarks/bookmarks.json"})
             else:
-                bookmark_groups = [entry for entry in data["groups"]
+                bookmark_groups = [entry for entry in data.get("items", data.get("groups"))
                                    if isinstance(entry, dict)]
         for bookmark_path in sorted(bookmarks_root.glob("*.bookmark.json")):
             rel = bookmark_path.relative_to(root).as_posix()

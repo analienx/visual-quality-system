@@ -488,8 +488,9 @@ def _bookmark_facts(found: dict) -> tuple[list[dict], list[dict]]:
         label = gname if isinstance(gname, str) else gid
         children = group.get("children", [])
         for child in children if isinstance(children, list) else []:
-            if isinstance(child, dict) and child.get("name"):
-                groups[child["name"]] = label
+            name = child.get("name") if isinstance(child, dict) else child
+            if isinstance(name, str) and name:
+                groups[name] = label
     facts = []
     issues = []
     for key in sorted(found.get("bookmarks", {}) or {}):

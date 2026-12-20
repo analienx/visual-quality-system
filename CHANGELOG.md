@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.7.1 - 2026-12-20 - real-world reports
+
+Found by running v0.7.0 on 14 public PBIR reports (5 could not be read; now 2, which Microsoft's validator also rejects).
+
+- **`xray --brief` never reads a blocked report as clean.** It printed "0 findings" with exit 0 when the full xray was blocked; it now prints the blocked reason and exits 2.
+- **Microsoft's bookmark index.** `definition/bookmarks/bookmarks.json` with `items` (children are bookmark names) is read; the legacy `groups` shape still is. Wrong-shaped indexes still block.
+- **Folders with several semantic models.** The model the report names in `definition.pbir` `byPath` is used; a folder whose report names none of its models still blocks.
+- **Blocked reasons name the cause**, e.g. `page_metadata_incomplete (page1, width/height)` or `unsupported_report_version (definition/report.json, ...)`.
+- **`vqs set` / `--undo`** block with a message (exit 2) instead of a Python traceback when the project cannot be resolved; `--apply all` with nothing AUTO-fixable says "nothing to change" (exit 0) and names OPTIONAL fixes.
+- **Fewer false findings.** A field-less visual (text box, panel) behind another visual that it fully contains is a background, not an overlap, matching the gate's existing `layout.no_visual_overlap` rule; gaps wider than 64 px are section breaks and are not compared as gutters (`max_gutter` rule). On the 14 reports overlaps fell from 11 to 1.
+
 ## v0.7.0 - 2026-12-20 - findings agents can act on
 
 - **`vqs set` and `vqs xray --brief` for token-lean agents.** `--brief` lists every visual with its current formatting and marks findings VQS can fix (AUTO). `vqs set REPORT --apply all|RULE` makes those edits; `vqs set REPORT "VISUAL object.property=value" ...` makes your own, encoded by Microsoft's catalog. Each run is all-or-nothing on the working copy you name and prints proof (changed files, every other file byte-identical, xray before -> after, Microsoft validation, `--undo` command). `vqs agents-md FOLDER` writes the quick path into AGENTS.md.
