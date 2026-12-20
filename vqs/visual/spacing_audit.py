@@ -694,7 +694,9 @@ def _check_design_system_drift(
                 for p in peers:
                     kind = _value_kind(p, measure_formats)
                     if kind and p[attr] is not None:
-                        groups[kind].append((p["visual"], p[attr]))
+                        # Decimals follow the unit shown ($16.4M vs $40): precision peers also share units.
+                        key = (kind, p.get("display_units")) if attr == "precision" else kind
+                        groups[key].append((p["visual"], p[attr]))
                 observed_sets = list(groups.values())
             else:
                 observed_sets = [[(p["visual"], p[attr]) for p in peers if p[attr] is not None]]

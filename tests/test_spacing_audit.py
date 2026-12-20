@@ -434,3 +434,22 @@ def test_display_units_compare_only_same_kind_measures():
     assert [f["visual_id"] for f in found] == ["margin"]  # negative control: same-kind outlier still flagged
     assert not [f for f in audit_spacing(same_kind)["findings"]
                 if f["subtype"] == "inconsistent_display_units"]  # unknown kind: not compared
+
+
+def test_precision_compares_only_cards_shown_in_the_same_units():
+    formats = {"F.Cost": "$#,0", "F.Margin": "$#,0", "F.PerShip": "$#,0", "F.Rev": "$#,0"}
+
+    def card(vid, x, ref, units, precision):
+        return _visual(vid, "card", x, 20, 200, 110, field_refs=[ref], display_units=units, precision=precision)
+
+    def precision_flags(visuals):
+        page = [{"page": "p1", "width": 1280, "height": 720, "visuals": visuals}]
+        return [f["visual_id"] for f in audit_spacing(page, measure_formats=formats)["findings"]
+                if f["subtype"] == "inconsistent_precision"]
+
+    # $M totals at 2 decimals, a ~$40 per-shipment value at 0 decimals: sensible, not a finding.
+    assert precision_flags([card("cost", 20, "F.Cost", 1e6, 2), card("margin", 240, "F.Margin", 1e6, 2),
+                            card("ship", 460, "F.PerShip", 1, 0)]) == []
+    # Negative control: same kind, same units, different decimals is still flagged.
+    assert precision_flags([card("cost", 20, "F.Cost", 1e6, 2), card("margin", 240, "F.Margin", 1e6, 2),
+                            card("rev", 460, "F.Rev", 1e6, 0)]) == ["rev"]
