@@ -21,7 +21,8 @@ from typing import Any
 from vqs.powerbi.author import mscli
 
 GUIDE = """\
-VQS quick path for Power BI report formatting (PBIR); REPORT = the .pbip or *.Report folder:
+VQS quick path for Power BI report formatting (PBIR); REPORT = the .pbip or *.Report folder.
+vqs set edits REPORT in place: run it on a working copy or a committed project, never the only original.
 1. vqs xray REPORT --brief : every visual (id, type, box, title, fields, current formatting) + findings.
 2. vqs set REPORT --apply all --dry-run : the exact edits VQS makes for findings marked AUTO (cross-page
    majority style; same-kind number formats). Review, then run without --dry-run. Choose findings:

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased - findings agents can act on
+## v0.7.0 - 2026-12-20 - findings agents can act on
 
 - **`vqs set` and `vqs xray --brief` for token-lean agents.** `--brief` lists every visual with its current formatting and marks findings VQS can fix (AUTO). `vqs set REPORT --apply all|RULE` makes those edits; `vqs set REPORT "VISUAL object.property=value" ...` makes your own, encoded by Microsoft's catalog. Each run is all-or-nothing on the working copy you name and prints proof (changed files, every other file byte-identical, xray before -> after, Microsoft validation, `--undo` command). `vqs agents-md FOLDER` writes the quick path into AGENTS.md.
 - **Fewer false alarms on KPI number formats.** Label precision/display-unit peers are compared only between measures of the same kind (count, percent, currency, from TMDL `formatString`), and decimals only between cards shown in the same units; display-unit differences are advisory and no longer fail `vqs gate`.

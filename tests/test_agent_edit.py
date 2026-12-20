@@ -205,3 +205,4 @@ def test_agent_docs_teach_the_same_quick_path_as_the_guide():
     for step in ("vqs agents-md", "vqs gate"):
         assert step in skill and step in quickstart, step
     assert "OPTIONAL" in skill and "OPTIONAL" in agent_edit.GUIDE
+    assert "working copy" in agent_edit.GUIDE  # the AGENTS.md text must not invite editing the original

@@ -6,7 +6,13 @@
 
 ## Published versions
 
-### v0.6.0 — latest
+### v0.7.0 — latest
+
+**Prepared 20 December 2026.** Agent quick path for formatting work (`vqs xray --brief`, all-or-nothing `vqs set` with proof and undo, `vqs agents-md`), a `vqs gate` that fails on new whole-report consistency findings (baseline v3), new KPI/axis/colour xray checks and fewer KPI format false alarms (PRs #225 and #227). Static/synthetic CI only; author-side review only; no report-level G2/G4/G6 acceptance.
+
+[Download v0.7.0](https://github.com/analienx/visual-quality-system/releases/tag/v0.7.0) · [SHA-256 checksums](https://github.com/analienx/visual-quality-system/releases/download/v0.7.0/SHA256SUMS) · [Release notes and limits](RELEASE_NOTES_v0.7.0.md)
+
+### v0.6.0
 
 **Published 11 December 2026.** Fast read-only `vqs xray` / `vqs_xray` whole-report PBIR map with model-aware `--baseline` recapture planning, lower-noise `spacing-audit` exemptions, and updated `SKILL.md` static-boundary guidance (PR #222). Static/synthetic CI verified (14/14); no report-level G2/G4/G6 acceptance.
 
