@@ -345,3 +345,43 @@ def test_mscli_validate_argv_pinned(tmp_path: Path) -> None:
     assert decided["command"] == [str(stub), "validate", str(tmp_path)]
     assert witness.read_text(encoding="utf-8").split() == [
         "validate", str(tmp_path)]
+
+
+def _schema_result(unreachable) -> dict:
+    if unreachable == "mixed":  # a real warning beside a failed schema fetch
+        out = {"data": {"result": "succeededWithWarnings", "errorCount": 0, "warningCount": 2,
+                        "diagnostics": {
+                            "PBIR_SCHEMA_UNREACHABLE": {"severity": "warning", "items": [{"message": "x"}]},
+                            "PBIR_OTHER": {"severity": "warning", "items": [{"message": "real"}]}}}}
+        return {"returncode": 0, "stdout": json.dumps(out), "stderr": "", "note": None}
+    if not unreachable:
+        out = {"data": {"result": "succeeded", "errorCount": 0, "warningCount": 0}}
+    else:
+        out = {"data": {"result": "succeededWithWarnings", "errorCount": 0, "warningCount": 1,
+                        "diagnostics": {"PBIR_SCHEMA_UNREACHABLE": {
+                            "severity": "warning", "items": [{"message": "schema not fetched"}]}}}}
+    return {"returncode": 0, "stdout": json.dumps(out), "stderr": "", "note": None}
+
+
+@pytest.mark.parametrize(("sequence", "status", "retries", "warned"), [
+    ([True, False], "valid", 1, False),        # transient: second run is clean
+    ([True, True, True], "valid", 2, True),     # still offline: warning kept, never a silent pass
+    ([False], "valid", 0, False),
+    (["mixed", False], "valid", 1, False),     # an outage is retried even beside a real warning
+])
+def test_mscli_retries_only_unreachable_schemas(monkeypatch, sequence, status, retries, warned):
+    calls = iter(sequence)
+    monkeypatch.setattr(mscli, "_run", lambda argv, timeout: _schema_result(next(calls)))
+    monkeypatch.setattr(mscli.shutil, "which", lambda tool: "tool")
+    monkeypatch.setattr(mscli.time, "sleep", lambda s: None)
+    decided = mscli.validate("candidate")
+    assert (decided["status"], decided["schema_retries"], bool(decided["warnings"])) == (
+        status, retries, warned)
+
+
+def test_offline_schema_warning_blocks_with_a_plain_reason() -> None:
+    offline = adapter.run_backend(
+        "candidate", policy="microsoft", prober=lambda: _probe(True),
+        runner=lambda *a, **k: _validation("valid", warnings=["PBIR_SCHEMA_UNREACHABLE: x"]))
+    assert offline["verdict"] == "blocked"
+    assert offline["reason"].startswith("microsoft_schemas_unreachable")

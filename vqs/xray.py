@@ -58,7 +58,14 @@ _COLOR_AUDIT_TYPES = _CARTESIAN_GRID_TYPES | frozenset({
     "donutchart", "piechart", "waterfallchart", "funnel", "treemap",
 })
 _TABLE_TYPES = frozenset({"pivottable", "tableex", "table", "matrix"})
+_BAR_TYPES = frozenset({
+    "clusteredbarchart", "clusteredcolumnchart", "barchart", "columnchart",
+    "stackedbarchart", "stackedcolumnchart", "hundredpercentstackedbarchart",
+    "hundredpercentstackedcolumnchart",
+})
 _NON_FATAL_ISSUE_RULES = frozenset({"legacy_pages_index"})
+_LABEL_PROPS = {"inconsistent_precision": "labelPrecision",
+                "inconsistent_display_units": "labelDisplayUnits"}
 
 LIMITATIONS: tuple[str, ...] = (
     "Static PBIR/TMDL observations only: cannot see rendered text clipping, visual hierarchy, chart-type fitness, or live DAX values.",
@@ -199,6 +206,50 @@ def _load_theme_data_colors(report_root: Path, report_doc: Mapping[str, Any] | N
     if isinstance(colors, list):
         return [str(c).strip() for c in colors if isinstance(c, str) and c.strip()]
     return []
+
+
+def _off_canvas(pos: Any, width: Any, height: Any) -> bool:
+    """Finite geometry lying (partly) outside a finite canvas; malformed input is not excused."""
+    if not (isinstance(pos, Mapping) and _finite(width) and _finite(height)
+            and all(_finite(pos.get(k)) for k in ("x", "y", "width", "height"))):
+        return False
+    x, y, w, h = (float(pos[k]) for k in ("x", "y", "width", "height"))
+    return x < 0 or y < 0 or x + w > float(width) + 0.01 or y + h > float(height) + 0.01
+
+
+def _at(doc: Any, pointer: str) -> Any:
+    """Value at a JSON pointer (``/a/0/b``), or None when any step is missing."""
+    node = doc
+    for step in pointer.split("/")[1:]:
+        if isinstance(node, list) and step.isdigit() and int(step) < len(node):
+            node = node[int(step)]
+        elif isinstance(node, Mapping) and step in node:
+            node = node[step]
+        else:
+            return None
+    return node
+
+
+def _literal_fix(vdoc: Any, page: str, visual: str, pointer: str, value: str) -> list[dict[str, Any]] | None:
+    """One replace op on an existing PBIR literal, or None when it is absent."""
+    old = _at(vdoc, pointer)
+    if not isinstance(old, str) or old == value:
+        return None
+    return [{"file": f"definition/pages/{page}/visuals/{visual}/visual.json",
+             "op": "replace", "pointer": pointer, "from": old, "to": value}]
+
+
+def _number_literal(value: float, like: str) -> str:
+    """PBIR numeric literal in the existing literal's type suffix (``0L``/``0D``)."""
+    suffix = like[-1] if like[-1:] in ("D", "L", "M") else "D"
+    text = str(int(value)) if float(value).is_integer() else repr(float(value))
+    return text + suffix
+
+
+_KPI_FILL = "/visual/visualContainerObjects/background/0/properties/color/solid/color/expr/Literal/Value"
+_KPI_FILL_SHOW = "/visual/visualContainerObjects/background/0/properties/show/expr/Literal/Value"
+_AXIS_START = "/visual/objects/valueAxis/0/properties/start/expr/Literal/Value"
+_TABLE_ADJUST = "/visual/objects/columnHeaders/0/properties/columnAdjustment/expr/Literal/Value"
 
 
 def _visual_title(vdoc: Mapping[str, Any]) -> str | None:
@@ -526,8 +577,13 @@ def xray_report(
     report: str | Path,
     *,
     baseline: str | Path | None = None,
+    style_rows: bool = False,
 ) -> dict[str, Any]:
-    """Run deterministic, single-read whole-report X-ray on a PBIP or *.Report folder."""
+    """Run deterministic, single-read whole-report X-ray on a PBIP or *.Report folder.
+
+    ``style_rows`` adds ``style_by_visual``: which visual produced each cross-page style
+    value, so ``vqs set --apply`` can turn a drift finding into exact edits.
+    """
     try:
         resolved_report, _model_path = resolve_project_input(report, None)
         report_path = Path(resolved_report)
@@ -580,7 +636,11 @@ def xray_report(
     order: list[str] = read_data["order"] or sorted(pages_docs)
 
     # 1. Reuse already-parsed PBIR data for low-noise spacing audit (zero extra reads!).
-    comp_pages = composition_facts(read_data)
+    # Off-canvas visuals are reported below as hard issues; their spacing is meaningless
+    # and would otherwise make the whole spacing audit unmeasurable.
+    comp_pages = [{**page, "visuals": [v for v in page.get("visuals") or []
+                                       if not _off_canvas(v.get("position"), page.get("width"), page.get("height"))]}
+                  for page in composition_facts(read_data)]
     spacing_res = _audit_composition(comp_pages, before_digest, local_formats)
 
     # 2. Per-page structural + style + color + table extraction.
@@ -595,6 +655,7 @@ def xray_report(
     kpi_h_by_page: dict[str, set[float]] = defaultdict(set)
     kpi_bold_by_page: dict[str, set[str]] = defaultdict(set)
     radii_by_role_page: dict[str, dict[str, set[float]]] = defaultdict(lambda: defaultdict(set))
+    style_by_visual: list[dict[str, Any]] = []
     padding_by_role_page: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
     gridline_by_page: dict[str, set[str]] = defaultdict(set)
 
@@ -604,6 +665,8 @@ def xray_report(
     unpinned_bound_visuals: list[dict[str, Any]] = []
     multi_color_bars: list[dict[str, Any]] = []
     table_alerts: list[dict[str, Any]] = []
+    truncated_bars: list[dict[str, Any]] = []
+    kpi_fill_outliers: list[dict[str, Any]] = []
 
     for pid in order:
         pdoc = pages_docs.get(pid) or {}
@@ -693,6 +756,8 @@ def xray_report(
                     brad = _parse_pbi_num(_literal_value(bprops.get("radius")))
                     if bshow is True and brad is not None and role_bucket in ("card", "chart", "table", "slicer"):
                         radii_by_role_page[role_bucket][pid].add(round(brad, 1))
+                        style_by_visual.append({"dimension": f"border_radius_{role_bucket}_px", "page": pid,
+                                                "visual": vid, "value": round(brad, 1)})
 
             pad_list = vco.get("padding") if isinstance(vco.get("padding"), list) else []
             if not is_tooltip and role_bucket in ("chart", "table", "multi_row_card"):
@@ -703,13 +768,14 @@ def xray_report(
                         for s in ("top", "right", "bottom", "left")
                     )
                     if any(s is not None for s in sides):
-                        padding_by_role_page[role_bucket][pid].add(
-                            ",".join(str(int(s)) if s is not None and s.is_integer() else str(s) for s in sides),
-                        )
+                        pad_value = ",".join(str(int(s)) if s is not None and s.is_integer() else str(s) for s in sides)
                     else:
-                        padding_by_role_page[role_bucket][pid].add("unset")
+                        pad_value = "unset"
                 else:
-                    padding_by_role_page[role_bucket][pid].add("unset")
+                    pad_value = "unset"
+                padding_by_role_page[role_bucket][pid].add(pad_value)
+                style_by_visual.append({"dimension": f"container_padding_{role_bucket}", "page": pid,
+                                        "visual": vid, "value": pad_value})
 
             # Header textboxes (proportional top 16% of canvas height, works on 720p and 1080p+)
             if vlow == "textbox" and y <= ch * 0.16:
@@ -735,11 +801,18 @@ def xray_report(
                         bold_state = "bold"
                     elif bval is False:
                         bold_state = "normal"
-                kpi_cards.append({"visual_id": vid, "y": round(y, 1), "height": round(h, 1), "bold": bold_state})
+                fill_show = _parse_pbi_bool(_at(vdoc, _KPI_FILL_SHOW))
+                fill_raw = _parse_pbi_str(_at(vdoc, _KPI_FILL))
+                fill = ("transparent" if fill_show is False
+                        else fill_raw.upper() if fill_raw else "default")
+                kpi_cards.append({"visual_id": vid, "x": round(x, 1), "y": round(y, 1), "height": round(h, 1),
+                                  "bold": bold_state, "fill": fill})
                 if not is_tooltip:
                     kpi_y_by_page[pid].add(round(y, 1))
                     kpi_h_by_page[pid].add(round(h, 1))
                     kpi_bold_by_page[pid].add(bold_state)
+                    style_by_visual.append({"dimension": "kpi_label_weight", "page": pid, "visual": vid,
+                                            "value": bold_state})
 
             # Chart gridlines (cartesian charts)
             if not is_tooltip and vlow in _CARTESIAN_GRID_TYPES:
@@ -754,6 +827,17 @@ def xray_report(
                     elif gs_raw:
                         gstyle = gs_raw.lower()
                 gridline_by_page[pid].add(gstyle)
+                style_by_visual.append({"dimension": "chart_gridline_style", "page": pid, "visual": vid,
+                                        "value": gstyle})
+
+            # Bars encode length from zero: an explicit non-zero start exaggerates differences.
+            if vlow in _BAR_TYPES:
+                start = _parse_pbi_num(_at(vdoc, _AXIS_START))
+                if start is not None and start > 0:
+                    truncated_bars.append({
+                        "page_id": pid, "visual_id": vid, "title": vtitle, "visual_type": vtype,
+                        "start": start,
+                        "hint": f"{vtype} value axis starts at {start:g}, so bar lengths overstate differences."})
 
             # Semantic color audit
             if vlow in _COLOR_AUDIT_TYPES:
@@ -770,7 +854,9 @@ def xray_report(
                         "page_id": pid, "display_name": dname, "visual_id": vid,
                         "visual_type": vtype, "title": vtitle, "field": cat_field,
                     })
-                if vlow in _SINGLE_SERIES_BAR_TYPES and not has_series and len(distinct_fills) >= 4:
+                # Colors shared by several bars encode a grouping the chart never names.
+                shared = len(distinct_fills) >= 2 and len(by_val) > len(distinct_fills)
+                if vlow in _SINGLE_SERIES_BAR_TYPES and not has_series and (len(distinct_fills) >= 4 or shared):
                     multi_color_bars.append({
                         "page_id": pid,
                         "display_name": dname,
@@ -778,8 +864,12 @@ def xray_report(
                         "title": vtitle,
                         "field": cat_field,
                         "distinct_color_count": len(distinct_fills),
+                        "colored_values": len(by_val),
                         "colors": distinct_fills[:8],
                         "hint": (
+                            f"{len(by_val)} bars share {len(distinct_fills)} explicit colors, so color encodes a grouping "
+                            "the chart does not label; add a legend or use one color."
+                            if shared else
                             "Single-series bar/column chart assigns 4+ explicit colors across categories. "
                             "Verify whether those colors encode meaningful analytical distinctions or unintended visual noise."
                         ),
@@ -812,6 +902,23 @@ def xray_report(
                             "which often leaves empty right-hand dead space. Check rendered table and consider 'growToFit'."
                         ),
                     })
+
+        # One KPI card filled differently from an otherwise uniform row reads as emphasis.
+        if not is_tooltip and len(kpi_cards) >= 3:
+            fills = [c["fill"] for c in kpi_cards]
+            mode_fill = max(sorted(set(fills)), key=fills.count)
+            odd = [c for c in kpi_cards if c["fill"] != mode_fill]
+            if len(odd) == 1:
+                card = odd[0]
+                fix = (_literal_fix(page_visuals[card["visual_id"]], pid, card["visual_id"],
+                                    _KPI_FILL, f"'{mode_fill}'")
+                       if mode_fill.startswith("#") and card["fill"].startswith("#") else None)
+                slot = sorted(kpi_cards, key=lambda c: (c.get("x") or 0, c["visual_id"])).index(card)
+                kpi_fill_outliers.append({
+                    "page_id": pid, "visual_id": card["visual_id"], "fill": card["fill"],
+                    "row_fill": mode_fill, "fix": fix, "slot": slot,
+                    "hint": (f"KPI card {card['visual_id']} fill {card['fill']} differs from the other "
+                             f"{len(kpi_cards) - 1} cards ({mode_fill}); keep it only if the emphasis is meant.")})
 
         # Compute page outer margins & visible overlaps
         overlaps = _check_overlaps_canvas(visible_rects)
@@ -1025,6 +1132,8 @@ def xray_report(
             or total_color_issues > 0
             or table_alerts
             or spacing_findings
+            or kpi_fill_outliers
+            or truncated_bars
         )
         else "no_static_alerts"
     )
@@ -1034,7 +1143,7 @@ def xray_report(
         else "no_static_alerts"
     )
 
-    return {
+    result = {
         "schema": SCHEMA,
         "tool": "vqs.xray",
         "verdict": verdict,
@@ -1051,6 +1160,7 @@ def xray_report(
             "color_findings": total_color_issues,
             "table_utilization_alerts": len(table_alerts),
             "spacing_findings": len(spacing_findings),
+            "design_findings": len(kpi_fill_outliers) + len(truncated_bars),
         },
         "pages": page_summaries,
         "cross_page_drift": cross_page_drift,
@@ -1061,6 +1171,10 @@ def xray_report(
             "multi_color_bars": multi_color_bars,
         },
         "table_utilization": table_alerts,
+        "design_audit": {
+            "kpi_fill_outliers": kpi_fill_outliers,
+            "truncated_bar_axes": truncated_bars,
+        },
         "spacing_audit": {
             "status": spacing_res.get("status"),
             "finding_count": len(spacing_findings),
@@ -1071,6 +1185,109 @@ def xray_report(
         "source_issues": issues,
         "limitations": list(LIMITATIONS),
     }
+    result["findings"] = flat_findings(result, visuals_docs)
+    if style_rows:
+        result["style_by_visual"] = style_by_visual
+    return result
+
+
+def _mode_value(values: list[Any]) -> Any:
+    keys = [json.dumps(v, sort_keys=True) for v in values]
+    best = max(sorted(set(keys)), key=keys.count)
+    return json.loads(best)
+
+
+def flat_findings(payload: Mapping[str, Any], visuals_docs: Mapping[tuple[str, str], Any]) -> list[dict[str, Any]]:
+    """Every xray observation as one record with a stable id, severity and, where exact, a fix.
+
+    ``severity`` is ``review`` (a measured inconsistency or risk; gated when new) or
+    ``advisory`` (a style nudge; never gated). ``fix`` lists JSON-pointer ``replace``
+    ops on report-relative files; agents apply them to their own working copy.
+    """
+    out: dict[str, dict[str, Any]] = {}
+
+    def add(rule: str, page: str | None, visual: str | None, message: str, *,
+            severity: str = "review", fix: list[dict[str, Any]] | None = None,
+            extra: str = "", magnitude: list[int] | None = None) -> None:
+        ident = f"xray.{rule}" + (f"|page={page}" if page else "") + (
+            f"|visual={visual}" if visual else "") + extra
+        record = {"id": ident, "rule": rule, "severity": severity,
+                  "page": page, "visual": visual, "message": message, "fix": fix}
+        if magnitude is not None:
+            record["magnitude"] = magnitude
+        out.setdefault(ident, record)
+
+    for page in payload.get("pages") or []:
+        pid = page["page_id"]
+        for ov in page.get("visible_overlaps") or []:
+            add("overlap", pid, None, f"Visible visuals overlap: {ov}")
+        for oc in page.get("off_canvas") or []:
+            add("off_canvas", pid, oc["visual_id"], f"Visual extends past the canvas: {oc['bounds']}")
+        for fr in page.get("fractional_positions") or []:
+            vid = fr["visual_id"]
+            doc = visuals_docs.get((pid, vid))
+            ops = [{"file": f"definition/pages/{pid}/visuals/{vid}/visual.json", "op": "replace",
+                    "pointer": f"/position/{key}", "from": _at(doc, f"/position/{key}"),
+                    "to": round(float(value))}
+                   for key, value in fr["coords"].items()
+                   if isinstance(_at(doc, f"/position/{key}"), (int, float))]
+            add("fractional_position", pid, vid, f"Fractional position {fr['coords']}", fix=ops or None)
+    # One finding per style dimension: which pages are "odd" flips with the majority,
+    # so a per-page identity would blame pages an edit never touched.
+    for drift in payload.get("cross_page_drift") or []:
+        values = drift["values_by_page"]
+        usual = _mode_value(list(values.values()))
+        off = sorted(pid for pid, value in values.items() if value != usual)
+        odd = ", ".join(f"{pid}={values[pid]}" for pid in off)
+        distinct = len({json.dumps(v, sort_keys=True) for v in values.values()})
+        add(f"drift.{drift['dimension']}", None, None,
+            f"{drift['dimension']} differs across pages: most use {usual}; {odd}",
+            magnitude=[distinct, len(off)])
+    color = payload.get("color_audit") or {}
+    for conflict in color.get("same_value_conflicts") or []:
+        add("color_conflict", None, None,
+            f"{conflict['field']}={conflict['value']} uses different colors: {', '.join(conflict['colors'])}",
+            extra=f"|field={conflict['field']}|value={conflict['value']}")
+    for item in color.get("unpinned_shared_dimensions") or []:
+        add("unpinned_shared_color", item["page_id"], item["visual_id"], item["hint"])
+    for item in color.get("multi_color_bars") or []:
+        add("multi_color_bars", item["page_id"], item["visual_id"],
+            item["hint"])
+    for item in payload.get("table_utilization") or []:
+        doc = visuals_docs.get((item["page_id"], item["visual_id"]))
+        add("table_fit_to_content", item["page_id"], item["visual_id"], item["hint"],
+            fix=_literal_fix(doc, item["page_id"], item["visual_id"], _TABLE_ADJUST, "'growToFit'"))
+    design = payload.get("design_audit") or {}
+    outliers = design.get("kpi_fill_outliers") or []
+    for item in outliers:
+        # The same card slot tinted the same way on several pages is a deliberate highlight.
+        repeated = sum((o.get("slot"), o["fill"]) == (item.get("slot"), item["fill"]) for o in outliers) >= 2
+        add("kpi_fill_outlier", item["page_id"], item["visual_id"],
+            item["hint"] + (" Repeated on other pages, so likely a deliberate highlight." if repeated else ""),
+            severity="advisory" if repeated else "review", fix=item.get("fix"))
+    for item in design.get("truncated_bar_axes") or []:
+        doc = visuals_docs.get((item["page_id"], item["visual_id"]))
+        old = _at(doc, _AXIS_START)
+        add("truncated_bar_axis", item["page_id"], item["visual_id"], item["hint"],
+            fix=_literal_fix(doc, item["page_id"], item["visual_id"], _AXIS_START,
+                             _number_literal(0, old)) if isinstance(old, str) else None)
+    for f in (payload.get("spacing_audit") or {}).get("findings") or []:
+        pid, vid = f.get("page_id"), f.get("visual_id")
+        related = f.get("related_visuals") or []
+        fix = None
+        prop = _LABEL_PROPS.get(f.get("subtype"))
+        measured = f.get("measured_discrepancy") or {}
+        if prop and vid and _finite(measured.get("peer_mode")):
+            doc = visuals_docs.get((pid, vid))
+            pointer = f"/visual/objects/labels/0/properties/{prop}/expr/Literal/Value"
+            old = _at(doc, pointer)
+            if isinstance(old, str):
+                fix = _literal_fix(doc, pid, vid, pointer, _number_literal(float(measured["peer_mode"]), old))
+        # Display units follow each value's magnitude ($16M total vs $40 per shipment), which static source cannot see.
+        add(str(f.get("subtype")), pid, vid, str(f.get("detail")), fix=fix,
+            extra="".join(f"|with={r}" for r in related),
+            severity="advisory" if f.get("subtype") == "inconsistent_display_units" else "review")
+    return sorted(out.values(), key=lambda item: item["id"])
 
 
 def format_xray_markdown(payload: Mapping[str, Any]) -> str:
@@ -1103,7 +1320,8 @@ def format_xray_markdown(payload: Mapping[str, Any]) -> str:
             f"**Hard issues:** {s['visible_overlaps']} overlaps, {s['off_canvas_visuals']} off-canvas, "
             f"{s['fractional_positions']} fractional coords | "
             f"**Consistency:** {s['cross_page_drift_count']} cross-page drifts, {s['color_findings']} color findings, "
-            f"{s['table_utilization_alerts']} table width alerts, {s['spacing_findings']} spacing findings"
+            f"{s['table_utilization_alerts']} table width alerts, {s['spacing_findings']} spacing findings, "
+            f"{s.get('design_findings', 0)} design findings"
         ),
         "",
         "## Pages",
@@ -1168,8 +1386,7 @@ def format_xray_markdown(payload: Mapping[str, Any]) -> str:
         for r in c_rb:
             lines.append(
                 f"- **Multi-color bar chart** `{r['page_id']}/{r['visual_id']}` (title={r.get('title')!r}, "
-                f"field=`{r.get('field')}`): {r['distinct_color_count']} explicit colors across bars "
-                "(verify whether colors encode meaningful groupings)",
+                f"field=`{r.get('field')}`): {r['hint']}",
             )
 
     t_alerts = payload.get("table_utilization") or []
@@ -1180,6 +1397,13 @@ def format_xray_markdown(payload: Mapping[str, Any]) -> str:
                 f"- `{t['page_id']}/{t['visual_id']}` (title={t.get('title')!r}): "
                 f"{t['width_px']}px wide, {t['projected_columns']} cols, `columnAdjustment='fitToContent'` -> consider `'growToFit'`",
             )
+
+    design = payload.get("design_audit") or {}
+    d_rows = [*(design.get("kpi_fill_outliers") or []), *(design.get("truncated_bar_axes") or [])]
+    if d_rows:
+        lines.extend(["", "## Design Signals"])
+        for d in d_rows:
+            lines.append(f"- `{d['page_id']}/{d['visual_id']}`: {d['hint']}")
 
     sp_findings = (payload.get("spacing_audit") or {}).get("findings") or []
     if sp_findings:
@@ -1198,7 +1422,21 @@ def format_xray_markdown(payload: Mapping[str, Any]) -> str:
         for pid, fr in frac_rows[:15]:
             lines.append(f"- `{pid}/{fr['visual_id']}` ({fr.get('title') or 'untitled'}): {fr['coords']}")
 
-    lines.extend(["", "## Static Limitations"])
+    fixable = [f for f in payload.get("findings") or [] if f.get("fix")]
+    if fixable:
+        lines.extend(["", f"## Exact Fixes ({len(fixable)} of {len(payload.get('findings') or [])} findings)",
+                      "`vqs set COPY --apply RULE` makes these on a working copy, with proof and undo."])
+        for f in fixable[:25]:
+            ops = "; ".join(f"`{o['pointer']}` {o['from']!r} -> {o['to']!r}" for o in f["fix"])
+            lines.append(f"- `{f['id']}`: `{f['fix'][0]['file']}` {ops}")
+        if len(fixable) > 25:
+            lines.append(f"- ... ({len(fixable) - 25} more in `--format json`)")
+
+    lines.extend(["", "## Next",
+                  "- Compact view for agents (every visual, current formatting, AUTO fixes): `vqs xray REPORT --brief`",
+                  "- Fix on a working copy: `vqs set COPY --apply all --dry-run`, then without `--dry-run` (proof + undo)",
+                  "- After any edit: `vqs gate EDITED_REPORT --baseline ORIGINAL_REPORT`",
+                  "", "## Static Limitations"])
     for lim in payload.get("limitations") or LIMITATIONS:
         lines.append(f"- {lim}")
 

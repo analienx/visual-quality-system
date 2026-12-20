@@ -284,6 +284,11 @@ def _check_outer_layout(
             if a["parent_group"] != b["parent_group"]:
                 continue
             for edge, axis in (("x", "left"), ("right", "right"), ("y", "top"), ("bottom", "bottom")):
+                # A textbox frame's bottom is not where its text ends, so a
+                # title-vs-slicer bottom "drift" is invisible noise.
+                if edge == "bottom" and any(
+                        str(item["type"] or "").casefold() == "textbox" for item in (a, b)):
+                    continue
                 # Only compare left/right alignment for vertically stacked peers,
                 # and top/bottom alignment for horizontally adjacent peers.
                 if edge in ("x", "right"):
@@ -644,10 +649,21 @@ def _check_internal_padding(
     return findings
 
 
+def _value_kind(item: Mapping[str, Any], measure_formats: Mapping[str, str] | None) -> str | None:
+    """percent / currency / number from the bound measures' formatString; None if unknown or mixed."""
+    kinds = set()
+    for ref in item.get("field_refs") or []:
+        fmt = (measure_formats or {}).get(ref)
+        if isinstance(fmt, str) and fmt.strip():
+            kinds.add("percent" if "%" in fmt else "currency" if any(c in fmt for c in "$€£¥") else "number")
+    return kinds.pop() if len(kinds) == 1 else None
+
+
 def _check_design_system_drift(
     page_id: str,
     items: list[dict[str, Any]],
     rules: dict[str, Any],
+    measure_formats: Mapping[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     findings: list[dict[str, Any]] = []
     enforce = bool(rules.get("enforce_design_system_consistency", False))
@@ -672,37 +688,51 @@ def _check_design_system_drift(
         if len(peers) < 3:
             continue
         for attr, label in tracked_attrs:
-            observed = [(p["visual"], p[attr]) for p in peers if p[attr] is not None]
-            if len(observed) < 3:
-                continue
-            counts = Counter(val for _, val in observed)
-            if len(counts) <= 1:
-                continue
-            modal_val, modal_count = counts.most_common(1)[0]
-            if modal_count * 3 >= len(observed) * 2:
-                outliers = [(vid, val) for vid, val in observed if val != modal_val]
-                for vid, val in outliers:
-                    findings.append(_finding(
-                        page_id=page_id,
-                        visual_id=vid,
-                        category="design_system_drift",
-                        subtype=f"inconsistent_{attr}",
-                        severity=sev,
-                        evidence_basis=basis,
-                        detail=(
-                            f"Visual {vid} ({role}) uses {label}={val!r}, diverging from "
-                            f"page peer mode {modal_val!r} ({modal_count}/{len(observed)} peers)."
-                        ),
-                        measured={
-                            "role": role,
-                            "attribute": attr,
-                            "value": val,
-                            "peer_mode": modal_val,
-                            "peer_support": f"{modal_count}/{len(observed)}",
-                        },
-                        remediation_hint=f"Align {vid} {label} with peer mode {modal_val!r} unless it is an intentional callout.",
-                    ))
+            if attr in ("display_units", "precision"):
+                # Counts, percentages and currency legitimately differ: compare only same-kind values.
+                groups = defaultdict(list)
+                for p in peers:
+                    kind = _value_kind(p, measure_formats)
+                    if kind and p[attr] is not None:
+                        # Decimals follow the unit shown ($16.4M vs $40): precision peers also share units.
+                        key = (kind, p.get("display_units")) if attr == "precision" else kind
+                        groups[key].append((p["visual"], p[attr]))
+                observed_sets = list(groups.values())
+            else:
+                observed_sets = [[(p["visual"], p[attr]) for p in peers if p[attr] is not None]]
+            for observed in observed_sets:
+                findings.extend(_drift_outliers(page_id, role, attr, label, observed, sev, basis))
     return findings
+
+
+def _drift_outliers(page_id: str, role: str, attr: str, label: str, observed: list[tuple[str, Any]],
+                    sev: str, basis: str) -> list[dict[str, Any]]:
+    counts = Counter(val for _, val in observed)
+    if len(observed) < 3 or len(counts) <= 1:
+        return []
+    modal_val, modal_count = counts.most_common(1)[0]
+    if modal_count * 3 < len(observed) * 2:
+        return []
+    return [_finding(
+        page_id=page_id,
+        visual_id=vid,
+        category="design_system_drift",
+        subtype=f"inconsistent_{attr}",
+        severity=sev,
+        evidence_basis=basis,
+        detail=(
+            f"Visual {vid} ({role}) uses {label}={val!r}, diverging from "
+            f"page peer mode {modal_val!r} ({modal_count}/{len(observed)} peers)."
+        ),
+        measured={
+            "role": role,
+            "attribute": attr,
+            "value": val,
+            "peer_mode": modal_val,
+            "peer_support": f"{modal_count}/{len(observed)}",
+        },
+        remediation_hint=f"Align {vid} {label} with peer mode {modal_val!r} unless it is an intentional callout.",
+    ) for vid, val in observed if val != modal_val]
 
 
 def _detect_tokens(text: str, patterns: tuple[tuple[str, re.Pattern[str]], ...]) -> set[str]:
@@ -943,7 +973,7 @@ def audit_spacing(
             page_id, float(width), float(height), parsed_items, rules,
         )
         pad_findings = _check_internal_padding(page_id, parsed_items, rules)
-        drift_findings = _check_design_system_drift(page_id, parsed_items, rules)
+        drift_findings = _check_design_system_drift(page_id, parsed_items, rules, measure_formats)
         fidelity_findings, page_fidelity = _check_source_fidelity(
             page_id, parsed_items, rules, data_bounds, measure_formats,
         )

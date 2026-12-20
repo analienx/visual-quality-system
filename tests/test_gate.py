@@ -39,6 +39,11 @@ def _id(subject, source):
     return decision_id(subject, source, policy_sha256(STYLE_CONFIG))
 
 
+def _core(items):
+    """Review/geometry items; xray consistency items are asserted separately."""
+    return [item for item in items if not item["subject"].startswith("xray.")]
+
+
 def _copy(tmp_path: Path, name: str) -> Path:
     target = tmp_path / name
     shutil.copytree(EXAMPLE, target)
@@ -79,12 +84,15 @@ def test_overflow_uses_magnitude(geometry_pair, old_x, new_x, classification, ve
     _set_position(base, "cardx", x=old_x)
     _set_position(head, "cardx", x=new_x)
     result = gate.run(str(head), baseline=base)
-    assert result["verdict"] == verdict, result.get("reason")
+    assert result["verdict"] == ("fail" if result["new"] else "pass"), result.get("reason")
+    assert ("fail" if _core(result["new"]) else "pass") == verdict
+    # Moving cardx onto the canvas exposes its real 0px gutters to the spacing audit.
+    assert all("cardx" in item["subject"] for item in result["new"] if item not in _core(result["new"]))
     (change,) = [item for item in result["geometry_changes"] if item.get("visual") == "cardx"]
     assert (change["classification"], change["before"]["left"], change["after"]["left"]) == (
         classification, abs(old_x), abs(new_x))
     if verdict == "fail":
-        assert result["new"] == [change]
+        assert _core(result["new"]) == [change]
 
 
 def test_overlap_magnitude_reaches_sarif_and_annotations(geometry_pair, tmp_path):
@@ -93,15 +101,16 @@ def test_overlap_magnitude_reaches_sarif_and_annotations(geometry_pair, tmp_path
     _set_position(head, "titlebox", width=650)
     result = gate.run(str(head), baseline=base)
     assert result["verdict"] == "fail", result.get("reason")
-    (change,) = result["new"]
+    (change,) = _core(result["new"])
     assert (change["classification"], change["before"], change["after"]) == (
         "worsened", 56.0, 1456.0)
-    (finding,) = gate.sarif(result, tmp_path)["runs"][0]["results"]
+    (finding,) = [r for r in gate.sarif(result, tmp_path)["runs"][0]["results"]
+                  if "before" in r["properties"]]
     assert finding["baselineState"] == "updated"
     assert finding["properties"]["before"] == 56.0
     uri = finding["locations"][0]["physicalLocation"]["artifactLocation"]["uri"]
     assert uri == f"head.Report/definition/pages/P1/visuals/{change['pair'][0]}/visual.json"
-    (annotation,) = gate.github_annotations(result, tmp_path)
+    (annotation,) = [a for a in gate.github_annotations(result, tmp_path) if "before=" in a]
     assert f"file={uri}" in annotation
     assert "before=56.0" in annotation and "after=1456.0" in annotation
 
@@ -183,7 +192,8 @@ def test_unchanged_revision_passes_with_known_issues(tmp_path: Path) -> None:
     assert result["verdict"] == "pass"
     assert result["head_verdict"] == "fail"  # known issues still exist
     assert result["counts"]["new"] == 0
-    assert result["counts"]["unchanged"] == 7
+    assert len(_core(result["unchanged"])) == 7
+    assert any(item["check"].startswith("xray.") for item in result["unchanged"])
     assert {item["check"] for item in result["unchanged"] if item["status"] == "blocked"} == {
         "insight.no_duplicate_grain", "insight.no_cross_page_duplicate_grain"}
 
@@ -193,7 +203,7 @@ def test_only_the_introduced_regression_is_new(pair, tmp_path: Path) -> None:
     result = _run(str(head), baseline=base)
     assert result["verdict"] == "fail"
     assert [item["subject"] for item in result["new"]] == [NEW_SUBJECT]
-    assert result["counts"]["unchanged"] == 7
+    assert len(_core(result["unchanged"])) == 7
     log = gate.sarif(result, tmp_path)
     assert log["version"] == "2.1.0"
     results = log["runs"][0]["results"]
@@ -225,7 +235,8 @@ def test_emitted_baseline_round_trips(pair, tmp_path: Path, capsys) -> None:
     assert main(["gate", str(base), "--emit-baseline", str(stored)]) == 0
     assert json.loads(capsys.readouterr().out)["baseline_written"] == str(stored)
     data = json.loads(stored.read_text(encoding="utf-8"))
-    assert data["schema"] == gate.BASELINE_SCHEMA and len(data["items"]) == 7
+    assert data["schema"] == gate.BASELINE_SCHEMA and len(_core(data["items"])) == 7
+    assert data["schema"] == "vqs.gate-baseline/3"
     from_json = _run(str(head), baseline=stored)
     from_tree = _run(str(head), baseline=base)
     assert from_json["new"] == from_tree["new"]
@@ -295,7 +306,7 @@ def test_no_baseline_means_everything_is_new(tmp_path: Path) -> None:
     base = _copy(tmp_path, "base")
     result = _run(str(base))
     assert result["verdict"] == "fail"
-    assert result["counts"]["new"] == 7
+    assert len(_core(result["new"])) == 7
 
 
 def test_owner_cannot_waive_unverified_duplicate_pairs(tmp_path: Path) -> None:
@@ -453,3 +464,113 @@ def test_blocked_gate_still_annotates_ci(pair, tmp_path: Path, capsys) -> None:
     assert results[0]["level"] == "error"
     assert "no regression claim is possible" in results[0]["message"]["text"]
     assert log["runs"][0]["tool"]["driver"]["rules"][0]["id"] == gate.BLOCKED_RULE
+
+
+def _fill_card(report: Path, visual: str, color: str) -> None:
+    path = next(report.rglob(f"visuals/{visual}/visual.json"))
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    lit = {"expr": {"Literal": {"Value": f"'{color}'"}}}
+    doc["visual"].setdefault("visualContainerObjects", {})["background"] = [
+        {"properties": {"show": {"expr": {"Literal": {"Value": "true"}}}, "color": {"solid": {"color": lit}}}}]
+    path.write_text(json.dumps(doc, indent=2), encoding="utf-8")
+
+
+def test_new_xray_inconsistency_fails_the_gate(tmp_path: Path) -> None:
+    from vqs.xray import xray_report
+
+    base = _copy(tmp_path, "base")
+    head = _copy(tmp_path, "head")
+    report = head
+    row = next(f for f in xray_report(str(report))["pages"] if f["kpi_count"] >= 3)["page_id"]
+    cards = sorted(p.parent.name for p in (report / "definition" / "pages" / row).rglob("visual.json")
+                   if json.loads(p.read_text(encoding="utf-8"))["visual"]["visualType"].casefold()
+                   in ("card", "cardvisual", "kpi", "newcard"))
+    _fill_card(report, cards[0], "#EAF1F8")
+    result = _run(str(head), baseline=base)
+    assert result["verdict"] == "fail"
+    assert [i["check"] for i in result["new"]] == ["xray.kpi_fill_outlier"]
+    # The owner can accept exactly this finding with a head-bound answer.
+    (new,) = result["new"]
+    answers = {"schema": ANSWERS_SCHEMA, "owner": "owner", "source_sha256": result["source_sha256"],
+               "answers": [{"decision_id": new["decision_id"], "option": "accept"}]}
+    accepted = _run(str(head), baseline=base, decisions=answers)
+    assert accepted["verdict"] == "pass" and accepted["counts"]["waived"] == 1
+    # Negative control: the same edit on both revisions is not new.
+    _fill_card(base, cards[0], "#EAF1F8")
+    assert _run(str(head), baseline=base)["verdict"] == "pass"
+
+
+def test_stored_v2_baseline_without_xray_items_blocks(tmp_path: Path, capsys) -> None:
+    base = _copy(tmp_path, "base")
+    stored = tmp_path / "baseline.json"
+    assert main(["gate", str(base), "--emit-baseline", str(stored)]) == 0
+    capsys.readouterr()
+    data = json.loads(stored.read_text(encoding="utf-8"))
+    data["schema"] = gate.PRE_XRAY_BASELINE_SCHEMA
+    data["items"] = _core(data["items"])
+    stored.write_text(json.dumps(data), encoding="utf-8")
+    result = _run(str(base), baseline=stored)
+    assert result["verdict"] == "blocked"
+    assert "predates xray" in result["reason"]
+
+
+def _drift_item(magnitude):
+    return {"subject": "xray.drift.kpi_row_height_px", "check": "xray.drift.kpi_row_height_px",
+            "status": "fail", "magnitude": magnitude}
+
+
+def test_drift_that_spreads_to_another_page_is_new_and_fixing_one_is_not():
+    base = {"items": [_drift_item([2, 1])]}
+    assert gate.compare({"items": [_drift_item([2, 2])]}, base)["new"]
+    assert gate.compare({"items": [_drift_item([3, 1])]}, base)["new"]
+    assert not gate.compare({"items": [_drift_item([2, 1])]}, base)["new"]
+    assert not gate.compare({"items": [_drift_item([2, 0])]}, {"items": [_drift_item([2, 1])]})["new"]
+    # A base-bound acknowledgement predates the spread, so it cannot excuse it.
+    worse = gate.compare({"items": [_drift_item([2, 2])]}, base,
+                         acknowledged=["xray.drift.kpi_row_height_px"])
+    assert worse["new"] and not worse["waived"]
+
+
+@pytest.mark.parametrize("magnitude", [None, ["x", 1], [1], [-1, 0], [True, 1]])
+def test_stored_baseline_with_malformed_drift_magnitude_blocks(tmp_path, capsys, magnitude):
+    base = _copy(tmp_path, "base")
+    stored = tmp_path / "baseline.json"
+    assert main(["gate", str(base), "--emit-baseline", str(stored)]) == 0
+    capsys.readouterr()
+    data = json.loads(stored.read_text(encoding="utf-8"))
+    drift = next(i for i in data["items"] if i["subject"].startswith("xray.drift."))
+    if magnitude is None:
+        del drift["magnitude"]
+    else:
+        drift["magnitude"] = magnitude
+    stored.write_text(json.dumps(data), encoding="utf-8")
+    result = _run(str(base), baseline=stored)
+    assert result["verdict"] == "blocked" and "magnitude" in result["reason"]
+
+
+def test_spreading_drift_fails_the_gate_end_to_end(tmp_path: Path) -> None:
+    from vqs.xray import xray_report
+
+    base = _copy(tmp_path, "base")
+    head = _copy(tmp_path, "head")
+    drift = {d["dimension"]: d for d in xray_report(str(head))["cross_page_drift"]}
+    assert "kpi_row_top_y_px" in drift
+    values = drift["kpi_row_top_y_px"]["values_by_page"]
+    usual = max(set(map(str, values.values())), key=list(map(str, values.values())).count)
+    page = min(p for p, v in values.items() if str(v) == usual)
+    for path in (head / "definition" / "pages" / page).rglob("visual.json"):
+        doc = json.loads(path.read_text(encoding="utf-8-sig"))
+        if doc["visual"]["visualType"].casefold() in ("card", "cardvisual", "kpi", "newcard"):
+            doc["position"]["y"] = doc["position"]["y"] + 7
+            path.write_text(json.dumps(doc, indent=2), encoding="utf-8")
+    result = _run(str(head), baseline=base)
+    assert "xray.drift.kpi_row_top_y_px" in [i["subject"] for i in result["new"]]
+
+
+def test_malformed_visual_blocks_the_gate_without_crashing(tmp_path: Path) -> None:
+    head = _copy(tmp_path, "head")
+    path = next(head.rglob("visual.json"))
+    doc = json.loads(path.read_text(encoding="utf-8-sig"))
+    doc["position"] = {"x": "wide", "y": [], "width": None, "height": True}
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    assert _run(str(head))["verdict"] == "blocked"

@@ -14,7 +14,7 @@ unrelated pull request while every newly introduced problem does.
   an unprovable revision must never read as "nothing new".
 * Owner waivers from ``--decisions`` (``vqs.decision-answers/1``) remove
   their subjects from the "new" set; they never touch the baseline.
-* ``--emit-baseline`` writes a portable ``vqs.gate-baseline/2`` JSON so CI
+* ``--emit-baseline`` writes a portable ``vqs.gate-baseline/3`` JSON so CI
   can compare against a stored baseline instead of a second checkout.
 * ``--sarif`` writes SARIF 2.1.0 for GitHub code scanning (``baselineState``
   new/unchanged), ``--github`` prints workflow error annotations.
@@ -34,12 +34,16 @@ from typing import Any
 from vqs import __version__
 from vqs.config import SCHEMA_VERSION, policy_sha256
 
-BASELINE_SCHEMA = "vqs.gate-baseline/2"
+BASELINE_SCHEMA = "vqs.gate-baseline/3"
 LEGACY_BASELINE_SCHEMA = "vqs.gate-baseline/1"
+# /2 predates xray items: every existing consistency finding would read as new.
+PRE_XRAY_BASELINE_SCHEMA = "vqs.gate-baseline/2"
 GEOMETRY_SEMANTICS = "finite-ieee754-binary64/no-epsilon-v1"
 GEOMETRY_UNITS = {"edges": "pbir_canvas_units", "area": "pbir_canvas_units_squared"}
 SARIF_SCHEMA = "https://json.schemastore.org/sarif-2.1.0.json"
 _GATED = ("fail", "blocked")
+# Overlap/overflow already come from the measured geometry above.
+_XRAY_COVERED_ELSEWHERE = ("overlap", "off_canvas")
 _EDGES = ("left", "top", "right", "bottom")
 _OVERFLOW = "layout.visuals_within_page"
 _OVERLAP = "layout.no_visual_overlap"
@@ -197,6 +201,34 @@ def _items(findings: list[dict[str, Any]], facts: Any) -> list[dict[str, Any]]:
     return sorted(out.values(), key=lambda item: item["subject"])
 
 
+def _xray_items(xray: dict[str, Any]) -> list[dict[str, Any]]:
+    """xray consistency findings as gate items: a new one is a regression."""
+    items = []
+    for f in xray.get("findings") or []:
+        if f.get("severity") != "review" or f.get("rule") in _XRAY_COVERED_ELSEWHERE:
+            continue
+        item = {"subject": f["id"], "check": f"xray.{f['rule']}", "status": "fail",
+                "page": f.get("page"), "visual": f.get("visual"),
+                "message": f"xray.{f['rule']}: {f['message']}"[:600]}
+        if "magnitude" in f:
+            item["magnitude"] = f["magnitude"]
+        items.append(item)
+    return items
+
+
+def _magnitude_ok(value: Any) -> bool:
+    return (isinstance(value, list) and len(value) == 2
+            and all(type(n) is int and n >= 0 for n in value))
+
+
+def _drift_worsened(item: dict[str, Any], before: dict[str, Any] | None) -> bool:
+    """Cross-page drift that gained a value or an off-majority page is a regression."""
+    now, was = item.get("magnitude"), (before or {}).get("magnitude")
+    if not (_magnitude_ok(now) and _magnitude_ok(was)):
+        return False
+    return now[0] > was[0] or now[1] > was[1]
+
+
 def evaluate(report: str, model: str | None = None,
              config: dict[str, Any] | None = None) -> dict[str, Any]:
     """Review one report revision; returns items or a blocked reason."""
@@ -243,9 +275,17 @@ def evaluate(report: str, model: str | None = None,
     if any(issue.get("rule") == "visual_geometry_unproven" for issue in coverage
            if isinstance(issue, dict)):
         return {"status": "blocked", "items": [], "reason": "visible visual geometry is unproven"}
+    from vqs.xray import xray_report
+
+    xray = xray_report(report)
+    if xray.get("status") == "blocked":
+        return {"status": "blocked", "items": [], "reason": f"xray: {xray.get('reason')}"}
+    if xray.get("source_sha256") != measured_source:
+        return {"status": "blocked", "items": [], "reason": "report source changed during measurement"}
     result = {"status": "ok", "report": report, "verdict": reviewed["verdict"],
-            "items": _items(findings, facts), "geometry": geometry,
-            "source_sha256": measured_source,
+            "items": sorted(_items(findings, facts) + _xray_items(xray),
+                            key=lambda item: item["subject"]),
+            "geometry": geometry, "source_sha256": measured_source,
             "policy": _policy_identity(config)}
     issue = _validate_baseline_v2(result)
     if issue:
@@ -266,6 +306,9 @@ def load_baseline(path: Path, config: dict[str, Any] | None = None
         if isinstance(data, dict) and data.get("schema") == LEGACY_BASELINE_SCHEMA:
             return {"status": "blocked", "items": [], "reason":
                     "v1 baseline lacks complete geometry; regenerate it from the base revision"}
+        if isinstance(data, dict) and data.get("schema") == PRE_XRAY_BASELINE_SCHEMA:
+            return {"status": "blocked", "items": [], "reason":
+                    "v2 baseline predates xray findings; regenerate it with --emit-baseline"}
         if (not isinstance(data, dict) or data.get("schema") != BASELINE_SCHEMA
                 or not isinstance(data.get("items"), list)
                 or any(not isinstance(item, dict)
@@ -273,7 +316,10 @@ def load_baseline(path: Path, config: dict[str, Any] | None = None
                        for item in data["items"])):
             return {"status": "blocked", "items": [],
                     "reason": f"baseline JSON must be {BASELINE_SCHEMA}"}
-        issue = _validate_baseline_v2(data)
+        issue = _validate_baseline_v2(data) or next(
+            ("baseline drift magnitude is missing or malformed"
+             for item in data["items"] if item["subject"].startswith("xray.drift.")
+             and not _magnitude_ok(item.get("magnitude"))), None)
         if issue:
             return {"status": "blocked", "items": [], "reason": issue}
         return {"status": "ok", "items": data["items"], "report": data.get("report"),
@@ -292,8 +338,9 @@ def compare(head: dict[str, Any], baseline: dict[str, Any] | None,
     ``waived`` (head-bound) may excuse any failing item. ``acknowledged``
     (base-bound) only excuses failing items the baseline already had.
     """
-    known = ({item["subject"] for item in baseline["items"]}
-             if baseline is not None else set())
+    known_items = ({item["subject"]: item for item in baseline["items"]}
+                   if baseline is not None else {})
+    known = set(known_items)
     allowed = set(waived or [])
     prior = set(acknowledged or []) & known
     severity = (_compare_geometry(head, baseline) if baseline is not None
@@ -304,10 +351,12 @@ def compare(head: dict[str, Any], baseline: dict[str, Any] | None,
     for item in head["items"]:
         if item["subject"] in regression:
             continue
+        # A base-bound answer predates the worsening, so it cannot excuse it.
+        worsened = item["subject"] in known and _drift_worsened(item, known_items[item["subject"]])
         if item["status"] == "fail" and (item["subject"] in allowed
-                                        or item["subject"] in prior):
+                                        or (item["subject"] in prior and not worsened)):
             excused.append(item)
-        elif baseline is not None and item["subject"] in known:
+        elif baseline is not None and item["subject"] in known and not worsened:
             unchanged.append(item)
         else:
             new.append(item)
@@ -621,6 +670,13 @@ def run(head: str, *, baseline: Path | None = None, model: str | None = None,
                 "reason": str(exc)}
     verdict = "fail" if result["new"] else "pass"
     stale = len(set(waived) - set(head_matched) - set(base_matched))
+    from vqs.repair.decisions import decision_id
+
+    # The id an owner's head-bound `accept` answer must name to excuse a new finding.
+    for item in result["new"]:
+        if item.get("status") == "fail":
+            item["decision_id"] = decision_id(item["subject"], head_eval["source_sha256"],
+                                              head_eval["policy"]["sha256"])
     return {"tool": "vqs.gate", "verdict": verdict,
             "report": head_eval["report"],
             "source_sha256": head_eval["source_sha256"],

@@ -4,33 +4,36 @@
 
 **[How the complete auto-fix architecture works — components, why each exists, and the end-to-end sequence](AGENT_AUTOFIX_ARCHITECTURE.md)**
 
-VQS **v0.6.0** distributes the supported source-bound CLI/MCP,
-whole-report PBIR X-Ray (`vqs xray`, `vqs_xray`), intelligent visual QA funnel (`vqs spacing-audit`, `vqs visual-qa`, `vqs_visual_qa`),
-and allowlisted candidate-repair core. **Native Desktop visual acceptance and
-independent report-level release remain evidence-gated.**
+VQS **v0.7.0** distributes the supported source-bound CLI/MCP, whole-report PBIR X-Ray (`vqs xray`, `vqs_xray`), all-or-nothing formatting edits (`vqs set`), the regression gate (`vqs gate`), intelligent visual QA (`vqs spacing-audit`, `vqs visual-qa`, `vqs_visual_qa`) and the allowlisted candidate-repair core. **Native Desktop visual acceptance and independent report-level release remain evidence-gated.**
 
-## v0.6.0 - the simplest agent-first workflow
+## v0.7.0 - pick the route for the job
 
-Download the [v0.6.0 wheel and SHA256SUMS](https://github.com/analienx/visual-quality-system/releases/tag/v0.6.0) and verify the wheel against the checksums. In the download directory, install the wheel and pinned Microsoft authoring CLI, then run:
+Download the [v0.7.0 wheel and SHA256SUMS](https://github.com/analienx/visual-quality-system/releases/tag/v0.7.0) and verify the wheel against the checksums. In the download directory:
 
 ```bash
-python -m pip install ./visual_quality_system-0.6.0-py3-none-any.whl
+python -m pip install ./visual_quality_system-0.7.0-py3-none-any.whl
 npm install --global @microsoft/powerbi-report-authoring-cli@0.5.0
 vqs doctor
-vqs xray "C:/Reports/Sales.pbip"
-vqs fix "C:/Reports/Sales.pbip" --run-id sales-1
 ```
 
-The `xray` command maps the whole report statically in one read-only call (margins, fractional coords, cross-page style drift, semantic color conflicts, `fitToContent` tables, and `--baseline` model-aware recapture planning); static alerts never substitute for rendered Desktop review. The `fix` command accepts a PBIP project file, discovers an
-unambiguous report and semantic model, never overwrites the source, and
-returns a compact path-free fixed/needs-review/blocked summary. Run evidence remains in the private run directory; a source-level result is not independent native acceptance. For advanced options use
-`vqs run --mode repair --scope static`.
+- **Formatting and consistency work** (KPI formats, cross-page style drift, gridlines, borders, padding): use the fastest path below. It is static, needs no Desktop and was the cheapest route measured.
+- **A sealed candidate with owner decisions, rollback receipts or Desktop evidence:** use `vqs fix "C:/Reports/Sales.pbip" --run-id sales-1` or `mode=repair` (sections 3–4). That route never overwrites the source and returns a compact fixed/needs-review/blocked summary. A source-level result is not independent native acceptance.
 
-An ambiguous inherited font size or intentional overview/detail duplicate
-is **not** a source-proven automatic edit; ask for the design decision rather
-than inventing one. The VQS v0.6.0 MCP server provides thirteen tools including
-`vqs_xray`, `vqs_visual_qa` and `vqs_theme`, preserves legacy compatibility and requires a separate
-candidate for theme application. Promotion requires separate authorization.
+`vqs xray` maps the whole report statically in one read-only call. Its alerts never substitute for rendered Desktop review. An ambiguous inherited font size or an intentional overview/detail duplicate is **not** a source-proven automatic edit: ask for the design decision rather than inventing one. The MCP server provides thirteen tools including `vqs_xray`, `vqs_visual_qa` and `vqs_theme`. `vqs set` and `xray --brief` are CLI-only for now. Promotion requires separate authorization.
+
+## Fastest path for formatting and consistency work
+
+For "make these pages consistent", "fix the KPI formats" and similar formatting work, the cheapest route is static and needs no Desktop:
+
+```bash
+vqs agents-md "C:/Reports/Sales"                      # once: writes the quick path into the project's AGENTS.md
+vqs xray "C:/Reports/Sales/Sales.pbip" --brief        # every visual, current formatting, AUTO fixes
+vqs set "C:/Copies/Sales/Sales.pbip" --apply all --dry-run
+vqs set "C:/Copies/Sales/Sales.pbip" --apply all      # proof: changed files, others byte-identical, validation, undo
+vqs gate "C:/Copies/Sales/Sales.pbip" --baseline "C:/Reports/Sales/Sales.pbip"
+```
+
+`vqs set` edits the report you name in place, so point it at a working copy. In a Codex `gpt-6.2-sol` benchmark on a synthetic 8-page report (one run per arm), an agent with this path cost 32% less than one without VQS on a task that named the formatting to fix (effort high). Plain editing notes alone saved 17%, which is why `vqs agents-md` writes both. On an open "polish it for leadership" task the VQS agent cost 36% more than plain notes but fixed more problems that VQS's own checks find. Nothing was rendered or judged by a person. Use `vqs fix` or `mode=repair` below when you need a sealed candidate with owner decisions or Desktop evidence.
 
 <a id="1-install-the-local-vqs-engine-once"></a>
 
@@ -163,7 +166,7 @@ Use your actual `*.Report` folder inside the PBIP project. This command asks VQS
 
 > **Fix my Power BI report** at `C:/Reports/Sales.pbip` using VQS. You can autonomously inspect it, prioritize the most impactful *supported* UX and correctness defects, synthesize an allowlisted repair plan, apply changes in **new disposable candidates**, verify exact source/model diffs and rerun quality checks. Use `vqs_run` with **`mode=repair`** and `scope=static` (or `vqs run --mode repair --scope static`) and keep evidence private. If a safe source-grounded theme would improve the report, preview/apply/audit it through the VQS CLI as an isolated candidate. When authorized Windows Power BI Desktop is available, inspect native renderings, supported interactions and live DAX. Iterate on evidence up to two times, never alter the original, never invent a repair, and never override an authoring validator failure. Return **Fixed / Verified / Still blocked** and the candidate path, not a long diagnostic report. Show me owner-dependent options and ask before selecting one, changing business meaning, sharing private data, or promoting the original.
 
-This is the **recommended default**. Approval for autonomous *candidate* edits need not be repeated at each safe step. Approval for production, DAX/RLS changes, customer-data disclosure or overwriting the original is **not included**.
+This is the default for **sealed candidate repair** (formatting-only work is cheaper through the fastest path above). Approval for autonomous *candidate* edits need not be repeated at each safe step. Approval for production, DAX/RLS changes, customer-data disclosure or overwriting the original is **not included**.
 
 ## 4. What will actually happen?
 
@@ -184,7 +187,7 @@ The exact module and tool responsibilities—and **why** multiple components are
 
 **Prepare a full release candidate:** tell it, *"Perform VQS candidate repair, verify on real Power BI Desktop with supported controls/DAX and prepare private evidence for an independent reviewer. Don't publish or overwrite the original without explicit authorization."*
 
-VQS v0.6.0 has thirteen MCP tools, including `vqs_xray` and `vqs_visual_qa` for intelligent
+VQS v0.7.0 has thirteen MCP tools, including `vqs_xray` and `vqs_visual_qa` for intelligent
 visual QA diagnostics and `vqs_theme` for inspect/preview/apply/audit.
 Theme apply requires an explicit disposable candidate; older agents retain
 the legacy full text-envelope handshake. `vqs_promote` remains a separate,

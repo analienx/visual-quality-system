@@ -1,6 +1,7 @@
 """Path-free compact CLI and MCP projection of a current sealed result."""
 from __future__ import annotations
 
+import json
 import re
 import unicodedata
 from pathlib import Path
@@ -116,6 +117,33 @@ def _adoption(payload: dict, questions: list[dict], blockers: list[dict], triage
     return None
 
 
+_SKIP_SEGMENTS = {"visual", "properties", "expr", "Literal", "Value", "solid", "color", "0"}
+
+
+def _shown(value: object) -> str:
+    text = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    text = text if len(text) <= 60 else text[:57] + "..."
+    return text if _displayable(text) else "(not shown)"
+
+
+def _edits(item: dict) -> list[dict]:
+    """Readable page/visual/property rows; the path itself never leaves the receipt."""
+    parts = str(item.get("path") or "").split("/")
+    page = parts[2] if len(parts) > 2 and parts[:2] == ["definition", "pages"] else None
+    visual = parts[4] if len(parts) > 4 and parts[3] == "visuals" else None
+    rows = []
+    for change in item["json_changes"]:
+        segments = [s for s in change["pointer"].split("/")[1:] if s not in _SKIP_SEGMENTS]
+        prop = ".".join(segments) or "(document)"
+        before, after = change["before"], change["after"]
+        rows.append({"page": page if page and _displayable(page) else None,
+                     "visual": visual if visual and _displayable(visual) else None,
+                     "property": prop if _displayable(prop) else "(not shown)",
+                     "from": _shown(before["value"]) if before["present"] else "(absent)",
+                     "to": _shown(after["value"]) if after["present"] else "(removed)"})
+    return rows
+
+
 def _project(payload: dict, reference: dict) -> dict:
     envelope = payload["envelope"]
     summary = envelope["summary"]
@@ -146,22 +174,35 @@ def _project(payload: dict, reference: dict) -> dict:
                                   and decision_source is not None
                                   and decision_source != source_sha256):
         raise ValueError("unsupported result projection shape")
+    edits = ([row for item in payload["changes"]["files"] for row in _edits(item)]
+             if verification == "verified" else [])
     collections = dict(zip(_COLLECTIONS, (needs_review, groups, evidence, files), strict=True))
     result = {"schema": SCHEMA, "tool": "vqs.run", "status": "verified", "reason_code": None,
               "verdict": verdict, "outcome": outcome, "run_id": reference["run_id"], "result_ref": reference,
               "source_sha256": source_sha256, "model_sha256": model_sha256,
               "decision_source_sha256": decision_source, "needs_review": needs_review,
               "decision_groups": groups, "evidence_blockers": evidence,
-              "changes": {"verification": verification, "files": files},
+              "changes": {"verification": verification, "files": files,
+                          **({"edits": edits, "edits_omitted": 0} if edits else {})},
               "counts": {name: len(rows) for name, rows in collections.items()},
               "digests": {name: _hash(rows) for name, rows in collections.items()},
               "adopt": _adoption(payload, questions, blockers, triage)}
+    consistency = summary.get("consistency_after")
+    if isinstance(consistency, dict):
+        result["consistency"] = {key: consistency.get(key) for key in ("subject", "status", "review", "advisory")}
     if not all(_displayable(value) for value in _display_values(needs_review + groups + evidence)):
         status, reason = "private_details_required", "unsafe_display_fields"
-    elif _compact_bytes(result) > COMPACT_BUDGET_BYTES:
-        status, reason = "compact_overflow", "response_over_budget"
     else:
-        return result
+        # Edit rows are a readable convenience: trim them to fit, never overflow a verified run.
+        while edits and _compact_bytes(result) > COMPACT_BUDGET_BYTES:
+            edits.pop()
+            result["changes"]["edits_omitted"] += 1
+        if _compact_bytes(result) > COMPACT_BUDGET_BYTES:
+            # Also a convenience: vqs_xray gives the same count; never block a verified run for it.
+            result.pop("consistency", None)
+        if _compact_bytes(result) <= COMPACT_BUDGET_BYTES:
+            return result
+        status, reason = "compact_overflow", "response_over_budget"
     return {**result, **_empty_details(), "status": status, "reason_code": reason,
             "verdict": "blocked", "outcome": "blocked"}
 

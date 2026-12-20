@@ -397,3 +397,59 @@ def test_multirowcard_isolated_from_single_value_kpi_card_peers():
         ],
     }]
     assert any(f["subtype"] == "inconsistent_title_font_size" for f in audit_spacing(mrc_drift)["findings"])
+
+
+def test_textbox_bottom_edge_is_not_alignment_drift_but_top_edge_still_is():
+    # Title frame bottom (92) vs slicer bottom (100): text ink is not the frame.
+    noise = [{"page": "p1", "width": 1280, "height": 720, "visuals": [
+        _visual("title", "textbox", 24, 24, 700, 68),
+        _visual("slicer", "slicer", 1000, 40, 256, 60)]}]
+    assert not [f for f in audit_spacing(noise)["findings"]
+                if f["subtype"] == "edge_alignment_drift"]
+    # Negative control: a 4px top-edge miss against a textbox is still reported.
+    top = [{"page": "p1", "width": 1280, "height": 720, "visuals": [
+        _visual("title", "textbox", 24, 24, 700, 68),
+        _visual("slicer", "slicer", 1000, 28, 256, 60)]}]
+    assert [f for f in audit_spacing(top)["findings"]
+            if f["subtype"] == "edge_alignment_drift" and f["measured_discrepancy"]["edge"] == "top"]
+
+
+def test_display_units_compare_only_same_kind_measures():
+    formats = {"F.Revenue": "$#,0", "F.Cost": "$#,0", "F.Margin": "$#,0", "F.Rate": "0.0%", "F.Count": "#,0"}
+
+    def card(vid, x, ref, units, precision):
+        return _visual(vid, "card", x, 20, 200, 110, field_refs=[ref], display_units=units, precision=precision)
+
+    mixed = [{"page": "p1", "width": 1280, "height": 720, "visuals": [
+        card("rev", 20, "F.Revenue", 1e6, 1), card("rate", 240, "F.Rate", 1, 1),
+        card("count", 460, "F.Count", 1, 0), card("cost", 680, "F.Cost", 1e6, 1)]}]
+    found = {f["subtype"] for f in audit_spacing(mixed, measure_formats=formats)["findings"]}
+    assert not found & {"inconsistent_display_units", "inconsistent_precision"}  # different kinds may differ
+
+    same_kind = [{"page": "p1", "width": 1280, "height": 720, "visuals": [
+        card("rev", 20, "F.Revenue", 1e6, 1), card("cost", 240, "F.Cost", 1e6, 1),
+        card("margin", 460, "F.Margin", 1e3, 1)]}]
+    found = [f for f in audit_spacing(same_kind, measure_formats=formats)["findings"]
+             if f["subtype"] == "inconsistent_display_units"]
+    assert [f["visual_id"] for f in found] == ["margin"]  # negative control: same-kind outlier still flagged
+    assert not [f for f in audit_spacing(same_kind)["findings"]
+                if f["subtype"] == "inconsistent_display_units"]  # unknown kind: not compared
+
+
+def test_precision_compares_only_cards_shown_in_the_same_units():
+    formats = {"F.Cost": "$#,0", "F.Margin": "$#,0", "F.PerShip": "$#,0", "F.Rev": "$#,0"}
+
+    def card(vid, x, ref, units, precision):
+        return _visual(vid, "card", x, 20, 200, 110, field_refs=[ref], display_units=units, precision=precision)
+
+    def precision_flags(visuals):
+        page = [{"page": "p1", "width": 1280, "height": 720, "visuals": visuals}]
+        return [f["visual_id"] for f in audit_spacing(page, measure_formats=formats)["findings"]
+                if f["subtype"] == "inconsistent_precision"]
+
+    # $M totals at 2 decimals, a ~$40 per-shipment value at 0 decimals: sensible, not a finding.
+    assert precision_flags([card("cost", 20, "F.Cost", 1e6, 2), card("margin", 240, "F.Margin", 1e6, 2),
+                            card("ship", 460, "F.PerShip", 1, 0)]) == []
+    # Negative control: same kind, same units, different decimals is still flagged.
+    assert precision_flags([card("cost", 20, "F.Cost", 1e6, 2), card("margin", 240, "F.Margin", 1e6, 2),
+                            card("rev", 460, "F.Rev", 1e6, 0)]) == ["rev"]

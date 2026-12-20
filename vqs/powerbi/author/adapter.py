@@ -194,9 +194,12 @@ def run_backend(candidate: str | Path, *, policy: str = "auto",
                               if warnings else "")),
                 "record": record}
     if status == "valid":
+        offline = any(str(w).startswith("PBIR_SCHEMA_UNREACHABLE") for w in warnings)
         return {"backend": "microsoft", "policy": policy,
                 "verdict": "blocked",
-                "reason": "authoring_warnings_require_review",
+                "reason": ("microsoft_schemas_unreachable: validation incomplete because "
+                           "Microsoft's schema server could not be reached; retry when online"
+                           if offline else "authoring_warnings_require_review"),
                 "record": record}
     if status == "invalid":
         return {"backend": "microsoft", "policy": policy,
