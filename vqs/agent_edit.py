@@ -46,8 +46,13 @@ _DRIFT_EDIT = ("border_radius_", "container_padding_", "kpi_label_weight", "char
 _DRIFT_PROPERTY = {"kpi_row_height_px": "position (move/resize)", "kpi_row_top_y_px": "position (move/resize)",
                    "outer_margin_bottom": "position (move/resize)", "slicer_top_y_px": "position (move/resize)",
                    "slicer_height_px": "position (move/resize)", "page_title_font_size": "header textbox text style"}
-# Only when named: fractional_position moves visuals; table width is a judgement the rendered table decides.
-_NOT_IN_ALL = {"fractional_position", "table_fit_to_content"}
+# Only when named: fractional_position moves visuals; table width and a single highlighted KPI card are
+# design judgements. Advisory findings are never part of --apply all either.
+_NOT_IN_ALL = {"fractional_position", "table_fit_to_content", "kpi_fill_outlier"}
+
+
+def _in_all(fix: dict) -> bool:
+    return fix["rule"] not in _NOT_IN_ALL and fix.get("severity") != "advisory"
 _ASSIGN = re.compile(r"^\s*(?P<sel>[^\s=]+)\s+(?P<obj>\w+)\.(?P<prop>\w+)\s*=\s*(?P<val>.*?)\s*$")
 
 
@@ -152,7 +157,8 @@ def auto_fixes(payload: dict) -> dict[str, dict]:
         d = drift.get(f["id"])
         lines = _drift_edits(d["dimension"], _mode_value(list(d["values_by_page"].values())), rows) if d else []
         if lines or f.get("fix"):
-            fixes[f["id"]] = {"rule": f["rule"], "page": f.get("page"), "lines": lines, "ops": f.get("fix") or []}
+            fixes[f["id"]] = {"rule": f["rule"], "page": f.get("page"), "severity": f.get("severity"),
+                              "lines": lines, "ops": f.get("fix") or []}
     return fixes
 
 
@@ -161,7 +167,7 @@ def _select(fixes: dict[str, dict], tokens: list[str]) -> tuple[list[dict], list
     for token in tokens:
         key = token.removeprefix("xray.")
         hits = {i: f for i, f in fixes.items()
-                if (key == "all" and f["rule"] not in _NOT_IN_ALL) or i.removeprefix("xray.") == key or f["rule"] == key}
+                if (key == "all" and _in_all(f)) or i.removeprefix("xray.") == key or f["rule"] == key}
         if not hits:
             errors.append(f"--apply {token}: no auto-fixable finding; choose from: all, "
                           + ", ".join(sorted({f['rule'] for f in fixes.values()})))
@@ -466,10 +472,10 @@ def brief(report: str | Path, limit: int = 30) -> str:
     findings = payload.get("findings") or []
     fixes = auto_fixes(payload)
     review = [f for f in findings if f.get("severity") == "review"]
-    edits = sum(len(f["lines"]) + len(f["ops"]) for f in fixes.values() if f["rule"] not in _NOT_IN_ALL)
+    edits = sum(len(f["lines"]) + len(f["ops"]) for f in fixes.values() if _in_all(f))
     lines = [(f"{report_dir.name}: {len({v['page'] for v in visuals})} pages; "
               f"{len(review)} review + {len(findings) - len(review)} advisory findings; "
-              f"{sum(f['rule'] not in _NOT_IN_ALL for f in fixes.values())} AUTO-fixable ({edits} edits): "
+              f"{sum(_in_all(f) for f in fixes.values())} AUTO-fixable ({edits} edits): "
               "vqs set REPORT --apply all --dry-run")]
     page = None
     for v in visuals:
@@ -489,7 +495,7 @@ def brief(report: str | Path, limit: int = 30) -> str:
         where = "/".join(x for x in (f.get("page"), f.get("visual")) if x)
         message = str(f.get("message", "")).removeprefix(where).strip() if where else str(f.get("message", ""))
         fix = fixes.get(f["id"])
-        hint = (f" {'OPTIONAL' if f['rule'] in _NOT_IN_ALL else 'AUTO'} {f['rule']}"
+        hint = (f" {'AUTO' if _in_all(fix) else 'OPTIONAL'} {f['rule']}"
                 f" ({len(fix['lines']) + len(fix['ops'])} edit(s))" if fix
                 else f" ({_DRIFT_PROPERTY[f['rule'].removeprefix('drift.')]})"
                 if f["rule"].removeprefix("drift.") in _DRIFT_PROPERTY else "")

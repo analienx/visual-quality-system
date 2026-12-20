@@ -23,7 +23,7 @@ Measured with Codex `gpt-6.2-sol` on a synthetic 8-page report (one run per arm,
 3. Your own edits, many per call: `vqs set COPY "p1_kpi1 labels.labelPrecision=1" ...`. A wrong property name lists the valid ones.
 4. `vqs gate COPY --baseline ORIGINAL` before finishing. A new finding is a regression unless the owner accepts it by its decision id.
 
-OPTIONAL findings (table column width, fractional positions) are judgement calls: apply them by name only when the task asks for that change. Display units and decimals follow each value's magnitude, so VQS compares them only between KPIs of the same kind (count, percent, currency) and, for decimals, the same units. This path is static: it never shows how a page renders, so the rendered-review rules below still apply.
+OPTIONAL findings (table column width, fractional positions, a single highlighted KPI card, advisory findings) are judgement calls: apply them by name only when the task asks for that change. Display units and decimals follow each value's magnitude, so VQS compares them only between KPIs of the same kind (count, percent, currency) and, for decimals, the same units. This path is static: it never shows how a page renders, so the rendered-review rules below still apply.
 
 Details: `docs/CLI.md`, `docs/JOURNEY.md`, `docs/ACCEPTANCE_MATRIX.md`.
 
