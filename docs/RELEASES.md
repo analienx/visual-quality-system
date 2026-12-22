@@ -6,11 +6,11 @@
 
 ## Published versions
 
-### v0.8.1 — latest
+### v0.9.0 — latest
 
-**Prepared 22 December 2026.** Correction to `vqs restyle`: described colour scales ("darker = higher"), muted subtitles and coloured target lines keep their meaning; other reversed scales are reported. Static CI only; the owner accepted author-side review alone; no report-level G2/G4/G6 acceptance.
+**Published 22 December 2026.** Copy the look of a good report (`restyle --style`, `learn`), restyle a whole folder (`fleet`), see pages before and after (`look`), compare what small models read on them (`reader`), and a gate that checks meaning. Fixes dark copies whose map colours contradicted their title. Static CI only; the owner accepted author-side review alone; no report-level G2/G4/G6 acceptance.
 
-[Download v0.8.1](https://github.com/analienx/visual-quality-system/releases/tag/v0.8.1) · [SHA-256 checksums](https://github.com/analienx/visual-quality-system/releases/download/v0.8.1/SHA256SUMS) · [Release notes and limits](RELEASE_NOTES_v0.8.1.md)
+[Download v0.9.0](https://github.com/analienx/visual-quality-system/releases/tag/v0.9.0) · [SHA-256 checksums](https://github.com/analienx/visual-quality-system/releases/download/v0.9.0/SHA256SUMS) · [Release notes and limits](RELEASE_NOTES_v0.9.0.md)
 
 ### v0.8.0
 

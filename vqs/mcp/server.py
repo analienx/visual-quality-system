@@ -30,9 +30,11 @@ INSTRUCTIONS = """VQS improves how Power BI reports (PBIR, .pbip) look and check
 Work on a copy or a committed project, never the only original. The usual path:
 1. vqs_xray brief=true: every visual with its current formatting, and what is inconsistent.
 2. vqs_set apply=["all"] dry_run=true, then without dry_run: the exact fixes; or your own edits.
-   For a recolour, dark mode or brand colours use vqs_restyle once instead of editing visuals.
+   For a recolour, dark mode, brand colours or "make it look like report X" (style) use vqs_restyle once
+   instead of editing visuals; vqs_fleet does a whole folder.
 3. vqs_gate against the original (style_only=true if only styling should change).
-4. Look: powerbi-desktop screenshot-all on the original and the result, page by page.
+4. vqs_look with the original as baseline (Windows): open the pictures and compare page by page.
+   Optional: have fresh small models answer its reader prompts, then vqs_reader.
 Show "blocked" reasons and warnings to the person; never promote or overwrite on your own.
 The other tools are the slower candidate-repair workflow (vqs_run mode=repair) and its evidence."""
 
@@ -201,7 +203,8 @@ def _dispatch_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
                 return {"tool": "vqs.restyle", "verdict": "pass", "note": "layout sketch, not a Power BI render",
                         "gallery": str(write_gallery(Path(arguments["report_dir"]), out or default_out(), None))}
             result = request(arguments["report_dir"], palette=arguments.get("palette"),
-                             brand=arguments.get("brand"), mode=arguments.get("mode", "light"), out=out)
+                             brand=arguments.get("brand"), mode=arguments.get("mode"),
+                             style=arguments.get("style"), out=out)
         except (OSError, ValueError, KeyError, TypeError) as exc:
             return pipeline.blocked_envelope("vqs.restyle", [str(exc)])
         return {"tool": "vqs.restyle", "verdict": _VERDICTS[result["exit"]], **result}
@@ -221,7 +224,20 @@ def _dispatch_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         from vqs import gate
 
         return gate.compact(gate.run(arguments["report_dir"], baseline=Path(arguments["baseline"]),
-                                     style_only=arguments.get("style_only", False)))
+                                     style_only=arguments.get("style_only", False), style=arguments.get("style")))
+    if name in ("vqs_fleet", "vqs_look", "vqs_reader"):
+        from vqs import fleet, look, reader
+
+        out = Path(arguments["out"]) if arguments.get("out") else None
+        try:
+            if name == "vqs_reader":
+                return reader.compare(arguments["folder"])
+            if name == "vqs_look":
+                return look.look(arguments["report_dir"], arguments.get("baseline"), out, arguments.get("pages"))
+            result = fleet.fleet(arguments["folder"], out, **{k: arguments.get(k) for k in ("palette", "brand", "mode", "style")})
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            return pipeline.blocked_envelope(name.replace("_", "."), [str(exc)])
+        return {"verdict": {**_VERDICTS, 1: "needs_review"}[result["exit"]], **fleet.exceptions(result)}
     if name == "vqs_xray" and arguments.get("brief"):
         from vqs.agent_edit import brief
 

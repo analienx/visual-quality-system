@@ -121,23 +121,47 @@ TOOL_SPECS: tuple[dict[str, Any], ...] = (
     {"name": "vqs_restyle", "tool": "vqs.restyle",
      "description": (
          "Recolour a whole report in one call: a themed, validated COPY from a palette name (vqs_theme "
-         "action=presets) or 1-3 brand colours ('#0B5FFF,#FF7A00'). The original is never changed. "
+         "action=presets), 1-3 brand colours ('#0B5FFF,#FF7A00') or style = the path of a report whose look to copy "
+         "(or a file from `vqs learn`). The original is never changed. "
          "gallery=true instead writes an HTML sketch of the report's layout in every palette for the person to "
          "choose from. Result: copy, open, coloursLeft, warnings to check in Power BI Desktop."),
      "inputSchema": {"type": "object", "additionalProperties": False, "required": ["report_dir"],
                      "properties": {"report_dir": {"type": "string"}, "palette": {"type": "string"},
-                                    "brand": {"type": "string"},
+                                    "brand": {"type": "string"}, "style": {"type": "string"},
                                     "mode": {"type": "string", "enum": ["light", "dark"]},
                                     "out": {"type": "string"}, "gallery": {"type": "boolean"}}}},
+    {"name": "vqs_fleet", "tool": "vqs.fleet",
+     "description": (
+         "vqs_restyle for every report under a folder: checked copies in out, and only the exceptions a person has "
+         "to look at in the result. About 4 seconds per report."),
+     "inputSchema": {"type": "object", "additionalProperties": False, "required": ["folder"],
+                     "properties": {"folder": {"type": "string"}, "palette": {"type": "string"},
+                                    "brand": {"type": "string"}, "style": {"type": "string"},
+                                    "mode": {"type": "string", "enum": ["light", "dark"]},
+                                    "out": {"type": "string"}}}},
+    {"name": "vqs_look", "tool": "vqs.look",
+     "description": (
+         "See the report: renders pages in Power BI Desktop and returns cropped pictures, before and after when "
+         "baseline is given (then only changed pages). Windows only, about 12 seconds per picture. Works on "
+         "temporary copies. Open the pictures and compare them; VQS does not judge them."),
+     "inputSchema": {"type": "object", "additionalProperties": False, "required": ["report_dir"],
+                     "properties": {"report_dir": {"type": "string"}, "baseline": {"type": "string"},
+                                    "pages": _STRINGS, "out": {"type": "string"}}}},
+    {"name": "vqs_reader", "tool": "vqs.reader",
+     "description": (
+         "After vqs_look: compares what small models read on the pages before and after, from the answers-before-*.json "
+         "and answers-after-*.json files saved in its folder. A changed answer means the page now says something else."),
+     "inputSchema": {"type": "object", "additionalProperties": False, "required": ["folder"],
+                     "properties": {"folder": {"type": "string"}}}},
     {"name": "vqs_gate", "tool": "vqs.gate",
      "description": (
          "Did a change make the report worse? Read-only comparison of report_dir with the original (baseline). "
          "Fails on new consistency problems, lost or unreadable red/amber/green signals and colour scales that "
          "contradict the page text; meaning.notes lists changed fields, filters, sorting, visuals and model. "
-         "style_only=true fails on those too."),
+         "style_only=true fails on those too. style = a report or `vqs learn` file whose colours are allowed."),
      "inputSchema": {"type": "object", "additionalProperties": False, "required": ["report_dir", "baseline"],
                      "properties": {"report_dir": {"type": "string"}, "baseline": {"type": "string"},
-                                    "style_only": {"type": "boolean"}}}},
+                                    "style_only": {"type": "boolean"}, "style": {"type": "string"}}}},
     {"name": "vqs_inspect", "tool": "vqs.inspect",
      "description": "Measure check-ready facts for a PBIR report.",
      "inputSchema": {

@@ -367,11 +367,19 @@ def default_out() -> Path:
     return _private_run_root() / f"restyle-{uuid.uuid4().hex[:12]}"
 
 
-def request(report: str | Path, *, palette: str | None = None, brand: str | None = None, mode: str = "light",
-            out: Path | None = None) -> dict[str, Any]:
-    """Restyle from plain options (CLI and MCP); raises ThemeError and friends when refused."""
-    if palette is not None and brand is not None:
-        raise ThemeError("choose a palette or brand colours, not both")
+def resolve_palette(palette: str | None = None, brand: str | None = None, mode: str | None = None,
+                    style: str | Path | None = None) -> tuple[dict[str, Any], str, str, list, list[str]]:
+    """(colours, mode, label, adjusted, notes) from plain options."""
+    if sum(x is not None for x in (palette, brand, style)) > 1:
+        raise ThemeError("choose one of: a palette, brand colours or a style file")
+    if style is not None:
+        from vqs.learn import load_style
+
+        doc = load_style(style)
+        if mode not in (None, doc["mode"]):
+            raise ThemeError(f"this house style is {doc['mode']}; learn a {mode} one from a {mode} report")
+        return doc["palette"], doc["mode"], f"house style of {doc.get('learnedFrom')}", [], []
+    mode = mode or "light"
     if brand is not None:
         colours, adjusted, notes = brand_palette(brand, mode)
         label = "brand " + ",".join(parse_brand(brand))
@@ -380,6 +388,13 @@ def request(report: str | Path, *, palette: str | None = None, brand: str | None
         colours, adjusted, notes = load_palette(mode, None, label), [], []
         if label != "executive-blue" and colours == load_palette(mode, None):
             notes = [f"{label} has no {mode} version, so this copy uses executive-blue {mode}"]
+    return colours, mode, label, adjusted, notes
+
+
+def request(report: str | Path, *, palette: str | None = None, brand: str | None = None, mode: str | None = None,
+            style: str | Path | None = None, out: Path | None = None) -> dict[str, Any]:
+    """Restyle from plain options (CLI, MCP, fleet); raises ThemeError and friends when refused."""
+    colours, mode, label, adjusted, notes = resolve_palette(palette, brand, mode, style)
     return restyle(report, colours, mode, out if out is not None else default_out(), label,
                    adjusted=adjusted, notes=notes)
 
@@ -394,7 +409,8 @@ def cli(args) -> int:
 
             print(f"Gallery (layout sketch, not a Power BI render): {write_gallery(args.report, args.out or default_out(), args.page)}")
             return 0
-        result = request(args.report, palette=args.palette, brand=args.brand, mode=args.mode, out=args.out)
+        result = request(args.report, palette=args.palette, brand=args.brand, mode=args.mode,
+                         style=args.style, out=args.out)
     except (ThemeError, OSError, ValueError, KeyError, TypeError) as exc:
         hint = ("; --out must be outside the report's project folder (or leave it out)"
                 if "overlaps the original" in str(exc) else "")

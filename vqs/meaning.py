@@ -2,7 +2,7 @@
 
 `problems` are changes that make a report say something false or hide a signal: a red, amber or green
 colour that is gone or unreadable, and a colour scale that contradicts the page's own text. `notes` are
-changes to what is shown (fields, filters, sorting, pages, model): often intended, so only reported.
+changes to what is shown (fields, filters, sorting, units, pages, model): often intended, so only reported.
 Only colours written in the visual files are seen; colours that come from the theme or a measure are not.
 """
 from __future__ import annotations
@@ -19,6 +19,7 @@ from vqs.theme import _invariant_snapshot, _read_json, contrast_ratio
 _KPI, _LINE, _RULE = "KPI value", "reference line", "conditional colour"
 _NOTES = {"queryState": "fields", "sortDefinition": "sorting", "filterConfig": "filters", "filters": "filters",
           "interactions": "interactions"}
+_FORMAT = ("displayunits", "precision", "decimalplaces")
 _MODEL_NOISE = {".pbi", ".platform", "diagramLayout.json"}
 
 
@@ -41,6 +42,12 @@ def _leaves(node: Any, path: tuple = ()):
             yield from _leaves(child, (*path, i))
     elif path:  # a visual without formatting has no leaves
         yield path, node
+
+
+def _number_format(doc: dict[str, Any]) -> list[str]:
+    """Display units and decimals written on one visual."""
+    return sorted(f"{path[0]}.{key}={value}" for path, value in _leaves((doc.get("visual") or {}).get("objects"))
+                  if (key := next((k for k in path if str(k).casefold().endswith(_FORMAT)), None)))
 
 
 def _signal(color: str) -> str | None:
@@ -138,6 +145,11 @@ def compare(base: str | Path, head: str | Path, base_model: str | Path | None = 
         if hard := _unreadable(after[key]) - _unreadable(before[key]):
             add(problems, "status_colour_unreadable", page, visual,
                 f"conditional text {', '.join(sorted(hard))} is below 3:1 on the row colour")
+        formats, now_formats = _number_format(before[key]), _number_format(after[key])
+        if formats != now_formats:
+            gone, came = ([x for x in a if x not in b] for a, b in ((formats, now_formats), (now_formats, formats)))
+            add(notes, "number_format_changed", page, visual,
+                f"units or decimals changed: {', '.join(gone) or 'automatic'} -> {', '.join(came) or 'automatic'}")
         scales, now_scales = _scales(before[key]), _scales(after[key])
         if len(scales) == len(now_scales) and any(
                 None not in (a, b) and a != b for a, b in zip(scales, now_scales)):

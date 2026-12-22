@@ -696,7 +696,7 @@ def _gate(args) -> int:
             return 2
     result = gate.run(str(args.report), baseline=args.baseline,
                       model=str(args.model) if args.model else None,
-                      decisions=decisions, config=config, style_only=args.style_only)
+                      decisions=decisions, config=config, style_only=args.style_only, style=args.style)
     root = args.sarif_root or Path.cwd()
     emitted = False
     try:
@@ -1307,9 +1307,12 @@ def _main(argv: list[str] | None = None) -> int:
                      "  vqs restyle REPORT --gallery          compare palettes on your own layout\n"
                      "  vqs restyle REPORT --palette NAME     themed copy; the original is never changed\n"
                      "  vqs restyle REPORT --brand \"#0B5FFF\"  the same, from your brand colours\n"
+                     "  vqs restyle REPORT --style BEST       the same, copying the look of another report\n"
+                     "  vqs fleet FOLDER --style BEST         every report in a folder; lists the exceptions\n"
                      "  vqs xray REPORT                       what is inconsistent (--brief for agents)\n"
                      "  vqs set COPY --apply all --dry-run    exact fixes on a working copy, with undo\n"
                      "  vqs gate HEAD --baseline BASE         did a change make the report worse\n"
+                     "  vqs look COPY --baseline ORIGINAL     pictures before and after (Windows)\n"
                      "  vqs agents-md FOLDER                  teach AI agents this path"),
         epilog="`vqs fix`/`vqs run` are the candidate-copy repair and Desktop evidence workflows.")
     parser.add_argument("--version", action="version",
@@ -1326,7 +1329,10 @@ def _main(argv: list[str] | None = None) -> int:
                                  help="Packaged palette (default executive-blue; see `vqs theme presets`)")
     restyle_palette.add_argument("--brand", metavar='"#HEX[,#HEX[,#HEX]]"', default=None,
                                  help="Build a palette from 1-3 brand colours; the first leads the data colours")
-    restyle_cmd.add_argument("--mode", choices=("light", "dark"), default="light")
+    restyle_palette.add_argument("--style", type=Path, metavar="FILE", default=None,
+                                 help="House style: a file from `vqs learn`, or simply the report to copy the look from")
+    restyle_cmd.add_argument("--mode", choices=("light", "dark"), default=None,
+                             help="Default light; a --style file brings its own")
     restyle_cmd.add_argument("--gallery", action="store_true",
                              help="Only write an HTML page sketching your report's layout in every palette")
     restyle_cmd.add_argument("--page", metavar="NAME", default=None,
@@ -1334,6 +1340,20 @@ def _main(argv: list[str] | None = None) -> int:
     restyle_cmd.add_argument("--out", type=Path, default=None,
                              help="New folder for the copy (default: a new folder in the user state directory)")
     restyle_cmd.add_argument("--format", choices=("text", "json"), default="text")
+    learn_cmd = commands.add_parser(
+        "learn", help="Write down a good report's colours and fonts as a house style")
+    learn_cmd.add_argument("report", type=Path, help="The report whose look others should follow")
+    learn_cmd.add_argument("--out", type=Path, default=Path("house-style.json"), help="Default house-style.json")
+    fleet_cmd = commands.add_parser(
+        "fleet", help="Restyle every report in a folder (copies); lists only the exceptions")
+    fleet_cmd.add_argument("folder", type=Path)
+    fleet_palette = fleet_cmd.add_mutually_exclusive_group()
+    fleet_palette.add_argument("--palette", choices=palette_presets(), default=None)
+    fleet_palette.add_argument("--brand", metavar='"#HEX[,#HEX[,#HEX]]"', default=None)
+    fleet_palette.add_argument("--style", type=Path, metavar="FILE", default=None)
+    fleet_cmd.add_argument("--mode", choices=("light", "dark"), default=None)
+    fleet_cmd.add_argument("--out", type=Path, default=None, help="New folder outside FOLDER for the copies")
+    fleet_cmd.add_argument("--format", choices=("text", "json"), default="text")
     theme_cmd = commands.add_parser(
         "theme", help="Adaptive Light/Dark theme engine (candidate-only)")
     theme_actions = theme_cmd.add_subparsers(dest="theme_action", required=True)
@@ -1819,6 +1839,8 @@ def _main(argv: list[str] | None = None) -> int:
     gate_cmd.add_argument("--baseline", type=Path, default=None,
                           help="Base revision (.pbip/*.Report) or vqs.gate-baseline/3 JSON; "
                                "without it every current finding is new")
+    gate_cmd.add_argument("--style", type=Path, default=None,
+                          help="House style file or report: also fail on colours outside it")
     gate_cmd.add_argument("--style-only", action="store_true",
                           help="Also fail when fields, filters, sorting, visuals or the model changed "
                                "(for work that should only change styling)")
@@ -1836,6 +1858,16 @@ def _main(argv: list[str] | None = None) -> int:
                           help="Write the head findings as a reusable baseline JSON")
     gate_cmd.add_argument("--out", type=Path, default=None,
                           help="Write the full gate result JSON")
+    look_cmd = commands.add_parser(
+        "look", help="Render pages in Power BI Desktop, next to the original (Windows)")
+    look_cmd.add_argument("report", type=Path, help=".pbip, project root or *.Report")
+    look_cmd.add_argument("--baseline", type=Path, default=None,
+                          help="Original to show next to it; only changed pages are rendered")
+    look_cmd.add_argument("--page", action="append", default=None, help="Page name or id; repeatable")
+    look_cmd.add_argument("--out", type=Path, default=None, help="Empty folder for look.html and the pictures")
+    reader_cmd = commands.add_parser(
+        "reader", help="Compare what small models read on the pages before and after (folder from `vqs look`)")
+    reader_cmd.add_argument("folder", type=Path)
     evidence_cmd = commands.add_parser(
         "evidence-report", help="Present an existing sealed coordinator stage ledger")
     evidence_cmd.add_argument("--run-id", required=True)
@@ -2018,6 +2050,49 @@ def _main(argv: list[str] | None = None) -> int:
         return _decisions_template(args)
     if args.command == "gate":
         return _gate(args)
+    if args.command == "learn":
+        from vqs.learn import learn
+        from vqs.learn import render_text as learn_text
+
+        try:
+            if args.out.exists():
+                raise ValueError(f"{args.out} exists; choose another --out")
+            style = learn(args.report)
+            args.out.write_text(json.dumps(style, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            print(f"blocked: {exc}")
+            return 2
+        print(learn_text(style, args.out))
+        return 0
+    if args.command == "fleet":
+        from vqs import fleet
+
+        try:
+            result = fleet.fleet(args.folder, args.out, palette=args.palette, brand=args.brand, mode=args.mode, style=args.style)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            print(f"blocked: {exc}")
+            return 2
+        print(json.dumps(result, indent=2, ensure_ascii=False) if args.format == "json" else fleet.render_text(result))
+        return result["exit"]
+    if args.command == "reader":
+        from vqs import reader
+
+        try:
+            result = reader.compare(args.folder)
+        except (OSError, ValueError, TypeError) as exc:
+            print(f"blocked: {exc}")
+            return 2
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        return {"pass": 0, "fail": 1, "blocked": 2}[result["verdict"]]
+    if args.command == "look":
+        from vqs.look import look
+
+        try:
+            print(json.dumps(look(args.report, args.baseline, args.out, args.page), indent=2, ensure_ascii=False))
+        except (OSError, RuntimeError, ValueError, KeyError, TypeError) as exc:
+            print(f"blocked: {exc}")
+            return 2
+        return 0
     if args.command == "compare-renders":
         return _compare_renders(args)
     if args.command == "mcp":

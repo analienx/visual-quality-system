@@ -32,13 +32,14 @@ vqs set edits REPORT in place: run it on a working copy or a committed project, 
    e.g. "p1_kpi1 labels.labelPrecision=1" "p3_kpi1 border.radius=8" "p2_hubs padding.top=8"
    (PAGE/VISUAL if a name repeats; a wrong property name prints the valid ones).
 Recolour the whole report (theme, dark mode, brand colours) with one command, not per visual:
-   vqs restyle REPORT --palette NAME|--brand "#0B5FFF" [--mode dark] [--out DIR] writes a themed copy
+   vqs restyle REPORT --palette NAME|--brand "#0B5FFF"|--style OTHER_REPORT [--mode dark] [--out DIR]
+   (--style copies the look of OTHER_REPORT; vqs fleet FOLDER does every report) writes a themed copy
    (DIR must be outside the project folder) and prints what it changed, left alone and validated.
 4. Check the result: vqs gate RESULT --baseline ORIGINAL --style-only fails on new inconsistencies, lost
    warning colours, colour scales that contradict the text, and changed fields, filters, sorting or model.
    (Leave out --style-only if the task was to change those.)
-   Then look, because files do not show what a reader sees: open the original and the copy in Power BI
-   Desktop, run powerbi-desktop screenshot-all --output-dir DIR on each and compare page by page.
+   Then look, because files do not show what a reader sees: vqs look RESULT --baseline ORIGINAL (Windows,
+   Power BI Desktop) writes pictures of the changed pages, before and after. Open and compare them.
    Warning colours must still stand out and texts such as "darker = higher" must still be true.
 Values: labelDisplayUnits = unit divisor (1000 thousands, 1000000 millions); labelPrecision = decimals;
 columnAdjustment fitToContent|growToFit|fixedWidth; gridlineStyle solid|dashed|dotted; radius/padding px.

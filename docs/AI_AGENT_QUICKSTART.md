@@ -4,14 +4,14 @@
 
 **[How the complete auto-fix architecture works — components, why each exists, and the end-to-end sequence](AGENT_AUTOFIX_ARCHITECTURE.md)**
 
-VQS **v0.8.1** distributes the supported source-bound CLI/MCP, whole-report PBIR X-Ray (`vqs xray`, `vqs_xray`), all-or-nothing formatting edits (`vqs set`), the regression gate (`vqs gate`), intelligent visual QA (`vqs spacing-audit`, `vqs visual-qa`, `vqs_visual_qa`) and the allowlisted candidate-repair core. **Native Desktop visual acceptance and independent report-level release remain evidence-gated.**
+VQS **v0.9.0** distributes the supported source-bound CLI/MCP, whole-report PBIR X-Ray (`vqs xray`, `vqs_xray`), all-or-nothing formatting edits (`vqs set`), the regression gate (`vqs gate`), intelligent visual QA (`vqs spacing-audit`, `vqs visual-qa`, `vqs_visual_qa`) and the allowlisted candidate-repair core. **Native Desktop visual acceptance and independent report-level release remain evidence-gated.**
 
-## v0.8.1 - pick the route for the job
+## v0.9.0 - pick the route for the job
 
-Download the [v0.8.1 wheel and SHA256SUMS](https://github.com/analienx/visual-quality-system/releases/tag/v0.8.1) and verify the wheel against the checksums. In the download directory:
+Download the [v0.9.0 wheel and SHA256SUMS](https://github.com/analienx/visual-quality-system/releases/tag/v0.9.0) and verify the wheel against the checksums. In the download directory:
 
 ```bash
-python -m pip install ./visual_quality_system-0.8.1-py3-none-any.whl
+python -m pip install ./visual_quality_system-0.9.0-py3-none-any.whl
 npm install --global @microsoft/powerbi-report-authoring-cli@0.5.0
 vqs doctor
 ```
@@ -19,17 +19,19 @@ vqs doctor
 - **Formatting and consistency work** (KPI formats, cross-page style drift, gridlines, borders, padding): use the fastest path below. It is static, needs no Desktop and was the cheapest route measured.
 - **A sealed candidate with owner decisions, rollback receipts or Desktop evidence:** use `vqs fix "C:/Reports/Sales.pbip" --run-id sales-1` or `mode=repair` (sections 3–4). That route never overwrites the source and returns a compact fixed/needs-review/blocked summary. A source-level result is not independent native acceptance.
 
-`vqs xray` maps the whole report statically in one read-only call. Its alerts never substitute for rendered Desktop review. An ambiguous inherited font size or an intentional overview/detail duplicate is **not** a source-proven automatic edit: ask for the design decision rather than inventing one. The MCP server has the same main path as the CLI (`vqs_xray` with `brief`, `vqs_set`, `vqs_restyle`, `vqs_gate`) and sends agents a short guide when they connect. Promotion requires separate authorization.
+`vqs xray` maps the whole report statically in one read-only call. Its alerts never substitute for rendered Desktop review. An ambiguous inherited font size or an intentional overview/detail duplicate is **not** a source-proven automatic edit: ask for the design decision rather than inventing one. The MCP server has the same main path as the CLI (`vqs_xray` with `brief`, `vqs_set`, `vqs_restyle`, `vqs_fleet`, `vqs_look`, `vqs_gate`) and sends agents a short guide when they connect. Promotion requires separate authorization.
 
 ## Recolour a whole report
 
-For "use our brand colours", "make it dark" or "give it a better theme", one command does the whole job. Do not edit colours visual by visual:
+For "use our brand colours", "make it dark", "make it look like our best report" or "give it a better theme", one command does the whole job. Do not edit colours visual by visual:
 
 ```bash
-vqs restyle "C:/Reports/Sales/Sales.pbip" --brand "#0B5FFF"                  # or --palette petrol-gold; add --mode dark
+vqs restyle "C:/Reports/Sales/Sales.pbip" --brand "#0B5FFF"                  # or --palette petrol-gold, --style "Best.pbip"; add --mode dark
+vqs fleet "C:/Reports" --style "C:/Reports/Best/Best.pbip"                   # every report in a folder
+vqs look "COPY.pbip" --baseline "C:/Reports/Sales/Sales.pbip"                # pictures before and after (Windows)
 ```
 
-It writes a separate copy and prints its path, the colours it left alone and the Microsoft validation result. It does not check how pages render.
+It writes a separate copy and prints its path, the colours it left alone and the Microsoft validation result. It does not check how pages render; `vqs look` shows that ([details](CLI.md#see-the-pages)).
 
 ## Fastest path for formatting and consistency work
 
@@ -197,7 +199,7 @@ The exact module and tool responsibilities—and **why** multiple components are
 
 **Prepare a full release candidate:** tell it, *"Perform VQS candidate repair, verify on real Power BI Desktop with supported controls/DAX and prepare private evidence for an independent reviewer. Don't publish or overwrite the original without explicit authorization."*
 
-VQS v0.8.1 has sixteen MCP tools. `vqs_set`, `vqs_restyle` and `vqs_gate` are the main path with `vqs_xray`; there are also `vqs_visual_qa` for intelligent
+VQS v0.9.0 has nineteen MCP tools. The main path is `vqs_xray`, `vqs_set`, `vqs_restyle` (or `vqs_fleet`), `vqs_gate` and `vqs_look` (with `vqs_reader`); there are also `vqs_visual_qa` for intelligent
 visual QA diagnostics and `vqs_theme` for inspect/preview/apply/audit.
 Theme apply requires an explicit disposable candidate; older agents retain
 the legacy full text-envelope handshake. `vqs_promote` remains a separate,

@@ -1,0 +1,236 @@
+"""See the report: render pages in Power BI Desktop, optionally next to the original.
+
+Opens disposable copies (never the report itself), captures the pages, closes only the windows it opened
+and deletes the copies. The pictures show real report data, so they stay in a local folder.
+"""
+from __future__ import annotations
+
+import hashlib
+import html
+import itertools
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
+
+from vqs.evidence import _decode_png, _unfilter_scanlines
+from vqs.meaning import _model_digest
+from vqs.reader import write_prompts
+from vqs.repair.runtime import BridgeUnavailable, LocalBridgePort, _same_path
+from vqs.source_paths import resolve_project_input
+from vqs.visual.canvas import CanvasUnproven, crop_canvas, locate_desktop_canvas
+
+_TRIES, _PAUSE = 8, 3.0  # a page is ready when two captures in a row are identical
+
+
+def _pages(report: Path) -> dict[str, dict[str, Any]]:
+    """Visible pages in report order: {id: {name, canvas}}; hidden ones are left out."""
+    root, found = report / "definition" / "pages", {}
+    try:
+        order = json.loads((root / "pages.json").read_text(encoding="utf-8-sig")).get("pageOrder") or []
+    except (OSError, ValueError, AttributeError):
+        order = []
+    files = {f.parent.name: f for f in root.glob("*/page.json")}
+    for page in [*(p for p in order if p in files), *sorted(files.keys() - set(order))]:
+        doc = json.loads(files[page].read_text(encoding="utf-8-sig"))
+        if not isinstance(doc, dict):
+            raise ValueError(f"malformed page.json: {page}")  # noqa: TRY004
+        if doc.get("visibility") != "HiddenInViewMode":
+            found[page] = {"name": str(doc.get("displayName") or page), "canvas": (doc.get("width"), doc.get("height"))}
+    return found
+
+
+def _changed(report: Path, baseline: Path) -> set[str]:
+    from vqs.pbir import read_report_files
+    from vqs.xray import _diff_against_baseline
+
+    diff = _diff_against_baseline(report, read_report_files(report), baseline)
+    if "error" in diff:
+        raise ValueError(diff["error"])
+    return set(diff["recommended_recapture_pages"])
+
+
+def _stage(report: Path, model: str | None, cache: Path | None, root: Path) -> Path:
+    """Disposable project copy with data; returns its .pbip."""
+    root.mkdir(parents=True)
+    shutil.copytree(report, root / report.name, ignore=shutil.ignore_patterns(".pbi"))
+    if model is not None:
+        folder = Path(model).parent
+        if folder.parent != report.parent:
+            raise ValueError("the semantic model is outside the report's project folder")
+        shutil.copytree(folder, root / folder.name, ignore=shutil.ignore_patterns(".pbi"))
+        (root / folder.name / ".pbi").mkdir()
+        shutil.copyfile(cache, root / folder.name / ".pbi" / "cache.abf")
+    pbip = root / f"{report.name.removesuffix('.Report')}.pbip"
+    pbip.write_text(json.dumps({"version": "1.0", "artifacts": [{"report": {"path": report.name}}],
+                                "settings": {"enableAutoRecovery": False}}), encoding="utf-8")
+    return pbip
+
+
+def _dotted_frame(shot: Path, canvas: tuple[Any, Any]) -> dict[str, Any]:
+    """Page box from Desktop's dotted left and right page edges, for a page that fills the window height.
+
+    Looser than the evidence-grade locator on purpose: this crop is only for looking.
+    """
+    width, height, channels, packed = _decode_png(shot)
+    raw, stride = _unfilter_scanlines(width, channels, packed), width * channels
+
+    def dotted(x: int) -> bool:
+        dark = [value < 160 for value in raw[x * channels::stride]]
+        return 0.4 * height < sum(dark) < 0.6 * height and sum(a != b for a, b in itertools.pairwise(dark)) > height / 5
+
+    edges = [x for x in range(width) if dotted(x)]
+    page = edges[-1] - edges[0] + 1 if edges else 0
+    if abs(page - height * canvas[0] / canvas[1]) > 0.01 * width:
+        raise CanvasUnproven("no dotted page edges that fit the page")
+    return {"crop": [edges[0], 0, page, height], "raw_pixels": [width, height],
+            "source_sha256": hashlib.sha256(shot.read_bytes()).hexdigest()}
+
+
+def _open(port: LocalBridgePort, pbip: Path) -> int:
+    """Open the copy and return the process Desktop started for it."""
+    code, text = port._run(["open", str(pbip), "--timeout", "120"])
+    try:
+        return int(json.loads(text)["launched"]["launchedProcessId"])
+    except (ValueError, KeyError, TypeError) as exc:
+        raise BridgeUnavailable(f"Power BI Desktop did not open the copy (exit {code}): {text[:300]}") from exc
+
+
+def _close(pid: int) -> None:
+    subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, check=False)
+
+
+def _wait_loaded(port: LocalBridgePort, pid: int, pbip: Path) -> None:
+    state = "no answer"
+    for _ in range(40):
+        for item in port.status().get("instances") or []:
+            if isinstance(item, dict) and str(item.get("pid")) == str(pid):
+                if item.get("bridgeStatus") == "connected" and _same_path(str(item.get("currentFilePath") or ""), str(pbip)):
+                    return
+                state = str((item.get("error") or {}).get("message") or item.get("bridgeStatus"))
+        time.sleep(_PAUSE)
+    raise BridgeUnavailable(f"Power BI Desktop opened but the report did not load: {state[:300]}")
+
+
+def _capture(port: LocalBridgePort, pbip: Path, pages: dict[str, dict[str, Any]], out: Path) -> list[str]:
+    """Capture `pages` into out/<n>.png; returns notes. Closes the window it opened, and no other."""
+    notes, pid = [], _open(port, pbip)
+    try:
+        _wait_loaded(port, pid, pbip)
+        for n, (page, info) in enumerate(pages.items(), 1):
+            shot, last, text = out / f"{n:02d}-window.png", None, ""
+            for _ in range(_TRIES):
+                code, text = port._run(["screenshot", page, "--pid", str(pid), "--output", str(shot), "--scale", "1"])
+                if code != 0:  # a page that is still loading refuses at first
+                    time.sleep(_PAUSE)
+                    continue
+                now = hashlib.sha256(shot.read_bytes()).hexdigest()
+                if now == last:
+                    break
+                last = now
+                time.sleep(_PAUSE)
+            else:
+                if last is None:
+                    raise BridgeUnavailable(f"capture of {info['name']} failed: {text[:300]}")
+                notes.append(f"{info['name']}: the page was still changing when it was captured")
+            final = out / f"{n:02d}.png"
+            for locate in (locate_desktop_canvas, _dotted_frame):
+                try:
+                    crop_canvas(shot, final, locate(shot, info["canvas"]))
+                    shot.unlink()
+                    break
+                except (CanvasUnproven, TypeError, ZeroDivisionError):
+                    continue
+            else:  # still useful: the page plus Desktop's margins and filter pane
+                shot.replace(final)
+    finally:
+        _close(pid)
+    return notes
+
+
+def _write_html(out: Path, title: str, rows: list[dict[str, Any]]) -> Path:
+    body = []
+    for row in rows:
+        shots = "".join(f'<figure><figcaption>{side}</figcaption><img src="{Path(row[side]).parent.name}/'
+                        f'{Path(row[side]).name}" alt="{html.escape(row["name"])}, {side}"></figure>'
+                        for side in ("before", "after") if side in row)
+        body.append(f"<h2>{html.escape(row['name'])}</h2><div>{shots}</div>")
+    path = out / "look.html"
+    path.write_text(
+        '<!doctype html><html lang="en"><meta charset="utf-8"><title>' + html.escape(title) + "</title><style>"
+        "body{font:15px system-ui;margin:24px;background:#f4f4f5;color:#18181b}div{display:flex;gap:16px;flex-wrap:wrap}"
+        "figure{margin:0;flex:1 1 560px}img{width:100%;border:1px solid #d4d4d8}</style>"
+        f"<h1>{html.escape(title)}</h1>" + "".join(body) + "</html>\n", encoding="utf-8")
+    return path
+
+
+def look(report: str | Path, baseline: str | Path | None = None, out: Path | None = None,
+         pages: list[str] | None = None, port: LocalBridgePort | None = None) -> dict[str, Any]:
+    """Render `report` (and `baseline`); with a baseline only changed pages, unless `pages` names them."""
+    from vqs.cli import _private_run_root
+
+    if port is None and os.name != "nt":
+        raise ValueError("look needs Windows with Power BI Desktop")
+    sides = {"after": resolve_project_input(str(report))}
+    if baseline is not None:
+        sides = {"before": resolve_project_input(str(baseline)), **sides}
+    reports = {side: Path(path) for side, (path, _) in sides.items()}
+    listed = {side: _pages(path) for side, path in reports.items()}
+    wanted, notes = listed["after"], []
+    if pages:
+        keys = {p.casefold() for p in pages}
+        wanted = {p: i for p, i in wanted.items() if p.casefold() in keys or i["name"].casefold() in keys}
+        if len(wanted) < len(keys):
+            raise ValueError("unknown page; pages are: " + ", ".join(i["name"] for i in listed["after"].values()))
+    elif baseline is not None:
+        changed = _changed(reports["after"], reports["before"])
+        wanted = {p: i for p, i in wanted.items() if p in changed}
+        if hidden := len(changed - listed["after"].keys()):
+            notes.append(f"{hidden} changed hidden page(s) not rendered")
+    if not wanted:
+        return {"tool": "vqs.look", "verdict": "pass", "pages": [], "notes": [*notes, "no visible page changed"]}
+    caches = {}
+    digests = {side: _model_digest(model) for side, (_, model) in sides.items()}
+    for side, (_, model) in sides.items():
+        if model is None:
+            continue
+        # A copy made by restyle has no data; an identical model can lend its own.
+        donors = [side, *(s for s in sides if s != side and digests[s] == digests[side])]
+        caches[side] = next((c for s in donors if (c := Path(sides[s][1]).parent / ".pbi" / "cache.abf").is_file()), None)
+        if caches[side] is None:
+            raise ValueError(f"{reports[side].name} has no loaded data, so its pages would be blank: open the original "
+                             "in Power BI Desktop, refresh, save, then run look with it as the baseline")
+    port = port or LocalBridgePort(timeout=240)
+    out = Path(out).resolve() if out is not None else _private_run_root() / f"look-{time.strftime('%Y%m%d-%H%M%S')}"
+    if out.exists() and any(out.iterdir()):
+        raise ValueError(f"--out is not empty: {out}")
+    rows = {p: {"page": p, "name": i["name"]} for p, i in wanted.items()}
+    with tempfile.TemporaryDirectory(prefix="vqs-look-", ignore_cleanup_errors=True) as tmp:
+        for side, (_, model) in sides.items():
+            shown = {p: listed[side][p] for p in wanted if p in listed[side]}
+            if not shown:
+                continue
+            (out / side).mkdir(parents=True, exist_ok=True)
+            pbip = _stage(reports[side], model, caches.get(side), Path(tmp).resolve() / side)
+            notes += [f"{side}: {n}" for n in _capture(port, pbip, shown, out / side)]
+            for n, page in enumerate(shown, 1):
+                rows[page][side] = str(out / side / f"{n:02d}.png")
+        for _ in range(10):  # Desktop releases its files a moment after it is closed
+            shutil.rmtree(tmp, ignore_errors=True)
+            if not Path(tmp).exists():
+                break
+            time.sleep(1)
+        else:
+            notes.append(f"could not delete the temporary copy, which contains report data: {tmp}")
+    done = list(rows.values())
+    prompts = write_prompts(out, done, reports["before"]) if baseline is not None else []
+    return {"tool": "vqs.look", "verdict": "pass", "html": str(_write_html(out, reports["after"].stem, done)),
+            "pages": done, "notes": notes,
+            **({"reader_test": {"prompts": prompts, "next": "optional: give each prompt to 3 fresh small models, save the "
+                                f"replies as answers-before-1.json, answers-after-1.json and so on in {out}, then run: "
+                                f"vqs reader {out}"}} if prompts else {}),
+            "note": "pictures for a person or agent to compare; VQS does not judge them"}
