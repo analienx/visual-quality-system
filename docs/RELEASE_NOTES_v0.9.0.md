@@ -14,7 +14,7 @@
 
 **A skill for AI agents.** `vqs agents-md FOLDER` writes the short guide to `AGENTS.md` and installs a skill for Claude Code (`.claude/skills/vqs`) and Codex (`.agents/skills/vqs`). It maps requests such as "dark mode" or "polish this" to the shortest route and says how to check the result. To have it in every project, copy that folder to your user skills folder.
 
-AI agents get the commands over MCP too: `vqs_set`, `vqs_restyle`, `vqs_fleet`, `vqs_look`, `vqs_reader` and `vqs_gate`, plus a short guide when they connect.
+**Fewer MCP tools.** The server now lists six tools instead of thirteen: `vqs_xray`, `vqs_set`, `vqs_restyle`, `vqs_fleet`, `vqs_gate` and `vqs_look`, plus a short guide when an agent connects. The repair and evidence tools still work by name. If your client needs them in the list, set `VQS_MCP_TOOLS=all` in the server configuration.
 
 **`vqs gate` can fail pull requests that passed before.** Accept a deliberate change with the `decision_id` shown on the finding.
 
@@ -35,6 +35,7 @@ AI agents get the commands over MCP too: `vqs_set`, `vqs_restyle`, `vqs_fleet`, 
 - **Reader test:** 9 blind Claude Haiku readers, 3 per version of Contoso, 19 questions written by VQS. Original and fixed copy: identical answers. Faulty copy: exactly the 3 faulty answers changed, for all 3 readers. This is one report, and its faults were known when the question types were chosen.
 - **An agent using it cold:** one Claude Sonnet run (medium effort) was asked to make Contoso look like the HR report. With only the `vqs agents-md` guide it needed three VQS commands (restyle, gate, look), 60,363 tokens and 3.5 minutes. The original stayed byte-identical. There was no comparison run without VQS.
 - **An agent with only the new skill:** a second Sonnet run got a loose request ("dark mode, our brand colours, make the pages consistent"). It chose the right route (restyle, xray, set, gate, look) and kept the original untouched. By looking at the pictures it found the gridline fault above, which no test had caught, so it was fixed before this release.
+- **Do agents choose it themselves?** Two fresh Claude Code sessions (Sonnet, medium effort) got a normal request that did not mention VQS. One had the skill installed, one only the MCP server. Both picked VQS as their first step and used the same five tools (xray, restyle, set, gate, look), in under 3 minutes and for $0.21 and $0.14 at API prices. Both kept the original untouched and passed the gate. Each opened only 2 or 3 of the 5 pictures, so the skill now asks for every page. One run each; not tested with other models, and no comparison run without VQS.
 
 ## Limits
 

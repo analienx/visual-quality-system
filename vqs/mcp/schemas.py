@@ -120,8 +120,8 @@ TOOL_SPECS: tuple[dict[str, Any], ...] = (
                                     "undo": {"type": "string"}}}},
     {"name": "vqs_restyle", "tool": "vqs.restyle",
      "description": (
-         "Recolour a whole report in one call: a themed, validated COPY from a palette name (vqs_theme "
-         "action=presets), 1-3 brand colours ('#0B5FFF,#FF7A00') or style = the path of a report whose look to copy "
+         "Recolour a whole report in one call: a themed, validated COPY from a palette name (e.g. petrol-gold; a "
+         "wrong name lists them all), 1-3 brand colours ('#0B5FFF,#FF7A00') or style = the path of a report whose look to copy "
          "(or a file from `vqs learn`). The original is never changed. "
          "gallery=true instead writes an HTML sketch of the report's layout in every palette for the person to "
          "choose from. Result: copy, open, coloursLeft, warnings to check in Power BI Desktop."),
@@ -405,6 +405,14 @@ OUTPUT_SCHEMA = {"type": "object", "additionalProperties": True,
                      "candidate": {"type": ["string", "null"]},
                      "next_actions": {"type": "array", "items": {"type": "string"}},
                      "blocked_reasons": {"type": "array", "items": {"type": "string"}}}}
+
+# What an agent sees by default. The rest stays callable; VQS_MCP_TOOLS=all lists it too.
+MAIN_TOOLS = ("vqs_xray", "vqs_set", "vqs_restyle", "vqs_fleet", "vqs_gate", "vqs_look")
+
+
+def listed_tools(everything: bool) -> list[dict[str, Any]]:
+    return [spec for spec in TOOL_SPECS if everything or spec["name"] in MAIN_TOOLS]
+
 
 _BY_NAME = {spec["name"]: spec for spec in TOOL_SPECS}
 

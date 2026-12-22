@@ -28,7 +28,7 @@ REPORT is a `.pbip`, its folder or a `*.Report` folder. Do not recolour visual b
 1. **Protect the original.** `restyle` and `fleet` write copies; put `--out` outside the project folder. `set` edits in place, so give it a copy or a committed project.
 2. **Change.** For both a new look and a clean-up: `restyle` first, then `set` on its copy.
 3. **Gate.** `vqs gate RESULT --baseline ORIGINAL --style-only`. Leave out `--style-only` only if the task was to change fields, filters, sorting, visuals or the model. Always compare with the untouched original, not with an intermediate copy.
-4. **Look**, after the last edit and never in parallel with it. `vqs look RESULT --baseline ORIGINAL` (Windows with Power BI Desktop, about 25 seconds per page, so allow several minutes). It prints where the pictures are; open them and compare before with after. Without Desktop, say that nobody has seen the pages yet.
+4. **Look**, after the last edit and never in parallel with it. `vqs look RESULT --baseline ORIGINAL` (Windows with Power BI Desktop, about 25 seconds per page, so allow several minutes). It prints where the pictures are. Open the after picture of **every** listed page, not a sample, and its before picture where something looks different. Without Desktop, say that nobody has seen the pages yet.
 5. **Report** what changed, where the copy is, every `CHECK` line and what you could not check. The person decides whether the copy replaces the original.
 
 ## Polishing a report

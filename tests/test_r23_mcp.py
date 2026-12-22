@@ -94,8 +94,9 @@ def test_array_element_types_rejected(tmp_path: Path) -> None:
     assert responses[-1].get("error", {}).get("code") == -32602
 
 
-def test_lifecycle_flow_keeps_working(tmp_path: Path) -> None:
+def test_lifecycle_flow_keeps_working(tmp_path: Path, monkeypatch) -> None:
     """Control: initialize->initialized->list->call stays green."""
+    monkeypatch.setenv("VQS_MCP_TOOLS", "all")
     responses = _run([
         _init(), _initialized(),
         {"jsonrpc": "2.0", "id": 4, "method": "tools/list"},

@@ -128,6 +128,8 @@ def test_mcp_main_path(pair, tmp_path, monkeypatch):
     valid = {"status": "valid", "errorCount": 0, "warningCount": 0, "errors": [], "warnings": [],
              "diagnostics_full": {"errors": [], "warnings": []}}
     monkeypatch.setattr("vqs.powerbi.author.mscli.validate", lambda *a, **k: valid)
+    monkeypatch.setattr("vqs.agent_edit._cli", lambda *a: {"data": {"property": {"type": "number"}}}
+                        if a[0] == "formatting" else {"data": {"expr": {"Literal": {"Value": "1D"}}}})
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "state"))
     assert KPI in _dispatch("vqs_xray", {"report_dir": str(head), "brief": True})["brief"]
     dry = _dispatch("vqs_set", {"report_dir": str(head), "apply": ["all"], "dry_run": True})

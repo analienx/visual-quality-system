@@ -199,8 +199,9 @@ The exact module and tool responsibilities—and **why** multiple components are
 
 **Prepare a full release candidate:** tell it, *"Perform VQS candidate repair, verify on real Power BI Desktop with supported controls/DAX and prepare private evidence for an independent reviewer. Don't publish or overwrite the original without explicit authorization."*
 
-VQS v0.9.0 has nineteen MCP tools. The main path is `vqs_xray`, `vqs_set`, `vqs_restyle` (or `vqs_fleet`), `vqs_gate` and `vqs_look` (with `vqs_reader`); there are also `vqs_visual_qa` for intelligent
-visual QA diagnostics and `vqs_theme` for inspect/preview/apply/audit.
+The VQS v0.9.0 MCP server lists six tools: `vqs_xray`, `vqs_set`, `vqs_restyle`, `vqs_fleet`, `vqs_gate` and `vqs_look`.
+The other thirteen (candidate repair, evidence, `vqs_visual_qa`, `vqs_theme`, `vqs_reader`) still answer when called by name;
+set the environment variable `VQS_MCP_TOOLS=all` in the server configuration to list them too.
 Theme apply requires an explicit disposable candidate; older agents retain
 the legacy full text-envelope handshake. `vqs_promote` remains a separate,
 explicit owner-authorized operation.

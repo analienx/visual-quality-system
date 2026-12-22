@@ -9,12 +9,13 @@ traffic goes to stdout; nothing is ever logged there. Tool verdicts
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
 
 from vqs import __version__
-from vqs.mcp.schemas import OUTPUT_SCHEMA, TOOL_SPECS, validate_call
+from vqs.mcp.schemas import OUTPUT_SCHEMA, listed_tools, validate_call
 
 PROTOCOL_VERSION = "2024-11-05"
 LEGACY_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
@@ -33,10 +34,9 @@ Work on a copy or a committed project, never the only original. The usual path:
    For a recolour, dark mode, brand colours or "make it look like report X" (style) use vqs_restyle once
    instead of editing visuals; vqs_fleet does a whole folder.
 3. vqs_gate against the original (style_only=true if only styling should change).
-4. vqs_look with the original as baseline (Windows): open the pictures and compare page by page.
-   Optional: have fresh small models answer its reader prompts, then vqs_reader.
+4. vqs_look with the original as baseline (Windows): open the after picture of every page, not a sample, and compare.
 Show "blocked" reasons and warnings to the person; never promote or overwrite on your own.
-The other tools are the slower candidate-repair workflow (vqs_run mode=repair) and its evidence."""
+The slower candidate-repair workflow (vqs_run and its evidence tools) is listed with VQS_MCP_TOOLS=all."""
 
 
 def _dispatch(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -447,7 +447,7 @@ def handle_message(message: Any,
                    "inputSchema": spec["inputSchema"],
                    **({"outputSchema": spec.get("outputSchema", OUTPUT_SCHEMA)}
                       if include_output else {})}
-                  for spec in TOOL_SPECS]
+                  for spec in listed_tools(os.environ.get("VQS_MCP_TOOLS") == "all")]
         result: dict[str, Any] = {"tools": listed}
         if modern:
             result.update(resultType="complete", ttlMs=300000,
