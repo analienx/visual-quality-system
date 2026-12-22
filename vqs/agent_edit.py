@@ -32,8 +32,15 @@ vqs set edits REPORT in place: run it on a working copy or a committed project, 
    e.g. "p1_kpi1 labels.labelPrecision=1" "p3_kpi1 border.radius=8" "p2_hubs padding.top=8"
    (PAGE/VISUAL if a name repeats; a wrong property name prints the valid ones).
 Recolour the whole report (theme, dark mode, brand colours) with one command, not per visual:
-   vqs restyle REPORT --palette NAME|--brand "#0B5FFF" [--mode dark] [--out DIR] writes a themed copy
+   vqs restyle REPORT --palette NAME|--brand "#0B5FFF"|--style OTHER_REPORT [--mode dark] [--out DIR]
+   (--style copies the look of OTHER_REPORT; vqs fleet FOLDER does every report) writes a themed copy
    (DIR must be outside the project folder) and prints what it changed, left alone and validated.
+4. Check the result: vqs gate RESULT --baseline ORIGINAL --style-only fails on new inconsistencies, lost
+   warning colours, colour scales that contradict the text, and changed fields, filters, sorting or model.
+   (Leave out --style-only if the task was to change those.)
+   Then look, because files do not show what a reader sees: vqs look RESULT --baseline ORIGINAL (Windows,
+   Power BI Desktop) writes pictures of the changed pages, before and after. Open and compare them.
+   Warning colours must still stand out and texts such as "darker = higher" must still be true.
 Values: labelDisplayUnits = unit divisor (1000 thousands, 1000000 millions); labelPrecision = decimals;
 columnAdjustment fitToContent|growToFit|fixedWidth; gridlineStyle solid|dashed|dotted; radius/padding px.
 Every set run is all-or-nothing and prints its own proof: old -> new per edit, the changed files, that
@@ -143,7 +150,11 @@ def _drift_edits(dimension: str, usual: Any, rows: list[dict]) -> list[str]:
     else:
         if want not in ("solid", "dashed", "dotted"):
             return []  # theme default cannot be written back as a value
-        assigns = [("valueAxis.gridlineStyle", want)]
+        looks = [{k: _literal(v) for k, v in (r.get("look") or {}).items()} for r in rows
+                 if r["dimension"] == dimension and r["value"] == want]
+        look = max(looks, key=looks.count, default={})
+        assigns = [("valueAxis.gridlineStyle", want),
+                   *((f"valueAxis.{k}", v) for k, v in look.items() if v and v != "(expression)")]
     return [f"{r['page']}/{r['visual']} {prop}={value}"
             for r in rows if r["dimension"] == dimension and r["value"] != want
             and not (dimension == "chart_gridline_style" and r["value"] == "hidden")  # hidden on purpose
@@ -420,6 +431,25 @@ def write_guide(folder: str | Path) -> Path:
         if "<!-- vqs:start -->" in text else (text + ("\n" if text and not text.endswith("\n") else "") + block)
     path.write_text(text, encoding="utf-8")
     return path
+
+
+SKILL_DIRS = (".claude/skills/vqs", ".agents/skills/vqs")  # Claude Code; Codex and other agents
+_SKILL_MARK = "<!-- vqs:skill"
+
+
+def write_skill(folder: str | Path) -> list[str]:
+    """Install the packaged skill for agents working in folder; somebody else's file is never replaced."""
+    skill = (Path(__file__).parent / "agent_skill" / "SKILL.md").read_text(encoding="utf-8")
+    lines = []
+    for name in SKILL_DIRS:
+        path = Path(folder) / name / "SKILL.md"
+        if path.exists() and _SKILL_MARK not in path.read_text(encoding="utf-8", errors="replace"):
+            lines.append(f"kept {path}: not written by vqs")
+            continue
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(skill, encoding="utf-8")
+        lines.append(f"wrote {path}")
+    return lines
 
 
 def _title(doc: dict) -> str:

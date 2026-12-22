@@ -1,6 +1,6 @@
 # VQS documentation
 
-Choose a path based on what you want to do. The **latest release (v0.8.0)** adds [`vqs restyle`](CLI.md#restyle-a-report): a themed, validated copy from a palette or your brand colours. v0.7.0 added the agent quick path (`vqs xray --brief`, all-or-nothing `vqs set` with proof and undo, `vqs agents-md`) and a `vqs gate` that fails on new whole-report consistency findings, alongside `vqs design`, visual QA and the candidate-repair workflow. [Release notes](RELEASE_NOTES_v0.8.0.md) · [Release history](RELEASES.md) · [Download](https://github.com/analienx/visual-quality-system/releases/tag/v0.8.0) · [SHA-256 checksums](https://github.com/analienx/visual-quality-system/releases/download/v0.8.0/SHA256SUMS)
+Choose a path based on what you want to do. The **latest release (v0.9.0)** adds [`vqs restyle`](CLI.md#restyle-a-report): a themed, validated copy from a palette or your brand colours; v0.9.0 keeps map scales, target lines and subtitles true to the original. v0.7.0 added the agent quick path (`vqs xray --brief`, all-or-nothing `vqs set` with proof and undo, `vqs agents-md`) and a `vqs gate` that fails on new whole-report consistency findings, alongside `vqs design`, visual QA and the candidate-repair workflow. [Release notes](RELEASE_NOTES_v0.9.0.md) · [Release history](RELEASES.md) · [Download](https://github.com/analienx/visual-quality-system/releases/tag/v0.9.0) · [SHA-256 checksums](https://github.com/analienx/visual-quality-system/releases/download/v0.9.0/SHA256SUMS)
 
 <a id="start-here"></a>
 <a id="the-everyday-loop"></a>

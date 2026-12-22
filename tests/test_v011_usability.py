@@ -85,7 +85,7 @@ def test_modern_stateless_discovery_and_tool_list():
     tools = handle_message(_modern("tools/list", 2), None)["result"]
     assert tools["resultType"] == "complete"
     assert tools["cacheScope"] == "public"
-    assert any(x["name"] == "vqs_theme" for x in tools["tools"])
+    assert any(x["name"] == "vqs_restyle" for x in tools["tools"])
     assert all("outputSchema" in x for x in tools["tools"])
 
 

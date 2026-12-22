@@ -119,7 +119,8 @@ def test_preflight_has_distinct_reason_and_never_invents_a_receipt(tmp_path, cap
         "reason_code"] == "preflight_blocked"
 
 
-def test_modern_mcp_preflight_and_schema_are_consistent(tmp_path):
+def test_modern_mcp_preflight_and_schema_are_consistent(tmp_path, monkeypatch):
+    monkeypatch.setenv("VQS_MCP_TOOLS", "all")
     invalid = tmp_path / "invalid.json"
     invalid.write_text("{", encoding="utf-8")
     meta = {server.VERSION_META: server.MODERN_VERSION,

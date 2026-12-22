@@ -9,12 +9,13 @@ traffic goes to stdout; nothing is ever logged there. Tool verdicts
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
 
 from vqs import __version__
-from vqs.mcp.schemas import OUTPUT_SCHEMA, TOOL_SPECS, validate_call
+from vqs.mcp.schemas import OUTPUT_SCHEMA, listed_tools, validate_call
 
 PROTOCOL_VERSION = "2024-11-05"
 LEGACY_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
@@ -24,6 +25,18 @@ VERSION_META = "io.modelcontextprotocol/protocolVersion"
 CAPABILITIES_META = "io.modelcontextprotocol/clientCapabilities"
 SERVER_META = "io.modelcontextprotocol/serverInfo"
 SERVER_NAME = "vqs-mcp"
+_VERDICTS = {0: "pass", 1: "fail", 2: "blocked"}
+# Clients put this in front of the model, so MCP agents need no AGENTS.md setup.
+INSTRUCTIONS = """VQS improves how Power BI reports (PBIR, .pbip) look and checks that a change did no harm.
+Work on a copy or a committed project, never the only original. The usual path:
+1. vqs_xray brief=true: every visual with its current formatting, and what is inconsistent.
+2. vqs_set apply=["all"] dry_run=true, then without dry_run: the exact fixes; or your own edits.
+   For a recolour, dark mode, brand colours or "make it look like report X" (style) use vqs_restyle once
+   instead of editing visuals; vqs_fleet does a whole folder.
+3. vqs_gate against the original (style_only=true if only styling should change).
+4. vqs_look with the original as baseline (Windows): open the after picture of every page, not a sample, and compare.
+Show "blocked" reasons and warnings to the person; never promote or overwrite on your own.
+The slower candidate-repair workflow (vqs_run and its evidence tools) is listed with VQS_MCP_TOOLS=all."""
 
 
 def _dispatch(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -180,6 +193,58 @@ def _dispatch_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             except ValueError as exc:
                 return pipeline.blocked_envelope("vqs.run", [str(exc)])
         return run_workflow(config=config, **run_params)
+    if name == "vqs_restyle":
+        from vqs.restyle import default_out, request
+        from vqs.restyle_gallery import write_gallery
+
+        out = Path(arguments["out"]) if arguments.get("out") else None
+        try:
+            if arguments.get("gallery"):
+                return {"tool": "vqs.restyle", "verdict": "pass", "note": "layout sketch, not a Power BI render",
+                        "gallery": str(write_gallery(Path(arguments["report_dir"]), out or default_out(), None))}
+            result = request(arguments["report_dir"], palette=arguments.get("palette"),
+                             brand=arguments.get("brand"), mode=arguments.get("mode"),
+                             style=arguments.get("style"), out=out)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            return pipeline.blocked_envelope("vqs.restyle", [str(exc)])
+        return {"tool": "vqs.restyle", "verdict": _VERDICTS[result["exit"]], **result}
+    if name == "vqs_set":
+        from vqs.agent_edit import set_properties, undo
+
+        report, edits, apply = arguments["report_dir"], arguments.get("edits") or [], arguments.get("apply") or []
+        if arguments.get("undo"):
+            lines, code = undo(report, arguments["undo"])
+        elif not edits and not apply:
+            return pipeline.blocked_envelope("vqs.set", ["give edits, apply or undo"])
+        else:
+            lines, code = set_properties(report, edits, apply=apply, pages=arguments.get("pages"),
+                                         dry_run=arguments.get("dry_run", False))
+        return {"tool": "vqs.set", "verdict": _VERDICTS[code], "lines": lines}
+    if name == "vqs_gate":
+        from vqs import gate
+
+        return gate.compact(gate.run(arguments["report_dir"], baseline=Path(arguments["baseline"]),
+                                     style_only=arguments.get("style_only", False), style=arguments.get("style")))
+    if name in ("vqs_fleet", "vqs_look", "vqs_reader"):
+        from vqs import fleet, look, reader
+
+        out = Path(arguments["out"]) if arguments.get("out") else None
+        try:
+            if name == "vqs_reader":
+                return reader.compare(arguments["folder"])
+            if name == "vqs_look":
+                return look.look(arguments["report_dir"], arguments.get("baseline"), out, arguments.get("pages"))
+            result = fleet.fleet(arguments["folder"], out, **{k: arguments.get(k) for k in ("palette", "brand", "mode", "style")})
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            return pipeline.blocked_envelope(name.replace("_", "."), [str(exc)])
+        return {"verdict": {**_VERDICTS, 1: "needs_review"}[result["exit"]], **fleet.exceptions(result)}
+    if name == "vqs_xray" and arguments.get("brief"):
+        from vqs.agent_edit import brief
+
+        try:
+            return {"tool": "vqs.xray", "verdict": "pass", "brief": brief(arguments["report_dir"])}
+        except ValueError as exc:
+            return pipeline.blocked_envelope("vqs.xray", [str(exc)])
     if name == "vqs_xray":
         from vqs.xray import xray_report
 
@@ -311,9 +376,7 @@ def handle_message(message: Any,
                 "result": {"resultType": "complete",
                            "supportedVersions": list(SUPPORTED_VERSIONS),
                            "capabilities": {"tools": {}},
-                           "instructions": ("Use vqs_run mode=repair for supported safe "
-                                            "candidates. Never auto-promote; inspect "
-                                            "blocked reasons and source provenance."),
+                           "instructions": INSTRUCTIONS,
                            "ttlMs": 300000, "cacheScope": "public",
                            "_meta": {SERVER_META: _server_identity()}}}
     if modern and modern_error is not None:
@@ -362,6 +425,7 @@ def handle_message(message: Any,
         return {"jsonrpc": "2.0", "id": request_id,
                 "result": {"protocolVersion": version,
                            "capabilities": {"tools": {}},
+                           "instructions": INSTRUCTIONS,
                            "serverInfo": {"name": SERVER_NAME,
                                           "version": __version__}}}
     if (method in ("tools/list", "tools/call")
@@ -383,7 +447,7 @@ def handle_message(message: Any,
                    "inputSchema": spec["inputSchema"],
                    **({"outputSchema": spec.get("outputSchema", OUTPUT_SCHEMA)}
                       if include_output else {})}
-                  for spec in TOOL_SPECS]
+                  for spec in listed_tools(os.environ.get("VQS_MCP_TOOLS") == "all")]
         result: dict[str, Any] = {"tools": listed}
         if modern:
             result.update(resultType="complete", ttlMs=300000,

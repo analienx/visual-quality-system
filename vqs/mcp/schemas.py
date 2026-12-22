@@ -106,7 +106,62 @@ RUN_SUMMARY_OUTPUT_SCHEMA: dict[str, Any] = {
     },
 }
 
+_STRINGS = {"type": "array", "items": {"type": "string"}}
 TOOL_SPECS: tuple[dict[str, Any], ...] = (
+    {"name": "vqs_set", "tool": "vqs.set",
+     "description": (
+         "Edit formatting in report_dir IN PLACE (use a working copy), many edits per call, all-or-nothing, "
+         "with proof, Microsoft validation and an undo path in the result. edits: 'VISUAL object.property=value', "
+         "e.g. 'p1_kpi1 labels.labelPrecision=1' (PAGE/VISUAL if a name repeats). apply: ['all'] or rule names "
+         "from vqs_xray brief. pages: name prefixes for apply. undo: the undo path of an earlier call."),
+     "inputSchema": {"type": "object", "additionalProperties": False, "required": ["report_dir"],
+                     "properties": {"report_dir": {"type": "string"}, "edits": _STRINGS, "apply": _STRINGS,
+                                    "pages": _STRINGS, "dry_run": {"type": "boolean"},
+                                    "undo": {"type": "string"}}}},
+    {"name": "vqs_restyle", "tool": "vqs.restyle",
+     "description": (
+         "Recolour a whole report in one call: a themed, validated COPY from a palette name (e.g. petrol-gold; a "
+         "wrong name lists them all), 1-3 brand colours ('#0B5FFF,#FF7A00') or style = the path of a report whose look to copy "
+         "(or a file from `vqs learn`). The original is never changed. "
+         "gallery=true instead writes an HTML sketch of the report's layout in every palette for the person to "
+         "choose from. Result: copy, open, coloursLeft, warnings to check in Power BI Desktop."),
+     "inputSchema": {"type": "object", "additionalProperties": False, "required": ["report_dir"],
+                     "properties": {"report_dir": {"type": "string"}, "palette": {"type": "string"},
+                                    "brand": {"type": "string"}, "style": {"type": "string"},
+                                    "mode": {"type": "string", "enum": ["light", "dark"]},
+                                    "out": {"type": "string"}, "gallery": {"type": "boolean"}}}},
+    {"name": "vqs_fleet", "tool": "vqs.fleet",
+     "description": (
+         "vqs_restyle for every report under a folder: checked copies in out, and only the exceptions a person has "
+         "to look at in the result. About 4 seconds per report."),
+     "inputSchema": {"type": "object", "additionalProperties": False, "required": ["folder"],
+                     "properties": {"folder": {"type": "string"}, "palette": {"type": "string"},
+                                    "brand": {"type": "string"}, "style": {"type": "string"},
+                                    "mode": {"type": "string", "enum": ["light", "dark"]},
+                                    "out": {"type": "string"}}}},
+    {"name": "vqs_look", "tool": "vqs.look",
+     "description": (
+         "See the report: renders pages in Power BI Desktop and returns cropped pictures, before and after when "
+         "baseline is given (then only changed pages). Windows only, about 12 seconds per picture. Works on "
+         "temporary copies. Open the pictures and compare them; VQS does not judge them."),
+     "inputSchema": {"type": "object", "additionalProperties": False, "required": ["report_dir"],
+                     "properties": {"report_dir": {"type": "string"}, "baseline": {"type": "string"},
+                                    "pages": _STRINGS, "out": {"type": "string"}}}},
+    {"name": "vqs_reader", "tool": "vqs.reader",
+     "description": (
+         "After vqs_look: compares what small models read on the pages before and after, from the answers-before-*.json "
+         "and answers-after-*.json files saved in its folder. A changed answer means the page now says something else."),
+     "inputSchema": {"type": "object", "additionalProperties": False, "required": ["folder"],
+                     "properties": {"folder": {"type": "string"}}}},
+    {"name": "vqs_gate", "tool": "vqs.gate",
+     "description": (
+         "Did a change make the report worse? Read-only comparison of report_dir with the original (baseline). "
+         "Fails on new consistency problems, lost or unreadable red/amber/green signals and colour scales that "
+         "contradict the page text; meaning.notes lists changed fields, filters, sorting, visuals and model. "
+         "style_only=true fails on those too. style = a report or `vqs learn` file whose colours are allowed."),
+     "inputSchema": {"type": "object", "additionalProperties": False, "required": ["report_dir", "baseline"],
+                     "properties": {"report_dir": {"type": "string"}, "baseline": {"type": "string"},
+                                    "style_only": {"type": "boolean"}, "style": {"type": "string"}}}},
     {"name": "vqs_inspect", "tool": "vqs.inspect",
      "description": "Measure check-ready facts for a PBIR report.",
      "inputSchema": {
@@ -292,12 +347,14 @@ TOOL_SPECS: tuple[dict[str, Any], ...] = (
          "observations, spacing audit, and optional baseline changed_pages diff (including referenced model "
          "changes) for targeted Desktop recapture. findings[] gives each issue a stable id and, where "
          "the correct value is certain, an exact JSON-pointer fix to apply to your own working copy; "
-         "rerun xray, then gate against the original. Static only: no_static_alerts never implies good design."
+         "rerun xray, then gate against the original. Static only: no_static_alerts never implies good design. "
+         "Start with brief=true: one short text with every visual, its current formatting and the findings."
      ),
      "inputSchema": {
          "type": "object",
          "properties": {
              "report_dir": {"type": "string"},
+             "brief": {"type": "boolean"},
              "baseline": {"type": ["string", "null"]}},
          "required": ["report_dir"],
          "additionalProperties": False}},
@@ -348,6 +405,14 @@ OUTPUT_SCHEMA = {"type": "object", "additionalProperties": True,
                      "candidate": {"type": ["string", "null"]},
                      "next_actions": {"type": "array", "items": {"type": "string"}},
                      "blocked_reasons": {"type": "array", "items": {"type": "string"}}}}
+
+# What an agent sees by default. The rest stays callable; VQS_MCP_TOOLS=all lists it too.
+MAIN_TOOLS = ("vqs_xray", "vqs_set", "vqs_restyle", "vqs_fleet", "vqs_gate", "vqs_look")
+
+
+def listed_tools(everything: bool) -> list[dict[str, Any]]:
+    return [spec for spec in TOOL_SPECS if everything or spec["name"] in MAIN_TOOLS]
+
 
 _BY_NAME = {spec["name"]: spec for spec in TOOL_SPECS}
 

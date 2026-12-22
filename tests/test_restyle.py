@@ -259,7 +259,7 @@ def test_red_kpis_stand_out_from_cards_without_their_own_colour(tmp_path, capsys
     for name in ("bad1", "bad2"):
         _kpi(report, name, "#BE123C")
     assert _run(report, tmp_path / "out", "--mode", "dark") == 0
-    assert capsys.readouterr().out.count("Status colour kept") == 2
+    assert capsys.readouterr().out.count("Meaning kept") == 2
 
 
 def test_red_kpi_that_stands_out_stays_red(tmp_path, capsys, fake_ms):
@@ -273,7 +273,7 @@ def test_red_kpi_that_stands_out_stays_red(tmp_path, capsys, fake_ms):
     assert _run(report, tmp_path / "out", "--mode", "dark") == 0
     dark, red = load_palette("dark", None), _kpi_color(tmp_path, "bad").strip("'")
     assert int(red[1:3], 16) > 1.5 * int(red[3:5], 16) and contrast_ratio(red, dark["surface"]) >= 4.5
-    assert f"Status colour kept: Page T1 / bad #BE123C -> {red}" in capsys.readouterr().out
+    assert f"Meaning kept: Page T1 / bad #BE123C -> {red}" in capsys.readouterr().out
     for name in ("k0", "brandblue"):
         assert _kpi_color(tmp_path, name).strip("'") == dark["foreground"]
     assert audit_candidate(tmp_path / "out")["integrityStatus"] == "pass"
@@ -284,8 +284,95 @@ def test_red_on_most_kpis_is_old_styling_and_is_replaced(tmp_path, capsys, fake_
     for i in range(6):
         _kpi(report, f"r{i}", "#BE123C")
     assert _run(report, tmp_path / "out", "--mode", "dark") == 0
-    assert "Status colour kept" not in capsys.readouterr().out
+    assert "Meaning kept" not in capsys.readouterr().out
     assert _kpi_color(tmp_path, "r0") != "'#BE123C'"
+
+
+def _edit(report, visual, change, page="T1"):
+    path = report / "definition" / "pages" / page / "visuals" / visual / "visual.json"
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    change(doc["visual"])
+    path.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+
+
+def _restyled(tmp_path, visual, out="out"):
+    path = tmp_path / out / "Demo.Report" / "definition" / "pages" / "T1" / "visuals" / visual / "visual.json"
+    return json.loads(path.read_text(encoding="utf-8"))["visual"]
+
+
+def _map(report, low, high, title):
+    _add(report, "T1", "map", "shapeMap")
+    stops = {k: {"color": {"Literal": {"Value": f"'{c}'"}}} for k, c in (("min", low), ("max", high))}
+
+    def change(visual):
+        visual.setdefault("objects", {})["dataPoint"] = [{"properties": {"fill": {"solid": {"color": {"expr": {
+            "FillRule": {"FillRule": {"linearGradient2": stops}}}}}}}}]
+        visual["visualContainerObjects"] = {"title": [{"properties": {"text": _lit(f"'{title}'")}}]}
+    _edit(report, "map", change)
+
+
+def _scale(tmp_path):
+    rule = _restyled(tmp_path, "map")["objects"]["dataPoint"][0]["properties"]["fill"]["solid"]["color"]["expr"]
+    stops = rule["FillRule"]["FillRule"]["linearGradient2"]
+    return [stops[k]["color"]["Literal"]["Value"].strip("'") for k in ("min", "max")]
+
+
+@pytest.mark.parametrize("extra", [["--mode", "dark"], ["--mode", "dark", "--brand", "#0B5FFF,#FF7A00"]])
+def test_map_that_says_darker_is_higher_stays_true(tmp_path, capsys, fake_ms, extra):
+    from vqs.theme import contrast_ratio, load_palette
+
+    report = build_report(tmp_path)
+    _map(report, "#DCE8FC", "#1F56BB", "Sales · darker = higher")
+    assert _run(report, tmp_path / "out", *extra) == 0
+    low, high = _scale(tmp_path)
+    assert contrast_ratio(high, "#000000") * 1.5 < contrast_ratio(low, "#000000")  # still darker = higher
+    assert contrast_ratio(high, load_palette("dark", None)["surface"]) >= 3.0  # and the top value is visible
+    assert "colour scale is reversed" not in capsys.readouterr().out
+    assert audit_candidate(tmp_path / "out")["integrityStatus"] == "pass"
+
+
+def test_reversed_scale_without_a_description_is_reported(tmp_path, capsys, fake_ms):
+    report = build_report(tmp_path)
+    _map(report, "#DCE8FC", "#1F56BB", "Sales")
+    assert _run(report, tmp_path / "out", "--mode", "dark") == 0
+    assert "Page T1 / map: the colour scale is reversed, higher values are now lighter" in capsys.readouterr().out
+
+
+def test_scale_that_keeps_its_direction_is_not_reported(tmp_path, capsys, fake_ms):
+    report = build_report(tmp_path)
+    _map(report, "#DCE8FC", "#1F56BB", "Sales · darker = higher")
+    assert _run(report, tmp_path / "out", "--mode", "light") == 0
+    assert "map" not in capsys.readouterr().out
+
+
+def test_target_line_and_muted_text_keep_their_meaning(tmp_path, capsys, fake_ms):
+    from vqs.theme import contrast_ratio, load_palette
+
+    report = build_report(tmp_path)
+    _add(report, "T1", "goal", "barChart")
+    _edit(report, "goal", lambda v: v.setdefault("objects", {}).update(xAxisReferenceLine=[{"properties": {
+        "lineColor": {"solid": {"color": _lit("'#D97706'")}},
+        "dataLabelColor": {"solid": {"color": _lit("'#92400E'")}}}}], yAxisReferenceLine=[{"properties": {
+            "lineColor": {"solid": {"color": _lit("'#808080'")}}}}]))  # negative control: a neutral line
+    _add(report, "T1", "head", "textbox")
+    colours = ["#101828", "#52617A", "#1F56BB", "#FFFFFF"]  # title, subtitle, blue heading, text on a banner
+    _edit(report, "head", lambda v: v.setdefault("objects", {}).update(general=[{"properties": {"paragraphs": [
+        {"textRuns": [{"value": "x", "textStyle": {"color": c}}]} for c in colours]}}]))
+    assert _run(report, tmp_path / "out", "--mode", "dark") == 0
+    dark = load_palette("dark", None)
+    objects = _restyled(tmp_path, "goal")["objects"]
+
+    def colour(axis, prop):
+        return objects[axis][0]["properties"][prop]["solid"]["color"]["expr"]["Literal"]["Value"].strip("'")
+
+    assert rs._is_status(colour("xAxisReferenceLine", "lineColor"))
+    assert rs._is_status(colour("xAxisReferenceLine", "dataLabelColor"))
+    assert contrast_ratio(colour("xAxisReferenceLine", "dataLabelColor"), dark["surface"]) >= 4.5
+    assert colour("yAxisReferenceLine", "lineColor") == dark["outline"]
+    runs = [p["textRuns"][0]["textStyle"]["color"]
+            for p in _restyled(tmp_path, "head")["objects"]["general"][0]["properties"]["paragraphs"]]
+    assert runs == [dark["foreground"], dark["mutedForeground"], dark["foreground"], dark["foreground"]]
+    assert audit_candidate(tmp_path / "out")["integrityStatus"] == "pass"
 
 
 def test_out_inside_the_project_says_what_to_do(tmp_path, capsys, fake_ms):

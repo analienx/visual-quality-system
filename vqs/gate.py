@@ -626,9 +626,14 @@ def github_annotations(result: dict[str, Any], root: Path) -> list[str]:
 
 
 def run(head: str, *, baseline: Path | None = None, model: str | None = None,
-        decisions: Any = None, config: dict[str, Any] | None = None
-        ) -> dict[str, Any]:
-    """Full gate: verdict pass (nothing new), fail (new items) or blocked."""
+        decisions: Any = None, config: dict[str, Any] | None = None,
+        style_only: bool = False, style: str | Path | None = None) -> dict[str, Any]:
+    """Full gate: verdict pass (nothing new), fail (new items) or blocked.
+
+    Against a baseline report the change's meaning is checked too; ``style_only`` also fails on
+    changed fields, filters, sorting, visuals or model, for work that should only change styling.
+    ``style`` (from ``vqs learn``) fails colours outside the house style, or only new ones with a baseline.
+    """
     from vqs.repair.decisions import load as load_answers
 
     waived: list[str] = []
@@ -652,6 +657,31 @@ def run(head: str, *, baseline: Path | None = None, model: str | None = None,
         if base_eval["status"] != "ok":
             return {"tool": "vqs.gate", "verdict": "blocked",
                     "reason": "baseline: " + base_eval["reason"]}
+    meaning: dict[str, Any] = {"status": "not_checked", "notes": [],
+                               "reason": "needs a baseline report, not a stored JSON or no baseline"}
+    if base_eval is not None and "verdict" in base_eval:
+        try:
+            meaning = _meaning(head, model, head_eval, str(baseline), base_eval, style_only)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+            return {"tool": "vqs.gate", "verdict": "blocked", "reason": f"meaning check: {exc}"}
+    elif style_only:
+        return {"tool": "vqs.gate", "verdict": "blocked", "reason": "style-only " + meaning["reason"]}
+    if style is not None:
+        from vqs.learn import load_style, off_style
+
+        try:
+            house = load_style(style)
+            if base_eval is not None and "verdict" not in base_eval:
+                raise ValueError("needs a baseline report, not a stored JSON")
+            for side in (head_eval, base_eval):
+                if side is not None:
+                    side["items"] += [{
+                        "subject": ":".join(filter(None, ("style.off_style_colour", f["page"], f["visual"], f["colour"]))),
+                        "check": "style.off_style_colour", "status": "fail", "page": f["page"], "visual": f["visual"],
+                        "message": f"{f['colour']} ({f['role'] or 'colour'}) is not in the house style of "
+                                   f"{house.get('learnedFrom')}"} for f in off_style(side["report"], house)]
+        except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+            return {"tool": "vqs.gate", "verdict": "blocked", "reason": f"style check: {exc}"}
     # Waivers name decision ids bound to a reviewed revision; map them to
     # subjects through that revision's own decisions so stale ids do nothing.
     head_matched = _waived_subjects(head_eval, waived, waiver_source)
@@ -682,6 +712,7 @@ def run(head: str, *, baseline: Path | None = None, model: str | None = None,
             "source_sha256": head_eval["source_sha256"],
             "policy": head_eval["policy"], "geometry": head_eval["geometry"],
             "baseline": (base_eval or {}).get("report"),
+            "meaning": meaning,
             "head_verdict": head_eval["verdict"],
             "counts": {key: len(result[key]) for key in
                        ("new", "unchanged", "waived", "fixed")},
@@ -689,6 +720,38 @@ def run(head: str, *, baseline: Path | None = None, model: str | None = None,
             "unmatched_waivers": stale,
             "note": ("static source gate; not native Desktop, G2/G4 or G6 "
                      "acceptance")}
+
+
+def _meaning(head: str, model: str | None, head_eval: dict[str, Any], base: str,
+             base_eval: dict[str, Any], style_only: bool) -> dict[str, Any]:
+    """Add meaning problems to the head's items (so waivers apply); return the notes."""
+    from vqs.meaning import compare as compare_meaning
+    from vqs.source_paths import resolve_project_input
+
+    found = compare_meaning(base_eval["report"], head_eval["report"],
+                            resolve_project_input(base, None)[1], resolve_project_input(head, model)[1])
+    # Units and decimals are styling: worth a note, but never a style-only failure.
+    kept = [n for n in found["notes"] if not style_only or n["rule"] == "number_format_changed"]
+    failing = found["problems"] + [n for n in found["notes"] if n not in kept]
+    head_eval["items"] += [{
+        "subject": ":".join(filter(None, (f"meaning.{f['rule']}", f["page"], f["visual"]))),
+        "check": f"meaning.{f['rule']}", "status": "fail", "page": f["page"], "visual": f["visual"],
+        "message": f"meaning.{f['rule']}: {f['message']}"[:600]} for f in failing]
+    return {"status": "checked", "notes": [n["message"] for n in kept]}
+
+
+def compact(result: dict[str, Any], limit: int = 50) -> dict[str, Any]:
+    """The short result people and agents read."""
+    out = {key: result[key] for key in ("tool", "verdict", "reason", "report", "baseline",
+                                        "counts", "unmatched_waivers", "note") if key in result}
+    if "meaning" in result:
+        notes = result["meaning"]["notes"]
+        out["meaning"] = {**result["meaning"], "notes": notes[:limit], "notes_total": len(notes)}
+    out["new"] = [{key: item[key] for key in (
+        "check", "subject", "message", "classification", "before", "after", "decision_id")
+        if key in item} for item in result.get("new", [])][:limit]
+    out["fixed"] = result.get("fixed", [])[:limit]
+    return out
 
 
 def _waived_subjects(evaluated: dict[str, Any], waived: list[str],

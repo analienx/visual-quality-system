@@ -201,6 +201,8 @@ def palette_contrast_check(palette: dict[str, Any]) -> list[dict[str, Any]]:
     """Fail-closed WCAG self-check; unknown colors are violations."""
     violations: list[dict[str, Any]] = []
     for fg_role, bg_role, minimum, kind in _CONTRAST_PAIRS:
+        if kind == "control" and palette.get("learned") is True:
+            continue  # a learned report's faint card borders are its style; text still has to be readable
         fg = palette.get(fg_role)
         bg = palette.get(bg_role)
         if not _valid_hex(fg) or not _valid_hex(bg):
@@ -1537,6 +1539,8 @@ def compile_theme(palette: dict[str, Any], mode: str,
                   theme_name: str) -> dict[str, Any]:
     """Compile the native registered theme for ``mode``."""
     p = palette
+    fonts = {"title": "Segoe UI", "header": "Segoe UI Semibold", "label": "Segoe UI",
+             "callout": "Segoe UI Semibold", **p.get("fonts", {})}
     slicer_style = {
         "items": [{"background": _solid(str(p["slicerBackground"])),
                    "fontColor": _solid(str(p["slicerForeground"]))}],
@@ -1572,13 +1576,13 @@ def compile_theme(palette: dict[str, Any], mode: str,
         "maximum": str(p["gradientMax"]), "center": str(p["gradientCenter"]),
         "minimum": str(p["gradientMin"]),
         "textClasses": {
-            "title": {"fontFace": "Segoe UI", "fontSize": 16,
+            "title": {"fontFace": fonts["title"], "fontSize": 16,
                       "color": str(p["foreground"]), "fontWeight": "bold"},
-            "header": {"fontFace": "Segoe UI Semibold", "fontSize": 12,
+            "header": {"fontFace": fonts["header"], "fontSize": 12,
                        "color": str(p["foreground"]), "fontWeight": "bold"},
-            "label": {"fontFace": "Segoe UI", "fontSize": 10,
+            "label": {"fontFace": fonts["label"], "fontSize": 10,
                       "color": str(p["mutedForeground"])},
-            "callout": {"fontFace": "Segoe UI Semibold", "fontSize": 28,
+            "callout": {"fontFace": fonts["callout"], "fontSize": 28,
                         "color": str(p["foreground"]), "fontWeight": "bold"},
         },
         "visualStyles": {

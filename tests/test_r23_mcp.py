@@ -94,8 +94,9 @@ def test_array_element_types_rejected(tmp_path: Path) -> None:
     assert responses[-1].get("error", {}).get("code") == -32602
 
 
-def test_lifecycle_flow_keeps_working(tmp_path: Path) -> None:
+def test_lifecycle_flow_keeps_working(tmp_path: Path, monkeypatch) -> None:
     """Control: initialize->initialized->list->call stays green."""
+    monkeypatch.setenv("VQS_MCP_TOOLS", "all")
     responses = _run([
         _init(), _initialized(),
         {"jsonrpc": "2.0", "id": 4, "method": "tools/list"},
@@ -109,7 +110,8 @@ def test_lifecycle_flow_keeps_working(tmp_path: Path) -> None:
     assert {spec["name"] for spec in listed} == {
         "vqs_inspect", "vqs_review", "vqs_propose",
         "vqs_repair", "vqs_verify", "vqs_verify_runtime", "vqs_promote", "vqs_run_status", "vqs_run", "vqs_theme",
-        "vqs_visual_qa", "vqs_design", "vqs_xray"}
+        "vqs_visual_qa", "vqs_design", "vqs_xray", "vqs_set", "vqs_restyle", "vqs_gate",
+        "vqs_fleet", "vqs_look", "vqs_reader"}
     assert "error" not in responses[2]
     envelope = json.loads(responses[2]["result"]["content"][0]["text"])
     assert envelope["verdict"] == "blocked"

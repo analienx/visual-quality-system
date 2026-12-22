@@ -135,6 +135,6 @@ def test_installed_mcp_documented_handshake_flow(tmp_path: Path) -> None:
                  completed.stdout.splitlines() if line.strip()]
     by_id = {row.get("id"): row for row in responses}
     assert "error" not in by_id[1]
-    assert "vqs_inspect" in json.dumps(by_id[2])
+    assert "vqs_xray" in json.dumps(by_id[2])
     assert "error" not in by_id[3]
     assert "source_sha256" in json.dumps(by_id[3])

@@ -8,7 +8,7 @@ supports explicit `release_scope=powerbi-core|word-docx|combined`;
 this field is **not** a documented CLI flag. See
 [architecture](ARCHITECTURE.md) and [acceptance](ACCEPTANCE_MATRIX.md).
 
-Install the [v0.8.0 release wheel](https://github.com/analienx/visual-quality-system/releases/tag/v0.8.0) with `pip install <wheel-file>` (use `pip install -e .` only for development) to expose the `vqs`
+Install the [v0.9.0 release wheel](https://github.com/analienx/visual-quality-system/releases/tag/v0.9.0) with `pip install <wheel-file>` (use `pip install -e .` only for development) to expose the `vqs`
 entry point. Every command below was executed against synthetic fixtures
 during development; see `tests/test_pipeline.py` and
 `tests/test_validate_commands.py` for runnable shapes.
@@ -32,18 +32,46 @@ works anywhere the installed `vqs` does.
 vqs restyle "Sales.pbip" --gallery                          # HTML page: your layout sketched in every palette
 vqs restyle "Sales.pbip" --palette petrol-gold --mode dark  # themed copy; the original is never changed
 vqs restyle "Sales.pbip" --brand "#0B5FFF,#FF7A00"          # the same, from 1-3 of your brand colours
+vqs restyle "Sales.pbip" --style "Best.pbip"                # make it look like another report
+vqs fleet "C:/Reports" --style "Best.pbip"                  # the same for every report in a folder
 ```
 
 - **What it writes:** a new folder with the themed report, its model and `.pbip`. `--out DIR` chooses the folder; the default is a new one in the user state directory. The original is never changed.
 - **`--palette NAME`** takes any name from `vqs theme presets` (default `executive-blue`); `--mode light|dark` (default light). Three palettes have no light version, and VQS says so when it falls back.
 - **`--brand`** takes 1-3 `#RRGGBB` colours. The first leads the charts, table headers and accents. A colour stays exact unless it would be hard to see on the background; then it is made darker or lighter and the change is printed.
+- **`--style`** takes the report whose look to copy, or a file that `vqs learn REPORT --out house-style.json` wrote (review it, commit it, reuse it). VQS takes the colours by role, the chart colours and the theme's fonts; light or dark follows from the report. Sizes, borders, corners and layout are not copied. Text that would be hard to read is adjusted and printed. A report without a style of its own is refused.
+- **`vqs fleet FOLDER`** takes the same options, writes one checked copy per report and prints only the reports a person has to look at; `fleet.json` has all of them. Exit `0` all done, `1` some need a look, `2` nothing could be restyled.
 - **`--gallery`** writes one HTML file and nothing else. It is a layout sketch with placeholder shapes, not a Power BI render. `--page NAME` picks the page.
 - **Status colours:** a KPI value that stands out in red, amber or green keeps that hue. If most KPI values share the colour, it counts as the old styling and is replaced.
+- **Target lines and subtitles:** a red, amber or green reference line keeps its hue; grey text-box text that is weaker than the page's titles stays muted.
+- **Colour scales (maps, charts coloured by value):** if the page says "darker" or "lighter", the scale keeps its direction so the text stays true. Any other scale that ends up reversed is printed as `CHECK in Desktop`.
 - **Conditional formatting:** rules are kept. Text colours in a rule keep their hue but are made lighter or darker when they would be hard to read, and each change is printed. If a rule colours the cell background and the new text is hard to read on it, VQS prints `CHECK in Desktop` instead of guessing.
 - **Left unchanged:** colours VQS cannot classify safely. The output counts them per page.
 - **Exit codes:** `0` no new Microsoft validation errors; `1` the validator could not run, so the copy is not validated; `2` blocked, new errors or a failed integrity check.
 
 `vqs theme` ([engine reference](THEME_ENGINE.md)) exposes the same engine step by step. Neither command shows how a page renders: open the copy in Power BI Desktop.
+
+<a id="see-the-pages"></a>
+## See the pages (`vqs look`, `vqs reader`)
+
+```bash
+vqs look "copy/Sales.pbip" --baseline "Sales.pbip"   # changed pages, before and after, plus look.html
+vqs look "Sales.pbip" --page "Overview"              # one page of one report
+```
+
+Needs Windows, Power BI Desktop with the Bridge, and Microsoft's `powerbi-desktop` command. VQS opens temporary
+copies, waits until a page stops changing, crops the picture to the page, closes only the windows it opened and
+deletes the copies. About 12 seconds per picture. A restyled copy has no data of its own, so it borrows the
+original's when the model is identical; without any loaded data the command is `blocked` instead of showing blank
+pages. **The pictures show your report's data:** they stay in a local folder until you share them. Hidden pages
+are not rendered. VQS does not judge the pictures.
+
+**Reader test (optional).** With `--baseline`, `vqs look` also writes `reader-before.txt` and `reader-after.txt`:
+the same questions about both versions, made from the report's own visuals ("In "Regional sales", which category
+has the longest bar?"). Give each to three fresh small models that see nothing else, save the replies as
+`answers-before-1.json`, `answers-after-1.json` and so on in the same folder, then run `vqs reader FOLDER`. The
+data is the same, so a changed answer means the page now tells people something else. Exit `0` same answers, `1`
+changed, `2` missing or split answers. VQS never calls a model itself; sending the pictures to one is your decision.
 
 ## X-Ray (read-only whole-report map)
 
@@ -73,7 +101,7 @@ vqs set REPORT --apply all --dry-run          # the exact edits VQS would make
 vqs set REPORT --apply all --pages 01,02      # apply, limited to page-name prefixes
 vqs set REPORT "p1_kpi1 labels.labelPrecision=1" "p3_kpi1 border.radius=8"
 vqs set REPORT --undo DIR                     # restore what one earlier run changed
-vqs agents-md FOLDER                          # write this quick path into FOLDER/AGENTS.md
+vqs agents-md FOLDER                          # teach agents: AGENTS.md plus a skill in .claude/skills and .agents/skills
 ```
 
 `vqs set` edits the report you name **in place**: use it on a working copy,
@@ -319,9 +347,23 @@ head-bound `accept` answer must name to excuse it deliberately.
 
 ```console
 vqs gate head/Sales.pbip --baseline base/Sales.pbip --sarif vqs.sarif --github
+vqs gate copy/Sales.pbip --baseline Sales.pbip --style-only  # styling work: data must be unchanged
 vqs gate Sales.pbip --emit-baseline vqs-baseline.json      # store a baseline
 vqs gate Sales.pbip --baseline vqs-baseline.json --decisions answers.json
 ```
+
+**Meaning checks.** Against a baseline *report* the gate also asks whether the change made the report say
+something else. These fail like any new finding and can be excused with the same `accept` answer:
+
+- a red, amber or green KPI value, target line or conditional colour that is gone or changed sides (red to green);
+- a conditional text colour that is below 3:1 on the table's own row colour;
+- a colour scale that was reversed while the page still says "darker" or "lighter" (English only).
+
+Changed fields, filters, sorting, interactions, units and decimals, visuals or model files are listed under
+`meaning.notes`, because they are often the purpose of the change. For work that should only change styling,
+`--style-only` fails on them too, except units and decimals. `--style REPORT_OR_FILE` also fails on colours
+outside a house style (with a baseline, only new ones); shades of a house colour and red, amber and green pass. Only colours written in the visual files are compared, not colours that come from the theme or a measure;
+bookmarks are not compared. A stored JSON baseline cannot be checked for meaning, and the result says so.
 
 Exit codes: `0` nothing new, `1` new findings, `2` blocked (unreadable head or
 baseline). Capturing a baseline is its own operation, so
@@ -357,10 +399,10 @@ The runner image and package index remain external inputs; a locked mirror or
 verified release wheel is needed if your environment requires stronger supply
 chain reproducibility.
 
-The gate and composite GitHub Action ship in v0.3.0 and continue in v0.8.0. VQS is not currently published
+The gate and composite GitHub Action ship in v0.3.0 and continue in v0.9.0. VQS is not currently published
 as a PyPI distribution. Select and review the source commit yourself, or use a
-[published release artifact](https://github.com/analienx/visual-quality-system/releases/tag/v0.8.0)
-after verifying its [SHA-256 digest](https://github.com/analienx/visual-quality-system/releases/download/v0.8.0/SHA256SUMS)
+[published release artifact](https://github.com/analienx/visual-quality-system/releases/tag/v0.9.0)
+after verifying its [SHA-256 digest](https://github.com/analienx/visual-quality-system/releases/download/v0.9.0/SHA256SUMS)
 and supported capabilities.
 
 The job deliberately uses `pull_request`, read-only repository permissions,

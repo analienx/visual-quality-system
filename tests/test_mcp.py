@@ -14,7 +14,9 @@ REPORT = str(POWERBI_FIX / "mini_report")
 
 EXPECTED_TOOLS = {"vqs_inspect", "vqs_review", "vqs_propose", "vqs_repair",
                   "vqs_verify", "vqs_verify_runtime", "vqs_promote", "vqs_run_status", "vqs_run", "vqs_theme",
-                  "vqs_visual_qa", "vqs_design", "vqs_xray"}
+                  "vqs_visual_qa", "vqs_design", "vqs_xray",
+                  "vqs_set", "vqs_restyle", "vqs_gate",
+        "vqs_fleet", "vqs_look", "vqs_reader"}
 
 
 def _open() -> list[str]:
@@ -45,7 +47,14 @@ def _session(lines: list[str]) -> list[dict]:
             if line.strip()]
 
 
-def test_tools_list_matches_declared_contract() -> None:
+def test_agents_see_only_the_main_tools_by_default(monkeypatch) -> None:
+    monkeypatch.delenv("VQS_MCP_TOOLS", raising=False)
+    listed = _session(_open() + [json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})])[1]["result"]["tools"]
+    assert {t["name"] for t in listed} == {"vqs_xray", "vqs_set", "vqs_restyle", "vqs_fleet", "vqs_gate", "vqs_look"}
+
+
+def test_tools_list_matches_declared_contract(monkeypatch) -> None:
+    monkeypatch.setenv("VQS_MCP_TOOLS", "all")
     responses = _session(_open() + [json.dumps({"jsonrpc": "2.0", "id": 1,
                                       "method": "tools/list"})])
     assert len(responses) == 2
