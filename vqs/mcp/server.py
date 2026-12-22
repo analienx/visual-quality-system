@@ -207,7 +207,9 @@ def _dispatch_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
                              style=arguments.get("style"), out=out)
         except (OSError, ValueError, KeyError, TypeError) as exc:
             return pipeline.blocked_envelope("vqs.restyle", [str(exc)])
-        return {"tool": "vqs.restyle", "verdict": _VERDICTS[result["exit"]], **result}
+        kept = result["statusText"]
+        return {"tool": "vqs.restyle", "verdict": _VERDICTS[result["exit"]], **result,
+                "statusText": kept[:12], "statusTextTotal": len(kept)}
     if name == "vqs_set":
         from vqs.agent_edit import set_properties, undo
 
@@ -242,7 +244,7 @@ def _dispatch_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         from vqs.agent_edit import brief
 
         try:
-            return {"tool": "vqs.xray", "verdict": "pass", "brief": brief(arguments["report_dir"])}
+            return {"tool": "vqs.xray", "verdict": "pass", "brief": brief(arguments["report_dir"], pages=arguments.get("pages"))}
         except ValueError as exc:
             return pipeline.blocked_envelope("vqs.xray", [str(exc)])
     if name == "vqs_xray":

@@ -15,6 +15,7 @@ import os
 import re
 import shutil
 import uuid
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -278,6 +279,42 @@ def _review_ids(payload: dict) -> set[str]:
     return {f["id"] for f in payload.get("findings") or [] if f.get("severity") == "review"}
 
 
+_LISTED = 40  # edits shown one by one; more are grouped, so a 150-page report still gives a short answer
+
+
+def _edit_lines(edits: list[str]) -> list[str]:
+    """Every edit, or for many edits one line per distinct change with a count."""
+    if len(edits) <= _LISTED:
+        return edits
+    groups: dict[str, list[str]] = {}
+    for edit in edits:
+        where, _, change = edit.partition(" ")
+        groups.setdefault(change, []).append(where)
+    ordered = sorted(groups.items(), key=lambda g: -len(g[1]))
+    lines = [f"{len(where)} x {change} (e.g. {where[0]})" for change, where in ordered[:_LISTED]]
+    if len(ordered) > _LISTED:
+        lines.append(f"... {len(ordered) - _LISTED} more kinds of change")
+    return [*lines, f"{len(edits)} edits in total; one by one: --dry-run --pages PAGE"]
+
+
+def _on_page(page: str | None, pages: list[str] | None) -> bool:
+    return not pages or any(str(page or "").startswith(prefix) for prefix in pages)
+
+
+def _validation_lines(before: dict, after: dict) -> tuple[list[str], bool]:
+    """(lines, ok): only problems the edit added count against it; the same files keep the same messages."""
+    def problems(result: dict) -> list[str]:
+        return [str(p) for p in [*(result.get("errors") or []), *(result.get("warnings") or [])]]
+
+    ran = ("valid", "invalid")
+    new = list((Counter(problems(after)) - Counter(problems(before))).elements())
+    old = len(problems(after)) - len(new)
+    lines = [f"Microsoft validate: {after.get('status')}, {len(after.get('errors') or [])} errors, "
+             f"{len(after.get('warnings') or [])} warnings" + (f" ({old} were there before the edit)" if old else "")]
+    return ([*lines, *(f"  {p}"[:240] for p in new[:10])],
+            after.get("status") in ran and before.get("status") in ran and not new)
+
+
 def set_properties(report: str | Path, lines: list[str], *, validate: bool = True, apply: list[str] | None = None,
                    pages: list[str] | None = None, dry_run: bool = False) -> tuple[list[str], int]:
     """Apply assignments and auto-fixes all-or-nothing, then prove the result. Returns (lines, exit code)."""
@@ -295,11 +332,8 @@ def set_properties(report: str | Path, lines: list[str], *, validate: bool = Tru
     lines = list(lines)
     if apply:
         chosen, errors = _select(auto_fixes(before), apply)
-        def on_page(page: str | None) -> bool:
-            return not pages or any(str(page or "").startswith(prefix) for prefix in pages)
-
-        lines += [ln for f in chosen for ln in f["lines"] if on_page(ln.split("/", 1)[0])]
-        ops = [op for f in chosen if on_page(f["page"]) for op in f["ops"]]
+        lines += [ln for f in chosen for ln in f["lines"] if _on_page(ln.split("/", 1)[0], pages)]
+        ops = [op for f in chosen if _on_page(f["page"], pages) for op in f["ops"]]
     plan = []
     for line in dict.fromkeys(lines):
         item, error = _resolve(line, visuals)
@@ -335,8 +369,10 @@ def set_properties(report: str | Path, lines: list[str], *, validate: bool = Tru
         out.append(text)
         touched[by_path[op["file"]]["path"]] = by_path[op["file"]]["doc"]
     if dry_run:
-        return [*out, f"dry run: {len(out)} edits in {len(touched)} files; nothing was written"], 0
+        return [*_edit_lines(out), f"dry run: {len(out)} edits in {len(touched)} files; nothing was written"], 0
 
+    checked_before = mscli.validate(report_dir) if validate else {}
+    out = _edit_lines(out)
     new_bytes = {p: (json.dumps(doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
                  for p, doc in touched.items()}
     undo = _undo_root()
@@ -362,8 +398,8 @@ def set_properties(report: str | Path, lines: list[str], *, validate: bool = Tru
     changed = sorted(k for k in hashes_after.keys() | hashes_before.keys()
                      if hashes_after.get(k) != hashes_before.get(k))
     expected = {str(p.relative_to(report_dir.parent)) for p in touched}
-    out.append(f"changed {len(changed)} files: " + ", ".join(
-        Path(c).parent.name if c.endswith("visual.json") else c for c in changed))
+    out.append(f"changed {len(changed)} files" + (": " + ", ".join(
+        Path(c).parent.name if c.endswith("visual.json") else c for c in changed) if len(changed) <= _LISTED else ""))
     unexpected = sorted(set(changed) - expected)
     out.append(f"all other {len(hashes_after) - len(changed)} report/model files byte-identical"
                if not unexpected else f"UNEXPECTED changes: {unexpected}")
@@ -375,12 +411,8 @@ def set_properties(report: str | Path, lines: list[str], *, validate: bool = Tru
     out.append(f'undo: vqs set "{report}" --undo "{undo}"')
     if not validate:
         return [*out, "not validated (--no-validate)"], 1 if unexpected else 0
-    result = mscli.validate(report_dir)
-    problems = [*(result.get("errors") or []), *(result.get("warnings") or [])]
-    out.append(f"Microsoft validate: {result.get('status')}, {len(result.get('errors') or [])} errors, "
-               f"{len(result.get('warnings') or [])} warnings")
-    out += [f"  {p}"[:240] for p in problems[:10]]
-    return out, 0 if result.get("status") == "valid" and not problems and not unexpected else 1
+    checked, ok = _validation_lines(checked_before, mscli.validate(report_dir))
+    return out + checked, 0 if ok and not unexpected else 1
 
 
 def undo(report: str | Path, undo_dir: str | Path) -> tuple[list[str], int]:
@@ -502,8 +534,15 @@ def _current(doc: dict, vtype: str) -> str:
     return " ".join(values)
 
 
-def brief(report: str | Path, limit: int = 30) -> str:
-    """One short read: every visual (id, type, box, title, fields, formatting) and the findings."""
+_BRIEF_PAGES = 15  # above this, brief shows one line per page until pages are named
+
+
+def brief(report: str | Path, limit: int = 30, pages: list[str] | None = None) -> str:
+    """One short read: every visual (id, type, box, title, fields, formatting) and the findings.
+
+    A large report gets one line per page instead; `pages` (folder-name prefixes) then shows their visuals.
+    """
+    from vqs.restyle import _page_names
     from vqs.xray import xray_report
 
     report_dir = _report_dir(report)
@@ -519,8 +558,21 @@ def brief(report: str | Path, limit: int = 30) -> str:
               f"{len(review)} review + {len(findings) - len(review)} advisory findings; "
               f"{sum(_in_all(f) for f in fixes.values())} AUTO-fixable ({edits} edits): "
               "vqs set REPORT --apply all --dry-run")]
-    page = None
-    for v in visuals:
+    names = _page_names(report_dir)
+    if pages and not any(_on_page(p, pages) for p in names):
+        raise ValueError("no such page; pages are: " + ", ".join(sorted(names)))
+    page, large = None, not pages and len({v["page"] for v in visuals}) > _BRIEF_PAGES
+    if large:
+        shown, found = Counter(v["page"] for v in visuals), Counter(f.get("page") for f in findings)
+        lines += [f"[{p}] {json.dumps(names.get(p, p), ensure_ascii=False)} {n} visuals, {found[p]} findings"
+                  for p, n in shown.items()]
+        lines.append("Large report: vqs xray REPORT --brief --pages PAGE[,PAGE] shows the visuals and findings of "
+                     "those pages (name prefixes). vqs set --apply all needs no page list.")
+    if pages:
+        findings = [f for f in findings if not f.get("page") or _on_page(f["page"], pages)]
+    for v in [] if large else visuals:
+        if not _on_page(v["page"], pages):
+            continue
         if v["page"] != page:
             page = v["page"]
             lines.append(f"[{page}]")

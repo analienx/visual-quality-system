@@ -348,13 +348,15 @@ TOOL_SPECS: tuple[dict[str, Any], ...] = (
          "changes) for targeted Desktop recapture. findings[] gives each issue a stable id and, where "
          "the correct value is certain, an exact JSON-pointer fix to apply to your own working copy; "
          "rerun xray, then gate against the original. Static only: no_static_alerts never implies good design. "
-         "Start with brief=true: one short text with every visual, its current formatting and the findings."
+         "Start with brief=true: one short text with every visual, its current formatting and the findings; a large "
+         "report gets one line per page, then pages=[name prefixes] shows the visuals of those pages."
      ),
      "inputSchema": {
          "type": "object",
          "properties": {
              "report_dir": {"type": "string"},
              "brief": {"type": "boolean"},
+             "pages": {"type": "array", "items": {"type": "string"}},
              "baseline": {"type": ["string", "null"]}},
          "required": ["report_dir"],
          "additionalProperties": False}},

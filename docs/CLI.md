@@ -8,7 +8,7 @@ supports explicit `release_scope=powerbi-core|word-docx|combined`;
 this field is **not** a documented CLI flag. See
 [architecture](ARCHITECTURE.md) and [acceptance](ACCEPTANCE_MATRIX.md).
 
-Install the [v0.9.0 release wheel](https://github.com/analienx/visual-quality-system/releases/tag/v0.9.0) with `pip install <wheel-file>` (use `pip install -e .` only for development) to expose the `vqs`
+Install the [v0.9.1 release wheel](https://github.com/analienx/visual-quality-system/releases/tag/v0.9.1) with `pip install <wheel-file>` (use `pip install -e .` only for development) to expose the `vqs`
 entry point. Every command below was executed against synthetic fixtures
 during development; see `tests/test_pipeline.py` and
 `tests/test_validate_commands.py` for runnable shapes.
@@ -18,9 +18,12 @@ Exit codes: `0` pass, `1` demonstrated violation, `2` blocked
 workflow does not establish native Desktop or live-data acceptance. Advanced
 backend commands have their own readiness and authorization requirements;
 no command grants a report's release approval.
-Start with `vqs run` for the whole sequence with sealed stage evidence
-(`review`, `propose`, or `repair` modes stop earlier); the commands
-below expose each stage separately for debugging (expert interface).
+
+**The commands most people need:** [`restyle` and `fleet`](#restyle-a-report), [`xray`](#x-ray-read-only-whole-report-map),
+[`set`](#formatting-edits-on-a-working-copy-vqs-set), [`gate`](#pull-request-gate-vqs-gate),
+[`look` and `reader`](#see-the-pages). The [user guide](USER_GUIDE.md) shows how they work together. The other
+commands belong to the slower repair and evidence workflows ([advanced workflows](ADVANCED_WORKFLOWS.md)), where
+`vqs run` executes the whole sequence with sealed stage evidence.
 `vqs --version` prints the package version and `python -m vqs`
 works anywhere the installed `vqs` does.
 
@@ -79,7 +82,12 @@ changed, `2` missing or split answers. VQS never calls a model itself; sending t
 vqs xray REPORT
 vqs xray REPORT --baseline BASELINE_REPORT
 vqs xray REPORT --format json
+vqs xray REPORT --brief                      # short overview for agents and large reports
+vqs xray REPORT --brief --pages Sales,Costs  # visuals and findings of these pages (folder-name prefixes)
 ```
+
+`--brief` lists every visual with its current formatting. Above 15 pages it prints one line per page instead,
+so the answer stays short; name pages with `--pages` for their details.
 
 Read-only static PBIR/TMDL diagnostic map across all pages: page margins, fractional positions, overlaps, cross-page style/gridline drift, semantic color conflicts and multi-color bar observations, `fitToContent` table width observations, spacing findings, and model-aware `--baseline` recapture recommendations. It also flags a single
 KPI card filled differently from its row (advisory when the same card is
@@ -110,10 +118,11 @@ never on an original. Property names and value encodings come from Microsoft's
 copy the cross-page majority for border radius, container padding, gridline
 style and KPI label weight, plus the exact `fix` operations of xray findings
 (`fractional_position`, `table_fit_to_content`, `kpi_fill_outlier` and advisory findings only when named: they move visuals or are design judgements; the brief marks them OPTIONAL). Every run is
-all-or-nothing and prints its proof: old -> new per edit, the changed files,
+all-or-nothing and prints its proof: old -> new per edit (more than 40 edits are grouped with a count), the changed files,
 that every other report/model file is byte-identical, xray review findings
 before -> after, Microsoft validation and an undo command (exit `0` valid,
-`1` validation problems or unexpected changes, `2` refused, nothing written).
+`1` new validation problems or unexpected changes, `2` refused, nothing written). Validator messages that the
+report already had are counted separately and do not fail the edit.
 Display-unit differences between KPI cards are advisory, and unit/precision
 peers are compared only between measures of the same kind (count, percent,
 currency), because units follow each value's magnitude.
@@ -399,10 +408,10 @@ The runner image and package index remain external inputs; a locked mirror or
 verified release wheel is needed if your environment requires stronger supply
 chain reproducibility.
 
-The gate and composite GitHub Action ship in v0.3.0 and continue in v0.9.0. VQS is not currently published
+The gate and composite GitHub Action ship in v0.3.0 and continue in v0.9.1. VQS is not currently published
 as a PyPI distribution. Select and review the source commit yourself, or use a
-[published release artifact](https://github.com/analienx/visual-quality-system/releases/tag/v0.9.0)
-after verifying its [SHA-256 digest](https://github.com/analienx/visual-quality-system/releases/download/v0.9.0/SHA256SUMS)
+[published release artifact](https://github.com/analienx/visual-quality-system/releases/tag/v0.9.1)
+after verifying its [SHA-256 digest](https://github.com/analienx/visual-quality-system/releases/download/v0.9.1/SHA256SUMS)
 and supported capabilities.
 
 The job deliberately uses `pull_request`, read-only repository permissions,

@@ -337,9 +337,12 @@ def render_text(result: dict[str, Any]) -> str:
     left = result["coloursLeft"]
     lines.append(f"Custom colours left unchanged: {left}" + (
         " (" + ", ".join(f"{p}: {n}" for p, n in result["coloursLeftByPage"].items()) + ")" if left else ""))
-    for edit in result["statusText"]:
+    kept = result["statusText"]
+    for edit in kept[:12]:
         lines.append(f"Meaning kept: {edit['page']} / {edit['visual']} "
                      f"{edit['old']} -> {edit['new']}")
+    if len(kept) > 12:
+        lines.append(f"Meaning kept: {len(kept) - 12} more like these (--format json lists all)")
     lines += [f"CHECK in Desktop: {w}" for w in result["warnings"]]
     for item in result.get("adjusted") or []:
         lines.append(f"Brand colour adjusted for visibility on the {result['mode']} surface: "
