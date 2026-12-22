@@ -11,6 +11,7 @@
 
 ## Power BI visual QA and repair capabilities
 
+- **Restyle in one command:** a light or dark copy of a report from a packaged palette or your brand colours, checked with Microsoft's validator ([`vqs restyle`](docs/CLI.md#restyle-a-report)).
 - **Visual story and hierarchy:** flag layout hierarchy, page structure, and design-policy issues in Power BI reports.
 - **Source and visual QA:** check **PBIR** alignment, spacing, padding, typography, and **TMDL** semantic-model bindings (plus rendered clipping and **DAX** readiness checks when Power BI Desktop is connected).
 - **Safe candidate repair:** apply supported edits to a separate **PBIP** copy, validate with the Microsoft authoring CLI, and compare source (and optional rendered) differences.
@@ -18,9 +19,7 @@
 
 ## Why use VQS with AI agents?
 
-An AI agent can inspect screenshots and edit a Power BI report on its own, but doing so from scratch means repeatedly parsing PBIR and TMDL files, measuring layouts, writing repair logic, rendering pages, and checking regressions.
-
-**VQS** provides deterministic source measurements, repeatable candidate repairs, opt-in incremental Desktop rendering, and structured diffs so any AI model can focus on design judgment instead of rebuilding measurement and verification plumbing.
+A strong AI agent can edit a Power BI report on its own. **VQS** gives it, and people without an agent, the same measurements, edits and checks on every run: deterministic source findings, all-or-nothing edits with undo, a CI gate, and opt-in Desktop rendering.
 
 ## Quickstart
 
@@ -28,20 +27,12 @@ Python 3.11+. [Download v0.8.0 and verify SHA-256 checksums](https://github.com/
 
 ```bash
 python -m pip install ./visual_quality_system-0.8.0-py3-none-any.whl
-vqs xray "Sales.pbip"
+vqs restyle "Sales.pbip" --gallery          # your own layout sketched in every palette
+vqs restyle "Sales.pbip" --brand "#0B5FFF"  # themed, validated copy; the original is never changed
+vqs xray "Sales.pbip"                       # what is inconsistent
 ```
 
 Connect an agent over **MCP** with `vqs-mcp`, or follow the [CLI and MCP quickstart](docs/AI_AGENT_QUICKSTART.md) for candidate repairs, `vqs gate` CI checks, and optional Power BI Desktop rendering.
-
-## Restyle a report in one command
-
-```bash
-vqs restyle "Sales.pbip" --gallery                          # HTML page: your layout sketched in every palette
-vqs restyle "Sales.pbip" --palette petrol-gold --mode dark  # themed copy; the original is never changed
-vqs restyle "Sales.pbip" --brand "#0B5FFF,#FF7A00"          # the same, from 1-3 of your brand colours
-```
-
-VQS writes a new copy, checks it with Microsoft's validator and prints which `.pbip` to open. Open it in Power BI Desktop to judge the look.
 
 ## How VQS works
 
