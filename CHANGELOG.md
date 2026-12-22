@@ -9,8 +9,10 @@
 - **`vqs reader FOLDER`** compares what small models read on those pictures before and after. `vqs look` writes the prompts; VQS calls no AI service itself.
 - **`vqs gate` checks meaning.** Against a baseline report it now fails when a red, amber or green signal is lost, turns green from red, or becomes unreadable, and when a colour scale contradicts the page's text. Changed fields, filters, sorting, units, visuals and model files are listed; `--style-only` fails on them, except units. Accept a deliberate change with the `decision_id` that each new item now shows. **This can fail pull requests that passed before.**
 - **`vqs restyle` runs the same check** on its own result and prints problems as `CHECK in Desktop`.
+- **An agent skill ships with the package.** `vqs agents-md FOLDER` now also installs it to `.claude/skills/vqs` and `.agents/skills/vqs`: which command for which request, the order of steps, how to read results and what to look for in the pictures. A `SKILL.md` that VQS did not write is kept.
 - **MCP agents get the main path:** `vqs_set`, `vqs_restyle`, `vqs_fleet`, `vqs_look`, `vqs_reader`, `vqs_gate` and `brief` on `vqs_xray`. The server sends a short guide when an agent connects, so no `AGENTS.md` is needed.
 - **Fixed: a map could say the opposite of its colours.** In dark mode the colour scale was reversed, so a title like "darker = higher" became false. If the page says darker or lighter (in English), the scale now keeps its direction; any other reversed scale is reported as `CHECK in Desktop`. **Look again at dark copies made with v0.8.0 or earlier that contain maps or gradient charts.**
+- **Fixed: `vqs set --apply all` could make gridlines harsher.** It copied only the style of the usual gridline ("solid"), not its transparency, thickness and colour.
 - **Fixed: subtitles lost their hierarchy.** Grey text-box text that was weaker than the page's titles got the title colour; it now stays muted.
 - **Fixed: red, amber or green target lines turned grey.** They keep their hue in a readable shade.
 - `vqs restyle` prints `Meaning kept:` instead of `Status colour kept:`.

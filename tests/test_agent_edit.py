@@ -3,6 +3,8 @@ import json
 import shutil
 from pathlib import Path
 
+import pytest
+
 from vqs import agent_edit
 
 FIXTURE = Path(__file__).parent / "powerbi/fixtures/mini_report"
@@ -112,6 +114,11 @@ def test_drift_edits_copy_only_a_single_safe_majority():
     rows = [{"dimension": "chart_gridline_style", "page": "p", "visual": v, "value": val}
             for v, val in (("a", "solid"), ("b", "default(dotted)"), ("c", "hidden"))]
     assert agent_edit._drift_edits("chart_gridline_style", ["solid"], rows) == ["p/b valueAxis.gridlineStyle=solid"]
+    # Solid alone turned faint default lines into harsh ones: the usual transparency belongs to the look.
+    faint = {"gridlineTransparency": {"expr": {"Literal": {"Value": "88D"}}}, "gridlineColor": {"solid": {"color": {
+        "expr": {"ThemeDataColor": {"ColorId": 1}}}}}}
+    assert agent_edit._drift_edits("chart_gridline_style", ["solid"], [{**rows[0], "look": faint}, *rows[1:]]) == [
+        "p/b valueAxis.gridlineStyle=solid", "p/b valueAxis.gridlineTransparency=88"]
     assert agent_edit._drift_edits("chart_gridline_style", ["default(dotted)"], rows) == []  # cannot write default
     assert agent_edit._drift_edits("border_radius_card_px", [8.0, 10.0], rows) == []  # no single majority
     pad = [{"dimension": "container_padding_chart", "page": "p", "visual": "a", "value": "unset"}]
@@ -198,12 +205,13 @@ def test_contradictory_assignments_are_refused(tmp_path, monkeypatch):
 
 def test_agent_docs_teach_the_same_quick_path_as_the_guide():
     root = Path(__file__).resolve().parents[1]
-    skill = (root / ".agents/skills/vqs/SKILL.md").read_text(encoding="utf-8")
+    skill = (root / "vqs/agent_skill/SKILL.md").read_text(encoding="utf-8")
     quickstart = (root / "docs/AI_AGENT_QUICKSTART.md").read_text(encoding="utf-8")
     for step in ("--brief", "--apply all --dry-run", "vqs restyle"):  # the measured AGENTS.md text and the docs agree
         assert step in agent_edit.GUIDE and step in skill and step in quickstart, step
-    for step in ("vqs agents-md", "vqs gate"):
+    for step in ("vqs agents-md", "vqs gate", "vqs look", "vqs fleet"):
         assert step in skill and step in quickstart, step
+    assert "vqs/agent_skill/SKILL.md" in (root / ".agents/skills/vqs/SKILL.md").read_text(encoding="utf-8")
     assert "OPTIONAL" in skill and "OPTIONAL" in agent_edit.GUIDE
     assert "working copy" in agent_edit.GUIDE  # the AGENTS.md text must not invite editing the original
 
@@ -237,3 +245,32 @@ def test_unresolvable_project_blocks_set_and_undo_without_traceback(tmp_path):
     assert rc == 2 and out[-1] == "nothing was written"
     out, rc = agent_edit.undo(tmp_path / "missing.pbip", tmp_path)
     assert rc == 2 and out[-1] == "nothing was restored"
+
+
+def test_skill_is_installed_for_claude_code_and_codex_and_never_replaces_a_foreign_one(tmp_path, capsys):
+    from vqs.cli import main
+
+    foreign = tmp_path / ".claude/skills/vqs/SKILL.md"
+    foreign.parent.mkdir(parents=True)
+    foreign.write_text("my own notes", encoding="utf-8")
+    assert main(["agents-md", str(tmp_path)]) == 0 and main(["agents-md", str(tmp_path)]) == 0
+    assert foreign.read_text(encoding="utf-8") == "my own notes" and "not written by vqs" in capsys.readouterr().out
+    text = (tmp_path / ".agents/skills/vqs/SKILL.md").read_text(encoding="utf-8")
+    assert text.startswith("---\nname: vqs\ndescription: ") and len(text.split("---")[1]) < 1100
+
+
+def test_every_command_and_option_the_skill_teaches_exists(capsys):
+    import re
+
+    from vqs.cli import main
+
+    skill = (Path(agent_edit.__file__).parent / "agent_skill/SKILL.md").read_text(encoding="utf-8")
+    spans = [s for s in re.findall(r"`(vqs [^`]+)`", skill) if s.split()[1].islower()]
+    assert len(spans) > 15
+    for span in spans:
+        with pytest.raises(SystemExit) as stop:
+            main([span.split()[1], "--help"])
+        shown = capsys.readouterr().out
+        assert stop.value.code == 0, span
+        for option in re.findall(r"--[a-z-]+", span):
+            assert option in shown, (span, option)

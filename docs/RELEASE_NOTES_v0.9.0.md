@@ -12,13 +12,16 @@
 | `vqs reader FOLDER` | Fresh small models answer the same questions on both versions; VQS reports changed answers |
 | `vqs gate` | Now also fails when a change loses a warning colour, makes it unreadable or contradicts the page's text. `--style-only` and `--style` are new |
 
-AI agents get these over MCP too: `vqs_set`, `vqs_restyle`, `vqs_fleet`, `vqs_look`, `vqs_reader` and `vqs_gate`, plus a short guide when they connect.
+**A skill for AI agents.** `vqs agents-md FOLDER` writes the short guide to `AGENTS.md` and installs a skill for Claude Code (`.claude/skills/vqs`) and Codex (`.agents/skills/vqs`). It maps requests such as "dark mode" or "polish this" to the shortest route and says how to check the result. To have it in every project, copy that folder to your user skills folder.
+
+AI agents get the commands over MCP too: `vqs_set`, `vqs_restyle`, `vqs_fleet`, `vqs_look`, `vqs_reader` and `vqs_gate`, plus a short guide when they connect.
 
 **`vqs gate` can fail pull requests that passed before.** Accept a deliberate change with the `decision_id` shown on the finding.
 
 ## Fixed
 
 - **A map could say the opposite of its colours.** Dark mode reversed the colour scale, so a map titled "darker = higher" showed the best country lightest. If a page says darker or lighter, the scale now keeps its direction. Any other reversed scale is reported as `CHECK in Desktop`.
+- **The automatic gridline fix of `vqs set` could make lines harsher.** It copied "solid" without the usual transparency; it now copies the whole gridline look.
 - **Subtitles lost their hierarchy** and **coloured target lines turned grey.** Both now keep their role.
 
 **If you made a dark copy with v0.8.0 or earlier and it has a map or a chart coloured by value, check it or restyle the original again.**
@@ -31,6 +34,7 @@ AI agents get these over MCP too: `vqs_set`, `vqs_restyle`, `vqs_fleet`, `vqs_lo
 - **Meaning check:** finds all 5 known faults in a faulty Contoso copy; no false alarm on 36 restyled copies of the public reports, which VQS made itself.
 - **Reader test:** 9 blind Claude Haiku readers, 3 per version of Contoso, 19 questions written by VQS. Original and fixed copy: identical answers. Faulty copy: exactly the 3 faulty answers changed, for all 3 readers. This is one report, and its faults were known when the question types were chosen.
 - **An agent using it cold:** one Claude Sonnet run (medium effort) was asked to make Contoso look like the HR report. With only the `vqs agents-md` guide it needed three VQS commands (restyle, gate, look), 60,363 tokens and 3.5 minutes. The original stayed byte-identical. There was no comparison run without VQS.
+- **An agent with only the new skill:** a second Sonnet run got a loose request ("dark mode, our brand colours, make the pages consistent"). It chose the right route (restyle, xray, set, gate, look) and kept the original untouched. By looking at the pictures it found the gridline fault above, which no test had caught, so it was fixed before this release.
 
 ## Limits
 

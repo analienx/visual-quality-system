@@ -45,6 +45,8 @@ _DECORATIVE_TYPES = frozenset({
     "shape", "basicshape", "line", "image", "rectangle", "ellipse", "visualgroup",
 })
 _KPI_CARD_TYPES = frozenset({"card", "cardvisual", "kpi", "newcard"})
+# A gridline is more than its style: "solid" without the usual transparency is a harsh line.
+_GRIDLINE_LOOK = ("gridlineTransparency", "gridlineThickness", "gridlineColor")
 _CARTESIAN_GRID_TYPES = frozenset({
     "clusteredbarchart", "clusteredcolumnchart", "barchart", "columnchart",
     "stackedbarchart", "stackedcolumnchart", "hundredpercentstackedbarchart",
@@ -854,7 +856,7 @@ def xray_report(
             # Chart gridlines (cartesian charts)
             if not is_tooltip and vlow in _CARTESIAN_GRID_TYPES:
                 va_list = objs.get("valueAxis") if isinstance(objs.get("valueAxis"), list) else []
-                gstyle = "default(dotted)"
+                gstyle, vprops = "default(dotted)", {}
                 if va_list and isinstance(va_list[0], Mapping) and isinstance(va_list[0].get("properties"), Mapping):
                     vprops = va_list[0]["properties"]
                     gshow = _parse_pbi_bool(_literal_value(vprops.get("gridlineShow")))
@@ -865,7 +867,7 @@ def xray_report(
                         gstyle = gs_raw.lower()
                 gridline_by_page[pid].add(gstyle)
                 style_by_visual.append({"dimension": "chart_gridline_style", "page": pid, "visual": vid,
-                                        "value": gstyle})
+                                        "value": gstyle, "look": {k: vprops[k] for k in _GRIDLINE_LOOK if k in vprops}})
 
             # Bars encode length from zero: an explicit non-zero start exaggerates differences.
             if vlow in _BAR_TYPES:

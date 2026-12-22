@@ -1,0 +1,71 @@
+---
+name: vqs
+description: Improve how Power BI reports look and prove nothing was harmed. Use for any .pbip / PBIR report when the person asks to restyle, recolour, apply brand colours or dark mode, make a report look like another one, polish or clean up formatting, fix inconsistent cards, tables or number formats, apply one look to many reports, compare a report before and after a change, or review a report pull request.
+---
+<!-- vqs:skill (written by `vqs agents-md`; replaced on the next run) -->
+
+# VQS: better-looking Power BI reports, checked
+
+VQS is a command line tool (`vqs`). With the `vqs-mcp` server connected, use the tools of the same name (`vqs_restyle`, `vqs_set`, ...) and the same order. `vqs COMMAND --help` lists every option.
+
+## Pick the shortest route
+
+| The person wants | Do |
+|---|---|
+| New colours, dark mode, brand colours | `vqs restyle REPORT --brand "#0B5FFF,#FF7A00" [--mode dark]` or `--palette NAME` |
+| "Like our best report" | `vqs restyle REPORT --style BEST_REPORT` |
+| To choose a look first | `vqs restyle REPORT --gallery`, give them the HTML page, wait for the choice |
+| The same look on many reports | `vqs fleet FOLDER` with the same options; open only the reports it lists |
+| "Polish it", "make it consistent" | `vqs xray` and `vqs set`, see below |
+| A few named formatting changes | `vqs set COPY "VISUAL object.property=value" ...` in one call |
+| "Did this change break anything?", a pull request | `vqs gate CHANGED --baseline ORIGINAL` |
+| One reusable house style | `vqs learn BEST_REPORT --out house-style.json`, then pass it as `--style` |
+
+REPORT is a `.pbip`, its folder or a `*.Report` folder. Do not recolour visual by visual: `restyle` does the whole report in seconds.
+
+## Always in this order
+
+1. **Protect the original.** `restyle` and `fleet` write copies; put `--out` outside the project folder. `set` edits in place, so give it a copy or a committed project.
+2. **Change.** For both a new look and a clean-up: `restyle` first, then `set` on its copy.
+3. **Gate.** `vqs gate RESULT --baseline ORIGINAL --style-only`. Leave out `--style-only` only if the task was to change fields, filters, sorting, visuals or the model. Always compare with the untouched original, not with an intermediate copy.
+4. **Look**, after the last edit and never in parallel with it. `vqs look RESULT --baseline ORIGINAL` (Windows with Power BI Desktop, about 25 seconds per page, so allow several minutes). It prints where the pictures are; open them and compare before with after. Without Desktop, say that nobody has seen the pages yet.
+5. **Report** what changed, where the copy is, every `CHECK` line and what you could not check. The person decides whether the copy replaces the original.
+
+## Polishing a report
+
+1. `vqs xray REPORT --brief` shows every visual with its current formatting and what is inconsistent. Read this instead of opening `visual.json` files.
+2. `vqs set COPY --apply all --dry-run`, read the edits, then run it without `--dry-run`. This applies only findings marked AUTO.
+3. OPTIONAL findings are judgement calls. Apply one by name only if the task asks for it.
+4. Add your own edits, many per call: `vqs set COPY "p1_kpi1 labels.labelPrecision=1" "p2_tbl columnHeaders.columnAdjustment=growToFit"`. A wrong property name prints the valid ones.
+5. Differences in position and size (KPI rows, slicers, margins) have no automatic fix: `set` does not move visuals. Tell the person which pages differ, or edit `position` in `visual.json` on the copy if they asked for layout changes, then run the gate again.
+6. Match number formats to the measure: counts, percentages and money need different units and decimals. Do not force one format on a mixed row of cards.
+
+VQS sees files, not taste. It does not know whether a chart type, a title or the page order serves the reader: judge that from the pictures.
+
+## Reading the results
+
+- **Exit code:** `0` fine, `1` something needs attention, `2` could not be done or checked. `2` is never a pass: show the reason.
+- **`vqs set`** proves its own work: old and new values, files changed, all other files identical, validation and the undo command. Do not repeat that with your own scripts or backups.
+- **`vqs restyle`:** `CHECK in Desktop` names a place to look at in the pictures. `not validated` means Microsoft's validator gave no answer, not that the copy is fine.
+- **`vqs gate`:** a new finding means your change caused it. Fix it. If it is intended, show the person the finding and its `decision_id` and let them accept it.
+- **`vqs look` says there is no loaded data:** the person must open the report in Power BI Desktop, refresh and save once. Do not judge empty pictures.
+
+## What to look for in the pictures
+
+- A number that was red, amber or green still stands out and is readable.
+- Text about colour is still true: "darker = higher", "red = below target". On a dark page the lightest colour catches the eye first, so tell the person if "darker = higher" is true but easy to misread; do not reword their text yourself.
+- Gridlines, borders and shadows are equally strong on all pages; a bright line on a dark page is a fault.
+- The same category has the same colour on every page.
+- Titles stand out more than subtitles; nothing is cut off or invisible against its background.
+
+These need eyes. In a test, an agent that read only the files called a map fine although its colours said the opposite of its title.
+
+**Reader test** (optional, for important reports): `vqs look` with `--baseline` also writes `reader-before.txt` and `reader-after.txt`. Give each to three fresh small models that see nothing else, save the replies as `answers-before-1.json`, `answers-after-1.json` and so on in that folder, then run `vqs reader FOLDER`. A changed answer means the page now tells people something else.
+
+## Do not
+
+- Overwrite or replace the original unless the person asks for exactly that.
+- Accept a gate finding on the person's behalf, or call a blocked check a pass.
+- Send report pictures or data to an outside service without permission: they show real business data.
+- Close Power BI windows. `vqs look` closes the ones it opened; the others belong to the person.
+- Start with `vqs fix`, `vqs run` or `vqs design`. They are a slower repair workflow with sealed evidence; use them only when the person asks for that.

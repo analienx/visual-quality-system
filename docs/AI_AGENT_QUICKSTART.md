@@ -38,7 +38,7 @@ It writes a separate copy and prints its path, the colours it left alone and the
 For "make these pages consistent", "fix the KPI formats" and similar formatting work, the cheapest route is static and needs no Desktop:
 
 ```bash
-vqs agents-md "C:/Reports/Sales"                      # once: writes the quick path into the project's AGENTS.md
+vqs agents-md "C:/Reports/Sales"                      # once: quick path in AGENTS.md plus a skill for Claude Code and Codex
 vqs xray "C:/Reports/Sales/Sales.pbip" --brief        # every visual, current formatting, AUTO fixes
 vqs set "C:/Copies/Sales/Sales.pbip" --apply all --dry-run
 vqs set "C:/Copies/Sales/Sales.pbip" --apply all      # proof: changed files, others byte-identical, validation, undo

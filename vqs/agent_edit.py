@@ -150,7 +150,11 @@ def _drift_edits(dimension: str, usual: Any, rows: list[dict]) -> list[str]:
     else:
         if want not in ("solid", "dashed", "dotted"):
             return []  # theme default cannot be written back as a value
-        assigns = [("valueAxis.gridlineStyle", want)]
+        looks = [{k: _literal(v) for k, v in (r.get("look") or {}).items()} for r in rows
+                 if r["dimension"] == dimension and r["value"] == want]
+        look = max(looks, key=looks.count, default={})
+        assigns = [("valueAxis.gridlineStyle", want),
+                   *((f"valueAxis.{k}", v) for k, v in look.items() if v and v != "(expression)")]
     return [f"{r['page']}/{r['visual']} {prop}={value}"
             for r in rows if r["dimension"] == dimension and r["value"] != want
             and not (dimension == "chart_gridline_style" and r["value"] == "hidden")  # hidden on purpose
@@ -427,6 +431,25 @@ def write_guide(folder: str | Path) -> Path:
         if "<!-- vqs:start -->" in text else (text + ("\n" if text and not text.endswith("\n") else "") + block)
     path.write_text(text, encoding="utf-8")
     return path
+
+
+SKILL_DIRS = (".claude/skills/vqs", ".agents/skills/vqs")  # Claude Code; Codex and other agents
+_SKILL_MARK = "<!-- vqs:skill"
+
+
+def write_skill(folder: str | Path) -> list[str]:
+    """Install the packaged skill for agents working in folder; somebody else's file is never replaced."""
+    skill = (Path(__file__).parent / "agent_skill" / "SKILL.md").read_text(encoding="utf-8")
+    lines = []
+    for name in SKILL_DIRS:
+        path = Path(folder) / name / "SKILL.md"
+        if path.exists() and _SKILL_MARK not in path.read_text(encoding="utf-8", errors="replace"):
+            lines.append(f"kept {path}: not written by vqs")
+            continue
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(skill, encoding="utf-8")
+        lines.append(f"wrote {path}")
+    return lines
 
 
 def _title(doc: dict) -> str:

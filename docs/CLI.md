@@ -101,7 +101,7 @@ vqs set REPORT --apply all --dry-run          # the exact edits VQS would make
 vqs set REPORT --apply all --pages 01,02      # apply, limited to page-name prefixes
 vqs set REPORT "p1_kpi1 labels.labelPrecision=1" "p3_kpi1 border.radius=8"
 vqs set REPORT --undo DIR                     # restore what one earlier run changed
-vqs agents-md FOLDER                          # write this quick path into FOLDER/AGENTS.md
+vqs agents-md FOLDER                          # teach agents: AGENTS.md plus a skill in .claude/skills and .agents/skills
 ```
 
 `vqs set` edits the report you name **in place**: use it on a working copy,

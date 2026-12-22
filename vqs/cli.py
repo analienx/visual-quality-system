@@ -1491,7 +1491,7 @@ def _main(argv: list[str] | None = None) -> int:
     set_cmd.add_argument("--dry-run", action="store_true", help="Print the edits; write nothing")
     set_cmd.add_argument("--undo", metavar="DIR", help="Restore the files one earlier vqs set changed")
     set_cmd.add_argument("--no-validate", action="store_true")
-    guide_cmd = commands.add_parser("agents-md", help="Write the VQS quick path into FOLDER/AGENTS.md for agents")
+    guide_cmd = commands.add_parser("agents-md", help="Teach AI agents VQS: FOLDER/AGENTS.md plus an agent skill")
     guide_cmd.add_argument("folder", type=Path, nargs="?", default=Path("."))
     design_cmd = commands.add_parser("design", help="Compact source story/quality review and disposable design repair")
     design_cmd.add_argument("report", type=Path, help="Local PBIP or enhanced Report folder")
@@ -1949,9 +1949,9 @@ def _main(argv: list[str] | None = None) -> int:
         print("\n".join(lines))
         return rc
     if args.command == "agents-md":
-        from vqs.agent_edit import write_guide
+        from vqs.agent_edit import write_guide, write_skill
 
-        print(f"wrote {write_guide(args.folder)}")
+        print("\n".join([f"wrote {write_guide(args.folder)}", *write_skill(args.folder)]))
         return 0
     if args.command == "xray" and args.brief:
         from vqs.agent_edit import brief
