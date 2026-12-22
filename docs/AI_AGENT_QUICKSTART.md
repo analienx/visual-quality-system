@@ -4,14 +4,14 @@
 
 **[How the complete auto-fix architecture works — components, why each exists, and the end-to-end sequence](AGENT_AUTOFIX_ARCHITECTURE.md)**
 
-VQS **v0.7.1** distributes the supported source-bound CLI/MCP, whole-report PBIR X-Ray (`vqs xray`, `vqs_xray`), all-or-nothing formatting edits (`vqs set`), the regression gate (`vqs gate`), intelligent visual QA (`vqs spacing-audit`, `vqs visual-qa`, `vqs_visual_qa`) and the allowlisted candidate-repair core. **Native Desktop visual acceptance and independent report-level release remain evidence-gated.**
+VQS **v0.8.0** distributes the supported source-bound CLI/MCP, whole-report PBIR X-Ray (`vqs xray`, `vqs_xray`), all-or-nothing formatting edits (`vqs set`), the regression gate (`vqs gate`), intelligent visual QA (`vqs spacing-audit`, `vqs visual-qa`, `vqs_visual_qa`) and the allowlisted candidate-repair core. **Native Desktop visual acceptance and independent report-level release remain evidence-gated.**
 
-## v0.7.1 - pick the route for the job
+## v0.8.0 - pick the route for the job
 
-Download the [v0.7.1 wheel and SHA256SUMS](https://github.com/analienx/visual-quality-system/releases/tag/v0.7.1) and verify the wheel against the checksums. In the download directory:
+Download the [v0.8.0 wheel and SHA256SUMS](https://github.com/analienx/visual-quality-system/releases/tag/v0.8.0) and verify the wheel against the checksums. In the download directory:
 
 ```bash
-python -m pip install ./visual_quality_system-0.7.1-py3-none-any.whl
+python -m pip install ./visual_quality_system-0.8.0-py3-none-any.whl
 npm install --global @microsoft/powerbi-report-authoring-cli@0.5.0
 vqs doctor
 ```
@@ -20,6 +20,16 @@ vqs doctor
 - **A sealed candidate with owner decisions, rollback receipts or Desktop evidence:** use `vqs fix "C:/Reports/Sales.pbip" --run-id sales-1` or `mode=repair` (sections 3–4). That route never overwrites the source and returns a compact fixed/needs-review/blocked summary. A source-level result is not independent native acceptance.
 
 `vqs xray` maps the whole report statically in one read-only call. Its alerts never substitute for rendered Desktop review. An ambiguous inherited font size or an intentional overview/detail duplicate is **not** a source-proven automatic edit: ask for the design decision rather than inventing one. The MCP server provides thirteen tools including `vqs_xray`, `vqs_visual_qa` and `vqs_theme`. `vqs set` and `xray --brief` are CLI-only for now. Promotion requires separate authorization.
+
+## Recolour a whole report
+
+For "use our brand colours", "make it dark" or "give it a better theme", one command does the whole job. Do not edit colours visual by visual:
+
+```bash
+vqs restyle "C:/Reports/Sales/Sales.pbip" --brand "#0B5FFF"                  # or --palette petrol-gold; add --mode dark
+```
+
+It writes a separate copy and prints its path, the colours it left alone and the Microsoft validation result. It does not check how pages render.
 
 ## Fastest path for formatting and consistency work
 
@@ -187,7 +197,7 @@ The exact module and tool responsibilities—and **why** multiple components are
 
 **Prepare a full release candidate:** tell it, *"Perform VQS candidate repair, verify on real Power BI Desktop with supported controls/DAX and prepare private evidence for an independent reviewer. Don't publish or overwrite the original without explicit authorization."*
 
-VQS v0.7.1 has thirteen MCP tools, including `vqs_xray` and `vqs_visual_qa` for intelligent
+VQS v0.8.0 has thirteen MCP tools, including `vqs_xray` and `vqs_visual_qa` for intelligent
 visual QA diagnostics and `vqs_theme` for inspect/preview/apply/audit.
 Theme apply requires an explicit disposable candidate; older agents retain
 the legacy full text-envelope handshake. `vqs_promote` remains a separate,

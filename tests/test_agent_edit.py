@@ -200,7 +200,7 @@ def test_agent_docs_teach_the_same_quick_path_as_the_guide():
     root = Path(__file__).resolve().parents[1]
     skill = (root / ".agents/skills/vqs/SKILL.md").read_text(encoding="utf-8")
     quickstart = (root / "docs/AI_AGENT_QUICKSTART.md").read_text(encoding="utf-8")
-    for step in ("--brief", "--apply all --dry-run"):  # the measured AGENTS.md text and the docs agree
+    for step in ("--brief", "--apply all --dry-run", "vqs restyle"):  # the measured AGENTS.md text and the docs agree
         assert step in agent_edit.GUIDE and step in skill and step in quickstart, step
     for step in ("vqs agents-md", "vqs gate"):
         assert step in skill and step in quickstart, step

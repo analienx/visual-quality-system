@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.8.0 - 2026-12-22 - restyle a report in one command
+
+- **`vqs restyle REPORT`** writes a themed copy, compares Microsoft validation before and after, and prints which `.pbip` to open. New errors or a failed integrity check exit 2; a validator that could not run exits 1 and is never reported as a pass.
+- **`--brand "#hex[,#hex,#hex]"`** builds a full light or dark palette from brand colours with readable contrast and distinguishable chart colours. Adjusted colours are printed old -> new.
+- **`--gallery`** writes one self-contained HTML page sketching the report's own layout in every palette. It is a sketch, not a render.
+- **Fixed: theming was refused for no reason.** A first colour on a visual without formatting was read as a selector change and blocked 5 of 14 public test reports.
+- **Fixed: theming could write an invalid report.** A report without a custom theme got one without the `reportVersionAtImport` Microsoft requires, while VQS said pass. The base theme's value is now copied; a report that names none is refused. **Reports themed with v0.7.1 or earlier may have this error: theme them again.**
+- **`vqs --help`** starts with the few main commands. Every existing command is unchanged.
+
 ## v0.7.1 - 2026-12-20 - real-world reports
 
 Found by running v0.7.0 on 14 public PBIR reports (5 could not be read; now 2, which Microsoft's validator also rejects).

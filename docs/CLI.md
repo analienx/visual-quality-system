@@ -8,7 +8,7 @@ supports explicit `release_scope=powerbi-core|word-docx|combined`;
 this field is **not** a documented CLI flag. See
 [architecture](ARCHITECTURE.md) and [acceptance](ACCEPTANCE_MATRIX.md).
 
-Install the [v0.7.1 release wheel](https://github.com/analienx/visual-quality-system/releases/tag/v0.7.1) with `pip install <wheel-file>` (use `pip install -e .` only for development) to expose the `vqs`
+Install the [v0.8.0 release wheel](https://github.com/analienx/visual-quality-system/releases/tag/v0.8.0) with `pip install <wheel-file>` (use `pip install -e .` only for development) to expose the `vqs`
 entry point. Every command below was executed against synthetic fixtures
 during development; see `tests/test_pipeline.py` and
 `tests/test_validate_commands.py` for runnable shapes.
@@ -24,6 +24,24 @@ below expose each stage separately for debugging (expert interface).
 `vqs --version` prints the package version and `python -m vqs`
 works anywhere the installed `vqs` does.
 
+
+<a id="restyle-a-report"></a>
+## Restyle a report (`vqs restyle`)
+
+```bash
+vqs restyle "Sales.pbip" --gallery                          # HTML page: your layout sketched in every palette
+vqs restyle "Sales.pbip" --palette petrol-gold --mode dark  # themed copy; the original is never changed
+vqs restyle "Sales.pbip" --brand "#0B5FFF,#FF7A00"          # the same, from 1-3 of your brand colours
+```
+
+- **What it writes:** a new folder with the themed report, its model and `.pbip`. `--out DIR` chooses the folder; the default is a new one in the user state directory. The original is never changed.
+- **`--palette NAME`** takes any name from `vqs theme presets` (default `executive-blue`); `--mode light|dark` (default light). Three palettes have no light version, and VQS says so when it falls back.
+- **`--brand`** takes 1-3 `#RRGGBB` colours. The first leads the charts, table headers and accents. A colour stays exact unless it would be hard to see on the background; then it is made darker or lighter and the change is printed.
+- **`--gallery`** writes one HTML file and nothing else. It is a layout sketch with placeholder shapes, not a Power BI render. `--page NAME` picks the page.
+- **Left unchanged:** colours VQS cannot classify safely, such as conditional formatting. The output counts them per page.
+- **Exit codes:** `0` no new Microsoft validation errors; `1` the validator could not run, so the copy is not validated; `2` blocked, new errors or a failed integrity check.
+
+`vqs theme` ([engine reference](THEME_ENGINE.md)) exposes the same engine step by step. Neither command shows how a page renders: open the copy in Power BI Desktop.
 
 ## X-Ray (read-only whole-report map)
 
@@ -337,10 +355,10 @@ The runner image and package index remain external inputs; a locked mirror or
 verified release wheel is needed if your environment requires stronger supply
 chain reproducibility.
 
-The gate and composite GitHub Action ship in v0.3.0 and continue in v0.7.1. VQS is not currently published
+The gate and composite GitHub Action ship in v0.3.0 and continue in v0.8.0. VQS is not currently published
 as a PyPI distribution. Select and review the source commit yourself, or use a
-[published release artifact](https://github.com/analienx/visual-quality-system/releases/tag/v0.7.1)
-after verifying its [SHA-256 digest](https://github.com/analienx/visual-quality-system/releases/download/v0.7.1/SHA256SUMS)
+[published release artifact](https://github.com/analienx/visual-quality-system/releases/tag/v0.8.0)
+after verifying its [SHA-256 digest](https://github.com/analienx/visual-quality-system/releases/download/v0.8.0/SHA256SUMS)
 and supported capabilities.
 
 The job deliberately uses `pull_request`, read-only repository permissions,

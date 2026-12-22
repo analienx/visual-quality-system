@@ -1306,17 +1306,39 @@ def _main(argv: list[str] | None = None) -> int:
     from .theme import palette_presets
 
     parser = argparse.ArgumentParser(
-        prog="vqs", description="Visual Quality System - Power BI quality and safe candidate repairs",
-        epilog=("Start here: `vqs xray REPORT` (what is wrong; --brief for agents), "
-                "`vqs set COPY --apply all --dry-run` (exact fixes on a working copy, with proof and undo), "
-                "`vqs gate HEAD --baseline BASE` (did a change make it worse). "
-                "Agents: `vqs agents-md FOLDER` writes this path into AGENTS.md. "
-                "`vqs fix`/`vqs run` are the candidate-copy repair and Desktop evidence workflows."))
+        prog="vqs", formatter_class=argparse.RawDescriptionHelpFormatter,
+        description=("Visual Quality System - better-looking, more consistent Power BI reports\n\n"
+                     "Main commands:\n"
+                     "  vqs restyle REPORT --gallery          compare palettes on your own layout\n"
+                     "  vqs restyle REPORT --palette NAME     themed copy; the original is never changed\n"
+                     "  vqs restyle REPORT --brand \"#0B5FFF\"  the same, from your brand colours\n"
+                     "  vqs xray REPORT                       what is inconsistent (--brief for agents)\n"
+                     "  vqs set COPY --apply all --dry-run    exact fixes on a working copy, with undo\n"
+                     "  vqs gate HEAD --baseline BASE         did a change make the report worse\n"
+                     "  vqs agents-md FOLDER                  teach AI agents this path"),
+        epilog="`vqs fix`/`vqs run` are the candidate-copy repair and Desktop evidence workflows.")
     parser.add_argument("--version", action="version",
                         version=f"vqs {package_version() or 'unknown'}")
-    commands = parser.add_subparsers(dest="command", required=True)
+    commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND",
+                                     title="All commands (most are advanced)")
     inventory = commands.add_parser("inventory", help="Read PBIR definition and bindings; not design approval")
     inventory.add_argument("report", type=Path, help="Enhanced-format *.Report folder")
+    restyle_cmd = commands.add_parser(
+        "restyle", help="Themed, validated COPY of a report in one command (original untouched)")
+    restyle_cmd.add_argument("report", type=Path, help="*.Report folder or .pbip")
+    restyle_palette = restyle_cmd.add_mutually_exclusive_group()
+    restyle_palette.add_argument("--palette", choices=palette_presets(), default=None,
+                                 help="Packaged palette (default executive-blue; see `vqs theme presets`)")
+    restyle_palette.add_argument("--brand", metavar='"#HEX[,#HEX[,#HEX]]"', default=None,
+                                 help="Build a palette from 1-3 brand colours; the first leads the data colours")
+    restyle_cmd.add_argument("--mode", choices=("light", "dark"), default="light")
+    restyle_cmd.add_argument("--gallery", action="store_true",
+                             help="Only write an HTML page sketching your report's layout in every palette")
+    restyle_cmd.add_argument("--page", metavar="NAME", default=None,
+                             help="Page to sketch with --gallery (default: the one with the most visuals)")
+    restyle_cmd.add_argument("--out", type=Path, default=None,
+                             help="New folder for the copy (default: a new folder in the user state directory)")
+    restyle_cmd.add_argument("--format", choices=("text", "json"), default="text")
     theme_cmd = commands.add_parser(
         "theme", help="Adaptive Light/Dark theme engine (candidate-only)")
     theme_actions = theme_cmd.add_subparsers(dest="theme_action", required=True)
@@ -1856,6 +1878,10 @@ def _main(argv: list[str] | None = None) -> int:
     fix_cmd.add_argument("--report-out", type=Path, default=None)
     commands.add_parser("mcp", help="Launch the stdio MCP server (tools vqs_*)")
     args = parser.parse_args(argv)
+    if args.command == "restyle":
+        from vqs.restyle import cli as restyle_cli
+
+        return restyle_cli(args)
     if args.command == "theme":
         return _theme(args)
     if args.command == "triage":

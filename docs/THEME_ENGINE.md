@@ -38,6 +38,8 @@ selectors, and interactions are never modified.
 
 ## Commands
 
+For everyday use, start with [`vqs restyle`](CLI.md#restyle-a-report): one command for a themed, validated copy. The commands below expose each step.
+
 ```console
 vqs theme inspect REPORT --out theme-inventory.json
 vqs theme preview REPORT --mode dark --out plan.json
