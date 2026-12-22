@@ -253,10 +253,9 @@ def _codes(result: dict[str, Any]) -> Counter:
 
 def compare_validation(source: dict[str, Any], copy: dict[str, Any]) -> dict[str, Any]:
     """Per-diagnostic-code error comparison; anything not run is 'not validated', never a pass."""
-    ran = ("valid", "invalid")
-    if source.get("status") not in ran or copy.get("status") not in ran:
-        why = [f"{name}: {r.get('status')}" + (f" ({r['note']})" if r.get("note") else "")
-               for name, r in (("original", source), ("copy", copy)) if r.get("status") not in ran]
+    why = [f"{name}: {reason}" for name, r in (("original", source), ("copy", copy))
+           if (reason := mscli.not_checked(r))]
+    if why:
         return {"state": "not_validated", "reason": "; ".join(why), "new_errors": []}
     before, after = _codes(source), _codes(copy)
     new = [{"code": code, "before": before.get(code, 0), "after": count}

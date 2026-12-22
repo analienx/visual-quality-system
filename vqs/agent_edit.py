@@ -306,13 +306,20 @@ def _validation_lines(before: dict, after: dict) -> tuple[list[str], bool]:
     def problems(result: dict) -> list[str]:
         return [str(p) for p in [*(result.get("errors") or []), *(result.get("warnings") or [])]]
 
-    ran = ("valid", "invalid")
+    # An outage is "not checked", also when it was there before the edit.
+    unchecked = mscli.not_checked(before) or mscli.not_checked(after)
+    # The listed problems are capped, so the status and the totals count as well.
+    worse = (after.get("status") == "invalid" and before.get("status") != "invalid") or any(
+        (after.get(k) or 0) > (before.get(k) or 0) for k in ("errorCount", "warningCount"))
     new = list((Counter(problems(after)) - Counter(problems(before))).elements())
     old = len(problems(after)) - len(new)
     lines = [f"Microsoft validate: {after.get('status')}, {len(after.get('errors') or [])} errors, "
              f"{len(after.get('warnings') or [])} warnings" + (f" ({old} were there before the edit)" if old else "")]
-    return ([*lines, *(f"  {p}"[:240] for p in new[:10])],
-            after.get("status") in ran and before.get("status") in ran and not new)
+    if unchecked:
+        lines.append(f"  not validated: {unchecked}. This is not a pass.")
+    elif worse and not new:
+        lines.append("  the edit added problems that the validator does not list: run it on the original and the copy")
+    return [*lines, *(f"  {p}"[:240] for p in new[:10])], not (unchecked or worse or new)
 
 
 def set_properties(report: str | Path, lines: list[str], *, validate: bool = True, apply: list[str] | None = None,

@@ -8,6 +8,7 @@ VQS makes the same edits every time and covers every page, so large reports are 
 
 - **Short answers for large reports.** `vqs xray --brief` prints one line per page above 15 pages; `--pages NAME,NAME` (MCP: `pages`) shows the details of single pages. `vqs set` groups more than 40 edits by kind. `vqs restyle` shortens its list of kept meanings.
 - **Fixed: `vqs set` reported exit 1 when the report already had validator warnings.** Only problems that the edit adds count now. Older ones are still shown, and a missing or failed validation is still not a pass.
+- **Fixed: `vqs restyle` called a copy validated when Microsoft's schema server was unreachable.** It now says "not validated", which is not a pass. `vqs set` follows the same rule.
 - **Agent skill:** how to work with large reports and which pages to look at. Run `vqs agents-md FOLDER` again to update it.
 - **Documentation:** new [user guide](USER_GUIDE.md) and [AI agent setup](AI_AGENT_QUICKSTART.md) with ready-made prompts. The repair and evidence workflows moved to [advanced workflows](ADVANCED_WORKFLOWS.md).
 

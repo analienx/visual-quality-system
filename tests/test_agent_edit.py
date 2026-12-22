@@ -318,3 +318,22 @@ def test_problems_that_were_there_before_an_edit_do_not_fail_it(tmp_path, monkey
     assert rc == 1 and "bad value" in out[-1]
     monkeypatch.setattr(agent_edit.mscli, "validate", lambda d: {"status": "unavailable"})
     assert agent_edit.set_properties(report, [f"{name} labels.fontSize=14"])[1] == 1  # not checked is never a pass
+    offline = {**old, "warnings": [f"{agent_edit.mscli.SCHEMA_UNREACHABLE}: could not fetch"]}
+    monkeypatch.setattr(agent_edit.mscli, "validate", lambda d: offline)  # the same outage before and after
+    out, rc = agent_edit.set_properties(report, [f"{name} labels.fontSize=15"])
+    assert rc == 1 and any("This is not a pass" in line for line in out)
+    answers = iter([{**old, "warnings": []}, {"status": "invalid", "errors": [], "warnings": []}])
+    monkeypatch.setattr(agent_edit.mscli, "validate", lambda d: next(answers))
+    assert agent_edit.set_properties(report, [f"{name} labels.fontSize=16"])[1] == 1  # invalid without a listed problem
+    answers = iter([{**old, "warningCount": 50}, {**old, "warningCount": 51}])  # the list is capped, the total is not
+    monkeypatch.setattr(agent_edit.mscli, "validate", lambda d: next(answers))
+    assert agent_edit.set_properties(report, [f"{name} labels.fontSize=17"])[1] == 1
+
+
+def test_restyle_does_not_call_an_outage_validated():
+    from vqs.restyle import compare_validation
+
+    outage = {"status": "valid", "errors": [], "warnings": [f"{agent_edit.mscli.SCHEMA_UNREACHABLE}: x"]}
+    fine = {"status": "valid", "errors": [], "warnings": []}
+    assert compare_validation(outage, outage)["state"] == "not_validated"
+    assert compare_validation(fine, fine)["state"] == "ok"

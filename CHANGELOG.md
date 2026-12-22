@@ -4,6 +4,7 @@
 
 - **Short answers for large reports.** `vqs xray --brief` prints one line per page above 15 pages; `--pages` (MCP `pages`) shows the visuals of the pages you name. `vqs set` groups more than 40 edits by kind, and `vqs restyle` shortens its list of kept meanings. A complete job on a 150-page report now returns about 4,300 tokens instead of 78,000.
 - **Fixed: `vqs set` ended with exit 1 when the report already had validator warnings.** Only problems that the edit adds count now; the older ones are shown as such.
+- **Fixed: `vqs restyle` called a copy validated when Microsoft's schema server was unreachable.** It now says "not validated", which is not a pass. `vqs set` follows the same rule.
 - **The agent skill covers large reports:** whole-report commands instead of page by page, and which pages to render.
 - **Documentation rewritten around what you want to do:** README, [user guide](docs/USER_GUIDE.md) and [AI agent setup](docs/AI_AGENT_QUICKSTART.md) with prompts. The repair and evidence workflows moved unshortened to [advanced workflows](docs/ADVANCED_WORKFLOWS.md).
 
