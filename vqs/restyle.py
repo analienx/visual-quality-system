@@ -15,13 +15,17 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
+from vqs.pbir import read_report_files
 from vqs.powerbi.author import mscli
 from vqs.series_readability import MATRICES, categorical_series_findings, distance
 from vqs.theme import (
     ThemeError,
+    _read_json,
+    _set_path,
     apply_theme,
     audit_candidate,
     contrast_ratio,
+    inventory,
     load_palette,
     palette_contrast_check,
     resolve_report_dir,
@@ -51,11 +55,11 @@ def _hls(color: str, hue: float | None = None, light: float | None = None, sat: 
                                     lightness if light is None else light, s if sat is None else sat))
 
 
-def _readable_on(color: str, backgrounds: list[str], mode: str) -> str:
-    """`color`, or the same hue moved darker (light) / lighter (dark) until 3:1 on every background."""
+def _readable_on(color: str, backgrounds: list[str], mode: str, minimum: float = _DATA_CONTRAST) -> str:
+    """`color`, or the same hue moved darker (light) / lighter (dark) until it is visible on every background."""
     step = -0.01 if mode == "light" else 0.01
     h, lightness, s = colorsys.rgb_to_hls(*_rgb(color))
-    while min(contrast_ratio(color, bg) for bg in backgrounds) < _DATA_CONTRAST and 0.0 < lightness < 1.0:
+    while min(contrast_ratio(color, bg) for bg in backgrounds) < minimum and 0.0 < lightness < 1.0:
         lightness = max(0.0, min(1.0, lightness + step))
         color = _hex(colorsys.hls_to_rgb(h, lightness, s))
     return color
@@ -124,6 +128,60 @@ def _fill_series(chosen: list[str], palette: dict[str, Any], mode: str) -> list[
     return series
 
 
+def _is_status(color: str) -> bool:
+    """A clearly red, amber or green colour: on a single KPI it usually means bad, warning or good."""
+    r, g, b = _rgb(color)
+    hue, _, sat = colorsys.rgb_to_hls(r, g, b)
+    degrees = hue * 360
+    return sat > 0.4 and max(r, g, b) - min(r, g, b) > 0.25 and (
+        degrees <= 50 or degrees >= 340 or 90 <= degrees <= 165)
+
+
+def _keep_status_text(cand_report: Path, changes: list[dict[str, Any]], palette: dict[str, Any],
+                      mode: str) -> tuple[list[dict], list[str]]:
+    """Text colours that carry meaning keep their hue, in a shade that is readable on the new background.
+
+    Two cases: KPI values that stand out in red/amber/green (theming made them neutral), and conditional
+    text colours (theming left them, so they may be unreadable now). Returns (edits, warnings). A rule that
+    colours the cell background is only reported: which colour should give way is a design decision.
+    """
+    names = _page_names(cand_report)
+    found = inventory(cand_report)
+    kpis = {(c["file"], c["pointer"]): str(c["old"]).strip("'").upper() for c in changes
+            if c.get("role") == "foreground" and "card" in str(c.get("visualType", "")).casefold()
+            and c["pointer"].startswith("/visual/objects/labels/")}
+    share = Counter(kpis.values())
+    cards = sum("card" in str((v.get("visual") or {}).get("visualType", "")).casefold()  # with or without a colour
+                for v in read_report_files(cand_report)["visuals"].values())
+    standout = {k: v for k, v in kpis.items() if _HEX6.fullmatch(v) and _is_status(v) and share[v] * 2 < cards}
+    rules = [o for o in found if o["classification"] == "preserved" and o.get("visual")
+             and "Conditional" in o["_path"] and _HEX6.fullmatch(str(o["old"]).strip("'"))]
+    painted: dict[str, set[str]] = {}
+    for o in rules:
+        if "backColor" in o["_path"]:
+            painted.setdefault(o["file"], set()).add(str(o["old"]).strip("'"))
+    texts = [(o, standout[(o["file"], o["pointer"])]) for o in found if (o["file"], o["pointer"]) in standout]
+    texts += [(o, str(o["old"]).strip("'").upper()) for o in rules
+              if "fontColor" in o["_path"] and o["file"] not in painted]
+    edits, docs = [], {}
+    for o, old in texts:
+        new = _readable_on(old, [palette["surface"], palette["rowAlternate"]], mode, 4.5)
+        if new != str(o["old"]).strip("'").upper():
+            doc = docs.setdefault(o["file"], _read_json(cand_report / o["file"]))
+            _set_path(doc, o["_path"], f"'{new}'")
+            edits.append({"page": names.get(o["page"], o["page"]), "visual": o["visual"], "old": old, "new": new})
+    for file, doc in docs.items():
+        (cand_report / file).write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    warnings = []
+    for file, colors in sorted(painted.items()):
+        hard = sorted(c for c in colors if contrast_ratio(c, palette["foreground"]) < 4.5)
+        if hard:
+            parts = file.split("/")
+            warnings.append(f"{names.get(parts[2], parts[2])} / {parts[4]}: a rule paints cells {', '.join(hard)}; "
+                            f"the new text colour {palette['foreground']} is hard to read on that")
+    return edits, warnings
+
+
 def _codes(result: dict[str, Any]) -> Counter:
     full = (result.get("diagnostics_full") or {}).get("errors") or []
     return Counter(str(line).split(":", 1)[0] for line in full)
@@ -175,6 +233,11 @@ def restyle(report: str | Path, palette: dict[str, Any], mode: str, out: Path,
     before = source_digest(report_dir)
     manifest = apply_theme(report_dir, mode, palette, out)
     cand_report = Path(out) / manifest["candidateReport"]
+    text_edits, warnings = _keep_status_text(cand_report, manifest["changes"], palette, mode)
+    if text_edits:  # deliberate re-seal: the audit still checks this digest against the final copy
+        manifest.update(candidateDigest=source_digest(cand_report), statusTextEdits=text_edits)
+        (Path(out) / "theme-manifest.json").write_text(
+            json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     audit = audit_candidate(cand_report)
     validate = validate or mscli.validate
     check = compare_validation(validate(report_dir), validate(cand_report))
@@ -190,6 +253,7 @@ def restyle(report: str | Path, palette: dict[str, Any], mode: str, out: Path,
         "copy": str(out), "open": str(Path(out) / (wrapper or manifest["candidateReport"])),
         "coloursChanged": len(manifest["changes"]),
         "coloursLeft": len(left), "coloursLeftByPage": _left_by_page(cand_report, left),
+        "statusText": text_edits, "warnings": warnings,
         "adjusted": adjusted or [], "notes": notes or [],
         "integrity": audit["integrityStatus"], "validation": check,
         "originalUnmodified": unmodified,
@@ -206,6 +270,10 @@ def render_text(result: dict[str, Any]) -> str:
     left = result["coloursLeft"]
     lines.append(f"Custom colours left unchanged: {left}" + (
         " (" + ", ".join(f"{p}: {n}" for p, n in result["coloursLeftByPage"].items()) + ")" if left else ""))
+    for edit in result["statusText"]:
+        lines.append(f"Status colour kept: {edit['page']} / {edit['visual']} "
+                     f"{edit['old']} -> {edit['new']}")
+    lines += [f"CHECK in Desktop: {w}" for w in result["warnings"]]
     for item in result.get("adjusted") or []:
         lines.append(f"Brand colour adjusted for visibility on the {result['mode']} surface: "
                      f"{item['brand']} {item['old']} -> {item['new']}")
@@ -253,7 +321,9 @@ def cli(args) -> int:
                 notes = [f"{label} has no {args.mode} version, so this copy uses executive-blue {args.mode}"]
         result = restyle(args.report, palette, args.mode, out, label, adjusted=adjusted, notes=notes)
     except (ThemeError, OSError, ValueError, KeyError, TypeError) as exc:
-        print(f"blocked: {exc}")
+        hint = ("; --out must be outside the report's project folder (or leave it out)"
+                if "overlaps the original" in str(exc) else "")
+        print(f"blocked: {exc}{hint}")
         return 2
     print(json.dumps(result, indent=2, ensure_ascii=False) if args.format == "json" else render_text(result))
     return result["exit"]

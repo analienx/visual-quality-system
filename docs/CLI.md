@@ -38,7 +38,9 @@ vqs restyle "Sales.pbip" --brand "#0B5FFF,#FF7A00"          # the same, from 1-3
 - **`--palette NAME`** takes any name from `vqs theme presets` (default `executive-blue`); `--mode light|dark` (default light). Three palettes have no light version, and VQS says so when it falls back.
 - **`--brand`** takes 1-3 `#RRGGBB` colours. The first leads the charts, table headers and accents. A colour stays exact unless it would be hard to see on the background; then it is made darker or lighter and the change is printed.
 - **`--gallery`** writes one HTML file and nothing else. It is a layout sketch with placeholder shapes, not a Power BI render. `--page NAME` picks the page.
-- **Left unchanged:** colours VQS cannot classify safely, such as conditional formatting. The output counts them per page.
+- **Status colours:** a KPI value that stands out in red, amber or green keeps that hue. If most KPI values share the colour, it counts as the old styling and is replaced.
+- **Conditional formatting:** rules are kept. Text colours in a rule keep their hue but are made lighter or darker when they would be hard to read, and each change is printed. If a rule colours the cell background and the new text is hard to read on it, VQS prints `CHECK in Desktop` instead of guessing.
+- **Left unchanged:** colours VQS cannot classify safely. The output counts them per page.
 - **Exit codes:** `0` no new Microsoft validation errors; `1` the validator could not run, so the copy is not validated; `2` blocked, new errors or a failed integrity check.
 
 `vqs theme` ([engine reference](THEME_ENGINE.md)) exposes the same engine step by step. Neither command shows how a page renders: open the copy in Power BI Desktop.
