@@ -34,6 +34,7 @@ from vqs.theme import (
 
 _HEX6 = re.compile(r"#[0-9A-Fa-f]{6}")
 _INK, _PAPER, _BLACK = "#0B1220", "#FFFFFF", "#000000"
+_SHADE_TEXT = re.compile(r"\b(?:dark|light)(?:er|est)\b", re.IGNORECASE)
 _DATA_CONTRAST = 3.0  # WCAG 1.4.11 non-text contrast for chart marks against the surface
 
 
@@ -137,12 +138,66 @@ def _is_status(color: str) -> bool:
         degrees <= 50 or degrees >= 340 or 90 <= degrees <= 165)
 
 
-def _keep_status_text(cand_report: Path, changes: list[dict[str, Any]], palette: dict[str, Any],
+def _is_grey(color: str) -> bool:
+    return colorsys.rgb_to_hls(*_rgb(color))[2] < 0.35
+
+
+def _keep_text_hierarchy(changes: list[dict[str, Any]], palette: dict[str, Any]) -> dict[tuple[str, str], tuple[str, str]]:
+    """Grey text-box text that was clearly weaker than the page's strongest text stays the weaker colour."""
+    pages: dict[str, dict[tuple[str, str], str]] = {}
+    for c in changes:
+        old = str(c["old"]).strip("'").upper()
+        if "/textRuns/" in c["pointer"] and c.get("role") == "foreground" and _HEX6.fullmatch(old):
+            pages.setdefault(c["file"].split("/")[2], {})[(c["file"], c["pointer"])] = old
+    out = {}
+    for runs in pages.values():
+        # The source page is light when most of its text is readable on white.
+        light = sum(contrast_ratio(v, _PAPER) >= 4.5 for v in runs.values()) * 2 >= len(runs)
+        weight = {v: contrast_ratio(v, _PAPER if light else _BLACK) for v in runs.values()}
+        top = max(weight.values())
+        # Below 3:1 it was written for another background (a banner), so it says nothing about hierarchy.
+        out.update({k: (v, palette["mutedForeground"]) for k, v in runs.items()
+                    if _is_grey(v) and 3.0 <= weight[v] < 0.6 * top})
+    return out
+
+
+def _keep_scale_direction(cand_report: Path, changes: list[dict[str, Any]], palette: dict[str, Any],
+                          names: dict[str, str]) -> tuple[dict[tuple[str, str], tuple[str, str]], list[str]]:
+    """A page that says "darker = higher" must stay true; a scale reversed without such text is reported."""
+    scales: dict[tuple[str, str], dict[str, dict[str, Any]]] = {}
+    for c in changes:
+        if "/linearGradient" in c["pointer"]:
+            base, stop = re.split(r"/linearGradient[23]/", c["pointer"])
+            scales.setdefault((c["file"], base), {})[stop.split("/")[0]] = c
+    out, warnings = {}, []
+    strong = palette["gradientCenter"]  # the far end that is still visible on the new background
+    for (file, _), stops in sorted(scales.items()):
+        if not {"min", "max"} <= stops.keys() or not all(
+                _HEX6.fullmatch(str(c["old"]).strip("'")) for c in stops.values()):
+            continue
+        (was_min, was_max), (now_min, now_max) = (
+            [contrast_ratio(str(stops[s][key]).strip("'"), _BLACK) for s in ("min", "max")] for key in ("old", "new"))
+        if max(was_min, was_max) < 1.5 * min(was_min, was_max) or (was_min < was_max) == (now_min < now_max):
+            continue
+        page = cand_report / "/".join(file.split("/")[:3])
+        if any(_SHADE_TEXT.search(f.read_text(encoding="utf-8-sig")) for f in page.glob("visuals/*/visual.json")):
+            ends = {"min": palette["gradientMax"], "mid": _mix(palette["gradientMax"], strong, 0.5), "max": strong}
+            out.update({(file, c["pointer"]): (str(c["old"]).strip("'").upper(), ends[s]) for s, c in stops.items()})
+        else:
+            now = "lighter" if now_max > now_min else "darker"
+            parts = file.split("/")
+            warnings.append(f"{names.get(parts[2], parts[2])} / {parts[4]}: the colour scale is reversed, "
+                            f"higher values are now {now}")
+    return out, warnings
+
+
+def _keep_meaning(cand_report: Path, changes: list[dict[str, Any]], palette: dict[str, Any],
                       mode: str) -> tuple[list[dict], list[str]]:
     """Text colours that carry meaning keep their hue, in a shade that is readable on the new background.
 
-    Two cases: KPI values that stand out in red/amber/green (theming made them neutral), and conditional
-    text colours (theming left them, so they may be unreadable now). Returns (edits, warnings). A rule that
+    KPI values that stand out in red/amber/green and reference lines in those colours (theming made them
+    neutral), and conditional text colours (theming left them, so they may be unreadable now). Also keeps
+    muted text muted and a described colour scale in its direction. Returns (edits, warnings). A rule that
     colours the cell background is only reported: which colour should give way is a design decision.
     """
     names = _page_names(cand_report)
@@ -163,16 +218,25 @@ def _keep_status_text(cand_report: Path, changes: list[dict[str, Any]], palette:
     texts = [(o, standout[(o["file"], o["pointer"])]) for o in found if (o["file"], o["pointer"]) in standout]
     texts += [(o, str(o["old"]).strip("'").upper()) for o in rules
               if "fontColor" in o["_path"] and o["file"] not in painted]
+    backgrounds = [palette["surface"], palette["rowAlternate"]]
+    planned = [(o, old, _readable_on(old, backgrounds, mode, 4.5)) for o, old in texts]
+    fixed, warnings = _keep_scale_direction(cand_report, changes, palette, names)
+    fixed.update(_keep_text_hierarchy(changes, palette))
+    for c in changes:
+        old = str(c["old"]).strip("'").upper()
+        if re.search(r"/[xy]AxisReferenceLine/", c["pointer"]) and _HEX6.fullmatch(old) and _is_status(old):
+            fixed[(c["file"], c["pointer"])] = (
+                old, _readable_on(old, backgrounds, mode, 4.5 if "/dataLabelColor/" in c["pointer"] else _DATA_CONTRAST))
+    planned += [(o, *fixed[(o["file"], o["pointer"])]) for o in found if (o["file"], o["pointer"]) in fixed]
     edits, docs = [], {}
-    for o, old in texts:
-        new = _readable_on(old, [palette["surface"], palette["rowAlternate"]], mode, 4.5)
+    for o, old, new in planned:
         if new != str(o["old"]).strip("'").upper():
             doc = docs.setdefault(o["file"], _read_json(cand_report / o["file"]))
-            _set_path(doc, o["_path"], f"'{new}'")
+            # Text-box runs hold a bare colour; every other literal is quoted.
+            _set_path(doc, o["_path"], new if "textRuns" in o["_path"] else f"'{new}'")
             edits.append({"page": names.get(o["page"], o["page"]), "visual": o["visual"], "old": old, "new": new})
     for file, doc in docs.items():
         (cand_report / file).write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    warnings = []
     for file, colors in sorted(painted.items()):
         hard = sorted(c for c in colors if contrast_ratio(c, palette["foreground"]) < 4.5)
         if hard:
@@ -233,7 +297,7 @@ def restyle(report: str | Path, palette: dict[str, Any], mode: str, out: Path,
     before = source_digest(report_dir)
     manifest = apply_theme(report_dir, mode, palette, out)
     cand_report = Path(out) / manifest["candidateReport"]
-    text_edits, warnings = _keep_status_text(cand_report, manifest["changes"], palette, mode)
+    text_edits, warnings = _keep_meaning(cand_report, manifest["changes"], palette, mode)
     if text_edits:  # deliberate re-seal: the audit still checks this digest against the final copy
         manifest.update(candidateDigest=source_digest(cand_report), statusTextEdits=text_edits)
         (Path(out) / "theme-manifest.json").write_text(
@@ -271,7 +335,7 @@ def render_text(result: dict[str, Any]) -> str:
     lines.append(f"Custom colours left unchanged: {left}" + (
         " (" + ", ".join(f"{p}: {n}" for p, n in result["coloursLeftByPage"].items()) + ")" if left else ""))
     for edit in result["statusText"]:
-        lines.append(f"Status colour kept: {edit['page']} / {edit['visual']} "
+        lines.append(f"Meaning kept: {edit['page']} / {edit['visual']} "
                      f"{edit['old']} -> {edit['new']}")
     lines += [f"CHECK in Desktop: {w}" for w in result["warnings"]]
     for item in result.get("adjusted") or []:

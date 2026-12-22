@@ -6,9 +6,15 @@
 
 ## Published versions
 
-### v0.8.0 — latest
+### v0.8.1 — latest
 
-**Prepared 22 December 2026.** `vqs restyle`: a themed, validated copy in one command, from a packaged palette or 1-3 brand colours, plus a gallery sketching the report's own layout in every palette. Fixes two theme bugs that blocked or invalidated 9 of 14 public test reports. Static CI only; the owner accepted author-side review alone for this release; no report-level G2/G4/G6 acceptance.
+**Prepared 22 December 2026.** Correction to `vqs restyle`: described colour scales ("darker = higher"), muted subtitles and coloured target lines keep their meaning; other reversed scales are reported. Static CI only; the owner accepted author-side review alone; no report-level G2/G4/G6 acceptance.
+
+[Download v0.8.1](https://github.com/analienx/visual-quality-system/releases/tag/v0.8.1) · [SHA-256 checksums](https://github.com/analienx/visual-quality-system/releases/download/v0.8.1/SHA256SUMS) · [Release notes and limits](RELEASE_NOTES_v0.8.1.md)
+
+### v0.8.0
+
+**Published 22 December 2026.** `vqs restyle`: a themed, validated copy in one command, from a packaged palette or 1-3 brand colours, plus a gallery sketching the report's own layout in every palette. Fixes two theme bugs that blocked or invalidated 9 of 14 public test reports. Static CI only; the owner accepted author-side review alone for this release; no report-level G2/G4/G6 acceptance.
 
 [Download v0.8.0](https://github.com/analienx/visual-quality-system/releases/tag/v0.8.0) · [SHA-256 checksums](https://github.com/analienx/visual-quality-system/releases/download/v0.8.0/SHA256SUMS) · [Release notes and limits](RELEASE_NOTES_v0.8.0.md)
 

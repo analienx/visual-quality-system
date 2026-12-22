@@ -8,7 +8,7 @@ supports explicit `release_scope=powerbi-core|word-docx|combined`;
 this field is **not** a documented CLI flag. See
 [architecture](ARCHITECTURE.md) and [acceptance](ACCEPTANCE_MATRIX.md).
 
-Install the [v0.8.0 release wheel](https://github.com/analienx/visual-quality-system/releases/tag/v0.8.0) with `pip install <wheel-file>` (use `pip install -e .` only for development) to expose the `vqs`
+Install the [v0.8.1 release wheel](https://github.com/analienx/visual-quality-system/releases/tag/v0.8.1) with `pip install <wheel-file>` (use `pip install -e .` only for development) to expose the `vqs`
 entry point. Every command below was executed against synthetic fixtures
 during development; see `tests/test_pipeline.py` and
 `tests/test_validate_commands.py` for runnable shapes.
@@ -39,6 +39,8 @@ vqs restyle "Sales.pbip" --brand "#0B5FFF,#FF7A00"          # the same, from 1-3
 - **`--brand`** takes 1-3 `#RRGGBB` colours. The first leads the charts, table headers and accents. A colour stays exact unless it would be hard to see on the background; then it is made darker or lighter and the change is printed.
 - **`--gallery`** writes one HTML file and nothing else. It is a layout sketch with placeholder shapes, not a Power BI render. `--page NAME` picks the page.
 - **Status colours:** a KPI value that stands out in red, amber or green keeps that hue. If most KPI values share the colour, it counts as the old styling and is replaced.
+- **Target lines and subtitles:** a red, amber or green reference line keeps its hue; grey text-box text that is weaker than the page's titles stays muted.
+- **Colour scales (maps, charts coloured by value):** if the page says "darker" or "lighter", the scale keeps its direction so the text stays true. Any other scale that ends up reversed is printed as `CHECK in Desktop`.
 - **Conditional formatting:** rules are kept. Text colours in a rule keep their hue but are made lighter or darker when they would be hard to read, and each change is printed. If a rule colours the cell background and the new text is hard to read on it, VQS prints `CHECK in Desktop` instead of guessing.
 - **Left unchanged:** colours VQS cannot classify safely. The output counts them per page.
 - **Exit codes:** `0` no new Microsoft validation errors; `1` the validator could not run, so the copy is not validated; `2` blocked, new errors or a failed integrity check.
@@ -357,10 +359,10 @@ The runner image and package index remain external inputs; a locked mirror or
 verified release wheel is needed if your environment requires stronger supply
 chain reproducibility.
 
-The gate and composite GitHub Action ship in v0.3.0 and continue in v0.8.0. VQS is not currently published
+The gate and composite GitHub Action ship in v0.3.0 and continue in v0.8.1. VQS is not currently published
 as a PyPI distribution. Select and review the source commit yourself, or use a
-[published release artifact](https://github.com/analienx/visual-quality-system/releases/tag/v0.8.0)
-after verifying its [SHA-256 digest](https://github.com/analienx/visual-quality-system/releases/download/v0.8.0/SHA256SUMS)
+[published release artifact](https://github.com/analienx/visual-quality-system/releases/tag/v0.8.1)
+after verifying its [SHA-256 digest](https://github.com/analienx/visual-quality-system/releases/download/v0.8.1/SHA256SUMS)
 and supported capabilities.
 
 The job deliberately uses `pull_request`, read-only repository permissions,

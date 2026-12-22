@@ -34,6 +34,9 @@ vqs set edits REPORT in place: run it on a working copy or a committed project, 
 Recolour the whole report (theme, dark mode, brand colours) with one command, not per visual:
    vqs restyle REPORT --palette NAME|--brand "#0B5FFF" [--mode dark] [--out DIR] writes a themed copy
    (DIR must be outside the project folder) and prints what it changed, left alone and validated.
+   Then look, because files do not show what a reader sees: open the original and the copy in Power BI
+   Desktop, run powerbi-desktop screenshot-all --output-dir DIR on each and compare page by page.
+   Warning colours must still stand out and texts such as "darker = higher" must still be true.
 Values: labelDisplayUnits = unit divisor (1000 thousands, 1000000 millions); labelPrecision = decimals;
 columnAdjustment fitToContent|growToFit|fixedWidth; gridlineStyle solid|dashed|dotted; radius/padding px.
 Every set run is all-or-nothing and prints its own proof: old -> new per edit, the changed files, that

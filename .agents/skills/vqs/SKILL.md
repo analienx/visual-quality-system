@@ -6,7 +6,7 @@ description: Deterministic Power BI quality review, source/model/render evidence
 # VQS: orchestrated quality gate (not a competing report-authoring skill)
 
 **Public workflows:**
-- `vqs restyle "<report>" --palette NAME|--brand "#hex[,#hex,#hex]" [--mode dark]`: themed, validated copy in one command (original untouched). Use it for any "recolour", "dark mode" or "brand colours" request instead of editing colours per visual. `--gallery` writes a layout sketch in every palette for the person to choose from.
+- `vqs restyle "<report>" --palette NAME|--brand "#hex[,#hex,#hex]" [--mode dark]`: themed, validated copy in one command (original untouched). Use it for any "recolour", "dark mode" or "brand colours" request instead of editing colours per visual. `--gallery` writes a layout sketch in every palette for the person to choose from. Afterwards render the original and the copy (`powerbi-desktop screenshot-all`) and compare page by page: warning colours must still stand out and texts such as "darker = higher" must still be true.
 - `vqs xray "<report>" [--baseline "<baseline>"]` (or MCP `vqs_xray`): fast read-only whole-report static map (margins, fractional coords, overlaps, cross-page style/gridline differences, semantic color conflicts and multi-color bar observations, `fitToContent` table observations, spacing audit, and baseline `recommended_recapture_pages` including referenced model changes).
 - `vqs run --mode review|propose|repair --scope static|desktop|release`: orchestrated end-to-end VQS coordinator workflow.
 - `vqs gate "<edited>" --baseline "<baseline>"`: static PR/candidate regression gate.

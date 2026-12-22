@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.8.1 - 2026-12-22 - restyled copies keep their meaning
+
+- **Fixed: a map could say the opposite of its colours.** In dark mode the colour scale was reversed, so a title like "darker = higher" became false. If the page says darker or lighter (in English), the scale now keeps its direction; any other reversed scale is reported as `CHECK in Desktop`. **Look again at dark copies made with v0.8.0 or earlier that contain maps or gradient charts.**
+- **Fixed: subtitles lost their hierarchy.** Grey text-box text that was weaker than the page's titles got the title colour; it now stays muted.
+- **Fixed: red, amber or green target lines turned grey.** They keep their hue in a readable shade.
+- **Agent notes** (`vqs agents-md`) now tell agents to compare screenshots of the original and the copy.
+- `vqs restyle` prints `Meaning kept:` instead of `Status colour kept:`.
+
 ## v0.8.0 - 2026-12-22 - restyle a report in one command
 
 - **`vqs restyle REPORT`** writes a themed copy, compares Microsoft validation before and after, and prints which `.pbip` to open. New errors or a failed integrity check exit 2; a validator that could not run exits 1 and is never reported as a pass.
