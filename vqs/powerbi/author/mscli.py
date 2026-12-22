@@ -156,6 +156,16 @@ def _structured(stdout: str, returncode: int) -> dict[str, Any]:
                                  "warnings": full_warnings[:DIAGNOSTIC_LINE_LIMIT]}}
 
 
+def not_checked(result: dict[str, Any]) -> str | None:
+    """Why this result proves nothing (the validator did not run, or a schema was unreachable), else None."""
+    if result.get("status") not in ("valid", "invalid"):
+        return str(result.get("status")) + (f" ({result['note']})" if result.get("note") else "")
+    if any(str(p).startswith(SCHEMA_UNREACHABLE)
+           for p in [*(result.get("errors") or []), *(result.get("warnings") or [])]):
+        return "Microsoft's schemas were unreachable; repeat when online"
+    return None
+
+
 def validate(report_dir: str | Path, timeout: int = 300,
              tool: str = TOOL_NAME) -> dict[str, Any]:
     """Run validate on a candidate and keep the structured result and raw tail."""

@@ -1,5 +1,7 @@
 # VQS developer workflow quickstart (pre-alpha)
 
+> **Looking for how to use VQS?** Read the [user guide](USER_GUIDE.md) or the [AI agent setup](AI_AGENT_QUICKSTART.md). This older page is for developers of the evidence workflow.
+
 **Primary workflow: Power BI.** Word/DOCX is an independently gated
 optional component, not required for a Power BI core release.
 See [architecture](ARCHITECTURE.md) and

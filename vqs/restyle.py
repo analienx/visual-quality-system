@@ -253,10 +253,9 @@ def _codes(result: dict[str, Any]) -> Counter:
 
 def compare_validation(source: dict[str, Any], copy: dict[str, Any]) -> dict[str, Any]:
     """Per-diagnostic-code error comparison; anything not run is 'not validated', never a pass."""
-    ran = ("valid", "invalid")
-    if source.get("status") not in ran or copy.get("status") not in ran:
-        why = [f"{name}: {r.get('status')}" + (f" ({r['note']})" if r.get("note") else "")
-               for name, r in (("original", source), ("copy", copy)) if r.get("status") not in ran]
+    why = [f"{name}: {reason}" for name, r in (("original", source), ("copy", copy))
+           if (reason := mscli.not_checked(r))]
+    if why:
         return {"state": "not_validated", "reason": "; ".join(why), "new_errors": []}
     before, after = _codes(source), _codes(copy)
     new = [{"code": code, "before": before.get(code, 0), "after": count}
@@ -337,9 +336,12 @@ def render_text(result: dict[str, Any]) -> str:
     left = result["coloursLeft"]
     lines.append(f"Custom colours left unchanged: {left}" + (
         " (" + ", ".join(f"{p}: {n}" for p, n in result["coloursLeftByPage"].items()) + ")" if left else ""))
-    for edit in result["statusText"]:
+    kept = result["statusText"]
+    for edit in kept[:12]:
         lines.append(f"Meaning kept: {edit['page']} / {edit['visual']} "
                      f"{edit['old']} -> {edit['new']}")
+    if len(kept) > 12:
+        lines.append(f"Meaning kept: {len(kept) - 12} more like these (--format json lists all)")
     lines += [f"CHECK in Desktop: {w}" for w in result["warnings"]]
     for item in result.get("adjusted") or []:
         lines.append(f"Brand colour adjusted for visibility on the {result['mode']} surface: "

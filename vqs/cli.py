@@ -1476,7 +1476,10 @@ def _main(argv: list[str] | None = None) -> int:
     xray_cmd.add_argument("--out", type=Path, default=None,
                           help="Write X-ray output to file instead of stdout")
     xray_cmd.add_argument("--brief", action="store_true",
-                          help="Short agent map: every visual (id, type, box, title, fields) + top findings")
+                          help="Short agent map: every visual (id, type, box, title, fields) + top findings; "
+                               "one line per page for large reports")
+    xray_cmd.add_argument("--pages", default=None,
+                          help="With --brief: comma-separated page-name prefixes to show")
     from vqs.agent_edit import GUIDE
 
     set_cmd = commands.add_parser(
@@ -1957,7 +1960,7 @@ def _main(argv: list[str] | None = None) -> int:
         from vqs.agent_edit import brief
 
         try:
-            print(brief(args.report), end="")
+            print(brief(args.report, pages=[p.strip() for p in (args.pages or "").split(",") if p.strip()]), end="")
         except ValueError as exc:  # malformed visual.json blocks, never crashes
             print(f"blocked: {exc}")
             return 2

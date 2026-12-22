@@ -274,3 +274,66 @@ def test_every_command_and_option_the_skill_teaches_exists(capsys):
         assert stop.value.code == 0, span
         for option in re.findall(r"--[a-z-]+", span):
             assert option in shown, (span, option)
+
+
+def _large(tmp_path, monkeypatch, pages=20):
+    report = _offline(tmp_path, monkeypatch)
+    root = report / "definition/pages"
+    source = next(p.parent for p in sorted(root.glob("*/page.json")))
+    for i in range(pages):
+        shutil.copytree(source, root / f"big{i:03d}")
+    return report
+
+
+def test_brief_of_a_large_report_is_one_line_per_page_until_pages_are_named(tmp_path, monkeypatch):
+    report = _large(tmp_path, monkeypatch)
+    text = agent_edit.brief(report)
+    assert "Large report" in text and text.count("\n[big") == 20 and " visuals, " in text
+    one = agent_edit.brief(report, pages=["big003"])
+    assert one.count("\n[big") == 1 and "[big003]" in one and "Large report" not in one
+    with pytest.raises(ValueError, match="no such page"):
+        agent_edit.brief(report, pages=["nope"])
+
+
+def test_many_edits_are_grouped_but_all_are_written(tmp_path, monkeypatch):
+    report = _large(tmp_path, monkeypatch, 60)
+    visuals = [(p.parents[2].name, p.parent.name) for p in sorted(report.glob("definition/pages/big*/visuals/*/visual.json"))]
+    name = visuals[0][1]
+    lines = [f"{page}/{v} labels.fontSize=12" for page, v in visuals if v == name]
+    out, rc = agent_edit.set_properties(report, lines)
+    assert rc == 0 and any(line.startswith("60 x labels.fontSize: ") for line in out) and len(out) < 15
+    assert "changed 60 files" in out
+
+
+def test_problems_that_were_there_before_an_edit_do_not_fail_it(tmp_path, monkeypatch):
+    report = _offline(tmp_path, monkeypatch)
+    name = _visual(report, "*").parent.name
+    old = {"status": "valid", "errors": [], "warnings": ["duplicate filter name"]}
+    monkeypatch.setattr(agent_edit.mscli, "validate", lambda d: old)
+    out, rc = agent_edit.set_properties(report, [f"{name} labels.fontSize=12"])
+    assert rc == 0 and "1 were there before the edit" in out[-1]
+    answers = iter([old, {**old, "warnings": ["duplicate filter name", "bad value"]}])
+    monkeypatch.setattr(agent_edit.mscli, "validate", lambda d: next(answers))
+    out, rc = agent_edit.set_properties(report, [f"{name} labels.fontSize=13"])
+    assert rc == 1 and "bad value" in out[-1]
+    monkeypatch.setattr(agent_edit.mscli, "validate", lambda d: {"status": "unavailable"})
+    assert agent_edit.set_properties(report, [f"{name} labels.fontSize=14"])[1] == 1  # not checked is never a pass
+    offline = {**old, "warnings": [f"{agent_edit.mscli.SCHEMA_UNREACHABLE}: could not fetch"]}
+    monkeypatch.setattr(agent_edit.mscli, "validate", lambda d: offline)  # the same outage before and after
+    out, rc = agent_edit.set_properties(report, [f"{name} labels.fontSize=15"])
+    assert rc == 1 and any("This is not a pass" in line for line in out)
+    answers = iter([{**old, "warnings": []}, {"status": "invalid", "errors": [], "warnings": []}])
+    monkeypatch.setattr(agent_edit.mscli, "validate", lambda d: next(answers))
+    assert agent_edit.set_properties(report, [f"{name} labels.fontSize=16"])[1] == 1  # invalid without a listed problem
+    answers = iter([{**old, "warningCount": 50}, {**old, "warningCount": 51}])  # the list is capped, the total is not
+    monkeypatch.setattr(agent_edit.mscli, "validate", lambda d: next(answers))
+    assert agent_edit.set_properties(report, [f"{name} labels.fontSize=17"])[1] == 1
+
+
+def test_restyle_does_not_call_an_outage_validated():
+    from vqs.restyle import compare_validation
+
+    outage = {"status": "valid", "errors": [], "warnings": [f"{agent_edit.mscli.SCHEMA_UNREACHABLE}: x"]}
+    fine = {"status": "valid", "errors": [], "warnings": []}
+    assert compare_validation(outage, outage)["state"] == "not_validated"
+    assert compare_validation(fine, fine)["state"] == "ok"

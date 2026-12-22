@@ -6,7 +6,13 @@
 
 ## Published versions
 
-### v0.9.0 — latest
+### v0.9.1 — latest
+
+**Published 22 December 2026.** Short answers for large reports, a fix for reports that already had validator warnings, and documentation rewritten around what you want to do. Static CI only; the owner accepted author-side review alone; no report-level G2/G4/G6 acceptance.
+
+[Download v0.9.1](https://github.com/analienx/visual-quality-system/releases/tag/v0.9.1) · [SHA-256 checksums](https://github.com/analienx/visual-quality-system/releases/download/v0.9.1/SHA256SUMS) · [Release notes and limits](RELEASE_NOTES_v0.9.1.md)
+
+### v0.9.0
 
 **Published 22 December 2026.** Copy the look of a good report (`restyle --style`, `learn`), restyle a whole folder (`fleet`), see pages before and after (`look`), compare what small models read on them (`reader`), and a gate that checks meaning. Fixes dark copies whose map colours contradicted their title. Static CI only; the owner accepted author-side review alone; no report-level G2/G4/G6 acceptance.
 

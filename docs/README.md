@@ -1,19 +1,25 @@
 # VQS documentation
 
-Choose a path based on what you want to do. The **latest release (v0.9.0)** adds [`vqs restyle`](CLI.md#restyle-a-report): a themed, validated copy from a palette or your brand colours; v0.9.0 keeps map scales, target lines and subtitles true to the original. v0.7.0 added the agent quick path (`vqs xray --brief`, all-or-nothing `vqs set` with proof and undo, `vqs agents-md`) and a `vqs gate` that fails on new whole-report consistency findings, alongside `vqs design`, visual QA and the candidate-repair workflow. [Release notes](RELEASE_NOTES_v0.9.0.md) · [Release history](RELEASES.md) · [Download](https://github.com/analienx/visual-quality-system/releases/tag/v0.9.0) · [SHA-256 checksums](https://github.com/analienx/visual-quality-system/releases/download/v0.9.0/SHA256SUMS)
+The **latest release (v0.9.1)** restyles, checks and guards Power BI reports of any size. [Release notes](RELEASE_NOTES_v0.9.1.md) · [Release history](RELEASES.md) · [Download](https://github.com/analienx/visual-quality-system/releases/tag/v0.9.1) · [SHA-256 checksums](https://github.com/analienx/visual-quality-system/releases/download/v0.9.1/SHA256SUMS)
 
 <a id="start-here"></a>
 <a id="the-everyday-loop"></a>
 
 ## Use VQS
 
-1. [Install and run your first review or repair](USER_GUIDE.md#start-with-the-published-release).
-2. [Use VQS with an AI agent](AI_AGENT_QUICKSTART.md), including local MCP setup.
-3. [Understand supported capabilities and limits](CAPABILITIES.md).
-4. [Answer an owner question or decide whether to adopt](OWNER_DECISIONS_AND_PR_GATE.md).
-5. [Look up a command](CLI.md) or [use the PR regression gate](OWNER_DECISIONS_AND_PR_GATE.md#pull-request-gate-vqs-gate).
+| I want to | Read |
+|---|---|
+| Install it and do a first job | [User guide](USER_GUIDE.md) |
+| Let my AI agent do it | [AI agent setup and prompts](AI_AGENT_QUICKSTART.md) |
+| Work with a very large report or many reports | [Large reports](USER_GUIDE.md#large-reports) |
+| Check pull requests | [Pull-request gate](OWNER_DECISIONS_AND_PR_GATE.md#pull-request-gate-vqs-gate) |
+| Look up a command or option | [Command reference](CLI.md) |
+| Choose a palette | [Theme gallery](REAL_THEME_SHOWCASE.md) |
+| Know what it can and cannot do | [Capabilities and limits](CAPABILITIES.md) |
+| Record owner decisions or adopt a candidate | [Owner decisions](OWNER_DECISIONS_AND_PR_GATE.md) |
+| Use sealed repair, evidence or independent review | [Advanced workflows](ADVANCED_WORKFLOWS.md) |
 
-`vqs fix` works on a separate candidate. Missing evidence blocks rather than silently passing. The owner chooses offered options and separately authorizes adoption. Static source checks do not certify a report's Desktop rendering or live data.
+Static checks do not certify how a report renders in Power BI Desktop or its live data. Missing evidence blocks; it never passes silently.
 
 <a id="the-evidence-contract"></a>
 

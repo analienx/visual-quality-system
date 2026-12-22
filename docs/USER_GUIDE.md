@@ -1,190 +1,148 @@
 # VQS user guide
 
-End-to-end workflows with copy-paste commands. Command details live in
-[CLI.md](CLI.md); gates and test IDs in
-[ACCEPTANCE_MATRIX.md](ACCEPTANCE_MATRIX.md).
+VQS makes Power BI reports look better and more consistent, and checks that nothing was harmed. It runs on your machine, calls no AI and gives the same result every time. You can use it by hand, or let an AI agent use it ([agent setup](AI_AGENT_QUICKSTART.md)).
+
+**On this page:** [Is it for you?](#is-it-for-you) · [Install](#start-with-the-published-release) · [Pick a job](#pick-a-job) · [Large reports](#large-reports) · [Read the results](#read-the-results) · [When something goes wrong](#when-something-goes-wrong) · [Privacy](#privacy)
+
+## Is it for you?
+
+| Your situation | Use VQS? |
+|---|---|
+| A large report, or many reports, that should share one look | **Yes.** This is where it helps most: one command covers every page |
+| Reports in Git, and changes arrive as pull requests | **Yes.** `vqs gate` catches harm without AI and without cost |
+| Visuals with colours set by hand, which a Power BI theme cannot change | **Yes.** `vqs restyle` changes those too |
+| An AI agent edits your reports | **Yes.** It gets short overviews, exact edits and an independent check |
+| One small report with few custom colours | Power BI's own theme switch may be enough |
+| You want a better story, other charts or a new layout | **No.** VQS does not judge taste and does not move visuals for you |
+
+Your report must be saved as a Power BI project (`.pbip`) in the enhanced report format (PBIR): in Power BI Desktop use **File > Save as > Power BI project**. A plain `.pbix` file does not work.
 
 <a id="setup"></a>
 
 ## Start with the published release
 
-Download the [v0.9.0 wheel and SHA256SUMS](https://github.com/analienx/visual-quality-system/releases/tag/v0.9.0). From the download directory, print the wheel's hash:
+1. Install Python 3.11 or newer and Node.js.
+2. Download the wheel and `SHA256SUMS` from the [latest release](https://github.com/analienx/visual-quality-system/releases/latest) into one folder.
+3. In that folder, check the download, then install it and Microsoft's report validator:
 
 ```bash
-python -c "import hashlib; from pathlib import Path; print(hashlib.sha256(Path('visual_quality_system-0.9.0-py3-none-any.whl').read_bytes()).hexdigest())"
-```
-
-Compare the printed value to the wheel's line in `SHA256SUMS`. If they differ, stop and download the files again. Then install and run:
-
-```bash
-python -m pip install ./visual_quality_system-0.9.0-py3-none-any.whl
+python -c "import hashlib; from pathlib import Path; print(hashlib.sha256(Path('visual_quality_system-0.9.1-py3-none-any.whl').read_bytes()).hexdigest())"
+python -m pip install ./visual_quality_system-0.9.1-py3-none-any.whl
 npm install --global @microsoft/powerbi-report-authoring-cli@0.5.0
 vqs doctor
-vqs xray "path/to/Sales.pbip"
-vqs design "path/to/Sales.pbip" --out "private/design-01"
 ```
 
-Use `--propose` to plan only, or `--desktop` for opt-in native review with the supported Bridge and modeling tools. The legacy `vqs fix` workflow below remains available.
+The first line must print the value that `SHA256SUMS` lists for the wheel. If not, delete the file and download it again. `vqs doctor` shows what is missing. Only `vqs look` needs Power BI Desktop; everything else runs without it, also on a Mac or in CI.
 
-`doctor` reports available capabilities; it does not install missing tools. A source review can run without Power BI Desktop, but production authoring requires the pinned Microsoft validator. See [capabilities and limits](CAPABILITIES.md).
+## Pick a job
 
-## Understand the result
+Commands accept the `.pbip` file or its folder. Put quotes around paths with spaces.
 
-- **Pass** means the requested evidence-backed check passed; it is not automatically report-level acceptance.
-- **Fail** means a violation was demonstrated. **Blocked** means required evidence or capability is missing. A successful repair stage may still leave the overall result blocked or not accepted.
-- **Needs review** lists owner-dependent questions and options. Show them to the owner. Never invent an answer or use a waiver to cover missing evidence.
-- A candidate is a separate copy. Review its changes and evidence; promotion replaces the original with a backup and requires the owner's explicit decision. Use the returned `adopt` step only after that decision. See [owner decisions and adoption](OWNER_DECISIONS_AND_PR_GATE.md).
-
-If `sales-1` asks for an owner choice, generate the answers file, let the owner choose among the offered options, then rerun with a fresh ID:
+### 1. Give a report a new look
 
 ```bash
-vqs decisions template --run-id sales-1 --out answers.json
-# The owner edits answers.json to select offered options.
-vqs fix "path/to/Sales.pbip" --run-id sales-2 --decisions answers.json
+vqs restyle "Sales.pbip" --gallery                                  # your layout in every palette; open the HTML and choose
+vqs restyle "Sales.pbip" --palette petrol-gold --out "C:/Work/new"  # apply a palette
+vqs restyle "Sales.pbip" --brand "#0B5FFF,#FF7A00" --mode dark --out "C:/Work/dark"
+vqs restyle "Sales.pbip" --style "Best.pbip" --out "C:/Work/like-best"
 ```
 
-Choose fresh IDs for each run. If you used a custom `--run-root`, pass the same root to the template and rerun commands. The template refuses to overwrite an existing file.
+You get a **copy**. The original is never changed. Read three lines of the output:
 
-The workflows below are advanced reference examples. Examples using repository fixtures or `scripts/` require a source checkout; users of the release wheel do not need one. Contributors can set up a checkout via [Contributing](../CONTRIBUTING.md).
+- `Custom colours left unchanged`: `0` means everything was covered.
+- `CHECK in Desktop`: places a person should look at, for example a reversed colour scale.
+- `Microsoft validation`: must say "no new errors". "not validated" is not a pass.
 
-## Workflow 1: static review (no Desktop)
+Red, amber and green keep their meaning, and unreadable text colours are corrected. `--style` copies colours and theme fonts, not sizes, borders or layout.
 
-Measure facts from sources, run them to a sealed verdict, and gate
-model cycles — all offline:
+### 2. Make pages consistent
 
 ```bash
-vqs measure path/to/Example.Report --model path/to/Example.SemanticModel/definition --out facts.json
-vqs check facts.json --run-id review-01
-vqs cycles path/to/Example.SemanticModel/definition
+vqs xray "Sales.pbip"                              # what differs between pages
+vqs set "copy/Sales.pbip" --apply all --dry-run    # the exact edits, nothing written
+vqs set "copy/Sales.pbip" --apply all              # make them
 ```
 
-Exits: `0` pass/acyclic, `1` demonstrated violation (or a cycle),
-`2` blocked (unreadable input, unknowns). `vqs check` seals runs
-under `.vqs-runs/<run-id>/` (gitignored): the manifest carries the
-terminal status plus a `verdict_sha256` digest.
+`vqs set` **edits the report you name**, so use a copy or a committed Git folder. `--apply all` only copies what most pages already do (corners, padding, gridlines, bold KPI labels). Findings marked OPTIONAL are for you to decide. Every run prints an undo command.
 
-Try it on the committed fixtures (no PBIP needed):
+Differences in position and size are reported but not changed.
+
+### 3. Check what a change did
 
 ```bash
-vqs measure tests/powerbi/fixtures/mini_report --model tests/powerbi/fixtures/mini_model/definition
-vqs cycles tests/powerbi/fixtures/cycle_model   # exit 1: known loops, see tests/powerbi/test_cycles.py
+vqs gate "changed/Sales.pbip" --baseline "original/Sales.pbip" --style-only
+vqs look "changed/Sales.pbip" --baseline "original/Sales.pbip"
 ```
 
-For a **G0-only source acceptance diagnostic**, use:
+`gate` compares files: it fails on new inconsistencies, lost or unreadable warning colours, colours that contradict the page's text and, with `--style-only`, on changed fields, filters, sorting or model. `look` (Windows, Power BI Desktop) makes pictures of the changed pages, before and after, plus a `look.html` that shows them side by side. **Use both:** the gate cannot see how a page renders.
+
+### 4. Restyle many reports
 
 ```bash
-python scripts/pbip_acceptance.py path/to/Example.Report --model path/to/Example.SemanticModel/definition
+vqs learn "Best.pbip" --out house-style.json       # once; review it and keep it in Git
+vqs fleet "C:/Reports" --style house-style.json --out "C:/Work/restyled"
 ```
 
-This script measures static source quality and optional Microsoft authoring validation. A successful source check is recorded as `source_verdict: pass` but the overall `verdict` remains `blocked` (exit **2**) because it has **not** verified live native G1/G2/G4 evidence or independent G6 release authorization. A demonstrated source defect remains `fail` (exit **1**). It must never produce a production-acceptance `pass` merely because `--skip-external` was selected or the authoring CLI was missing. See the [independent acceptance gate](ACCEPTANCE_MATRIX.md).
+`fleet` makes one checked copy per report and lists only those that need a person. `fleet.json` in the output folder has all of them.
 
-## Workflow 2: screenshot review (Desktop)
-
-Capture every page through the Bridge, bound to the exact source
-revision and Desktop instance:
+### 5. Guard pull requests
 
 ```bash
-vqs capture path/to/Example.Report path/to/renders
-vqs request-review path/to/Example.Report path/to/renders --fixer-id you > template.json
+vqs gate head/Sales.pbip --baseline base/Sales.pbip --github
+vqs gate head/Sales.pbip --baseline base/Sales.pbip --style house-style.json
 ```
 
-`vqs capture` refuses to guess: several Desktop instances without
-`--pid`, a wrong report, an unreported save state, or a missing page
-PNG all block with the reason. A reported unsaved flag blocks
-user-owned instances; a run-owned disposable candidate records it
-instead. Renders land next to
-`capture-manifest.json` (source hash, page images, file hashes).
-Without Bridge viewport metadata, captures bind render identity for
-whole-page review with geometry calibration blocked — no coordinate
-transform is claimed.
-`request-review` re-verifies the binding and emits an **unapproved**
-observation template — it never approves anything itself.
+Old problems never block a pull request, only new ones. Copy [this GitHub Actions workflow](../examples/ci/powerbi-quality.yml) and see [how to accept a deliberate change](OWNER_DECISIONS_AND_PR_GATE.md#pull-request-gate-vqs-gate).
 
-The reviewer (a human or an image-capable agent looking at real
-pixels) then completes the template: one verdict + reason (≥32 chars)
-per criterion per page, located failures (normalized region box,
-visual id, severity, proposed fix), plus the `image_capability` and
-`calibration` blocks. Only then:
+## Large reports
 
-```bash
-vqs adjudicate-bundle template.json --report path/to/Example.Report --run-id adj-01
-```
+VQS always covers every page and gives the same result for the same input, so size changes only the time:
 
-Adjudication is static and strict: unfilled observations, missing
-capability/calibration, self-review, or stale images block or fail.
-Without `--report` (or a transport bundle) coverage is unbound and
-blocked. Static adjudication never passes at all: the ceiling is
-`static_conformance: pass` with verdict `blocked` and rule
-`image_review_required` — release needs a capable image review of
-fresh full-canvas renders.
+| Report | Files to read by hand | Time for restyle, fix and all checks | Text an agent has to read |
+|---|---|---|---|
+| 50 pages, 540 visuals | about 960,000 tokens | about 1.5 minutes | about 2,800 tokens |
+| 150 pages, 1,620 visuals | about 2.9 million tokens | about 2.5 minutes | about 4,300 tokens |
 
-## Workflow 3: remote handoff (fixer → independent reviewer)
+Measured on one laptop with v0.9.1: an overview, `restyle`, `set --apply all` and `gate`, without pictures. The test reports are copies of the pages of our fictional Contoso example, so a real report of that size will have more variety and different times.
 
-Pack evidence on the fixer's machine, verify it on the reviewer's:
+How to work with one:
 
-```bash
-# fixer
-vqs bundle pack path/to/Example.Report path/to/renders path/to/bundle --fixer-id agent-a
-# reviewer (any machine with the report, or none)
-vqs bundle verify path/to/bundle --report path/to/Example.Report
-vqs bundle unpack path/to/bundle path/to/copy
-```
+1. Restyle or `set --apply all` the whole report. Do not go page by page.
+2. `vqs xray REPORT --brief` lists one line per page. Add `--pages NAME,NAME` for details of single pages (names are the page folder names, shown in brackets).
+3. Run `vqs gate` on the whole report: its answer stays short.
+4. `vqs look` needs about 25 seconds per page, so pick pages: `--page "Overview" --page "Sales"`. Take one page of each layout, every page named in a `CHECK` line and the pages people use most.
+5. Limit an edit to a few pages with `vqs set COPY --apply all --pages NAME`.
 
-`verify` re-hashes every render, checks manifest/header/inventory
-agreement, and `--report` rejects bundles stale against the live
-source. Tampered or partial bundles fail closed. Adjudicate with
-the verified transport as authority:
+## Read the results
 
-```bash
-vqs adjudicate-bundle form.json --transport-bundle path/to/bundle --report path/to/Example.Report --run-id adj-02
-```
+| Exit code | Meaning | What to do |
+|---|---|---|
+| `0` | Done, nothing new found | Look at the pages |
+| `1` | Something needs attention | Read the listed findings |
+| `2` | Could not be done or checked | Read the reason. **Never treat this as a pass** |
 
-## Workflow 4: answer owner decisions (blocked → verified candidate)
+A pass is not an approval. VQS compares files and rules; whether the report is good is your decision.
 
-When `vqs fix` (or `vqs run --mode repair`) is blocked because the fix is
-a design choice, each finding is a question with options:
+## When something goes wrong
 
-```bash
-vqs fix path/to/Example.pbip --run-id fix-01
-vqs decisions template --run-id fix-01 --out answers.json
-# set "owner" and one "option" per question (size:<n>, move:..., or accept)
-vqs fix path/to/Example.pbip --run-id fix-02 --decisions answers.json
-```
+| Message or problem | Reason and fix |
+|---|---|
+| `report must be an existing .pbip ...` | Wrong path, or a `.pbix`. Save as a Power BI project first |
+| `not validated` | Microsoft's validator is missing or offline. Run `vqs doctor`, then repeat |
+| `no loaded data` from `vqs look` | Open the original in Power BI Desktop, refresh, save, then repeat |
+| Colours left unchanged | They come from a measure, an image or a custom visual. Change them there |
+| "No style of its own" from `--style` or `learn` | That report uses Power BI's defaults. Pick another one, or use `--brand` |
+| `gate` fails on a change you want | [Accept that one finding](OWNER_DECISIONS_AND_PR_GATE.md) with its `decision_id` |
+| An edit was wrong | Run the `undo:` command that `vqs set` printed |
 
-Answers are bound to the reviewed source digest; stale, unknown or
-conflicting answers block. `accept` records a waiver (outcome
-`accepted_with_waivers` when every failing check is fully waived), never a
-pass, and missing evidence cannot be waived. Full guide:
-[OWNER_DECISIONS_AND_PR_GATE.md](OWNER_DECISIONS_AND_PR_GATE.md).
+Still stuck? [Open an issue](https://github.com/analienx/visual-quality-system/issues) with the command and the message, without report data or pictures.
 
-## Workflow 5: pull-request gate (CI)
+<a id="privacy-rules"></a>
 
-```bash
-vqs gate head/Example.pbip --baseline base/Example.pbip --sarif vqs.sarif --github
-```
+## Privacy
 
-Exits `0` when the change introduces nothing new, `1` for new findings,
-`2` when head/baseline cannot be read. Store a baseline once with
-`--emit-baseline vqs-baseline.json` to avoid a second checkout; that
-capture exits `0` on success. A blocked gate still writes `--sarif` and
-`--github` output naming why it could not compare.
+VQS sends nothing anywhere, except that Microsoft's validator may download its public schemas. Pictures from `vqs look` and files under `%LOCALAPPDATA%\VQS` can show business data: do not commit them and do not attach them to public issues. An AI agent that reads your report or its pictures sends them to its provider. Cloud submission of data or images requires explicit owner approval and must follow the applicable organization data-handling and privacy policies.
 
-## Verdict semantics
+## More
 
-| Verdict | Meaning | Exit |
-| --- | --- | --- |
-| `pass` | Directly relevant current evidence satisfies the gate | 0 |
-| `fail` | Demonstrated violation (bad pixels, cycle, broken binding) | 1 |
-| `blocked` | Environment, capability, or data prevents a verdict | 2 |
-
-`blocked` is never a soft pass: mandatory gates must resolve it
-before acceptance (matrix §1). `unknown` is a diagnosis state, not a
-verdict. A static unit-test pass never satisfies a render gate.
-
-## Privacy rules
-
-Renders may show business data. Keep renders, bundles, `.abf`
-caches, credentials, and `.vqs-runs/` out of public git (all
-gitignored by default). Never attach real screenshots to public
-issues; use hashes, page/visual IDs, and finding descriptions.
-Cloud submission of data or images requires explicit owner approval and must follow the applicable organization data-handling and privacy policies.
+[Every command and option](CLI.md) · [Use it with an AI agent](AI_AGENT_QUICKSTART.md) · [Capabilities and limits](CAPABILITIES.md) · [Advanced: sealed repair, evidence and independent review](ADVANCED_WORKFLOWS.md)
