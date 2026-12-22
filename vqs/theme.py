@@ -1710,13 +1710,18 @@ def _update_report_json(cand_report: Path, theme_name: str,
     if not isinstance(collection, dict):
         collection = {}
         doc["themeCollection"] = collection
-    previous = collection.get("customTheme") or {}
-    custom: dict[str, Any] = {"name": theme_name,
-                              "type": "RegisteredResources"}
-    if isinstance(previous, dict) and isinstance(
-            previous.get("reportVersionAtImport"), dict):
-        custom["reportVersionAtImport"] = previous["reportVersionAtImport"]
-    collection["customTheme"] = custom
+    # Required by Microsoft's schema; Desktop writes the base theme's value.
+    version = next((entry["reportVersionAtImport"] for entry in (
+        collection.get("customTheme"), collection.get("baseTheme"))
+        if isinstance(entry, dict)
+        and isinstance(entry.get("reportVersionAtImport"), dict)), None)
+    if version is None:
+        raise ThemeError("report.json names no theme version "
+                         "(themeCollection reportVersionAtImport); open and "
+                         "save the report once in Power BI Desktop, then retry")
+    collection["customTheme"] = {"name": theme_name,
+                                 "type": "RegisteredResources",
+                                 "reportVersionAtImport": version}
     packages = doc.get("resourcePackages")
     if not isinstance(packages, list):
         packages = []
@@ -1927,9 +1932,10 @@ def _invariant_snapshot(report_dir: Path) -> dict[str, str]:
                     for field in ("filterConfig", "filters"):
                         if field in visual:
                             record(f"{key}/{field}", visual[field])
-                    if "objects" in visual:
-                        record(f"{key}/selectors",
-                               _selector_fingerprint(visual["objects"]))
+                    # Always recorded: a first color on an unformatted visual adds
+                    # "objects" without selectors, which is not a selector change.
+                    record(f"{key}/selectors",
+                           _selector_fingerprint(visual.get("objects")))
                 for field in ("interactions", "filterConfig"):
                     if field in doc:
                         record(f"{key}/doc/{field}", doc[field])

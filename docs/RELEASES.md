@@ -6,9 +6,15 @@
 
 ## Published versions
 
-### v0.7.1 — latest
+### v0.8.0 — latest
 
-**Prepared 20 December 2026.** Robustness release from running VQS on 14 public PBIR reports: Microsoft's `bookmarks.json` `items` format, multi-model project folders resolved through `definition.pbir`, blocked reasons that name the rule, `xray --brief` and `vqs set` never hiding a blocked report, fewer false overlap and gutter findings. Static/synthetic CI only; author-side review only; no report-level G2/G4/G6 acceptance.
+**Prepared 22 December 2026.** `vqs restyle`: a themed, validated copy in one command, from a packaged palette or 1-3 brand colours, plus a gallery sketching the report's own layout in every palette. Fixes two theme bugs that blocked or invalidated 9 of 14 public test reports. Static CI only; the owner accepted author-side review alone for this release; no report-level G2/G4/G6 acceptance.
+
+[Download v0.8.0](https://github.com/analienx/visual-quality-system/releases/tag/v0.8.0) · [SHA-256 checksums](https://github.com/analienx/visual-quality-system/releases/download/v0.8.0/SHA256SUMS) · [Release notes and limits](RELEASE_NOTES_v0.8.0.md)
+
+### v0.7.1
+
+**Published 20 December 2026.** Robustness release from running VQS on 14 public PBIR reports: Microsoft's `bookmarks.json` `items` format, multi-model project folders resolved through `definition.pbir`, blocked reasons that name the rule, `xray --brief` and `vqs set` never hiding a blocked report, fewer false overlap and gutter findings. Static/synthetic CI only; author-side review only; no report-level G2/G4/G6 acceptance.
 
 [Download v0.7.1](https://github.com/analienx/visual-quality-system/releases/tag/v0.7.1) · [SHA-256 checksums](https://github.com/analienx/visual-quality-system/releases/download/v0.7.1/SHA256SUMS) · [Release notes and limits](RELEASE_NOTES_v0.7.1.md)
 

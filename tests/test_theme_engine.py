@@ -543,17 +543,30 @@ def test_bookmark_enum_not_rewritten(tmp_path: Path) -> None:
 
 
 def test_deregistered_candidate_reregisters(tmp_path: Path) -> None:
+    from vqs.theme import ThemeError
+
     report = build_report(tmp_path)
     apply_theme(report, "dark", load_palette("dark", None), tmp_path / "d1")
     cand = tmp_path / "d1" / "Demo.Report"
     report_doc = _read(cand / "definition" / "report.json")
-    report_doc["themeCollection"] = {}
+    # No theme version anywhere: Microsoft's schema requires one, never guess it.
+    for bad in ({}, {"baseTheme": {"name": "Old", "reportVersionAtImport": "5.56"}}):
+        report_doc["themeCollection"] = bad
+        _write(cand / "definition" / "report.json", report_doc)
+        with pytest.raises(ThemeError, match="names no theme version"):
+            apply_theme(cand, "dark", load_palette("dark", None), tmp_path / "bad")
+        assert not (tmp_path / "bad").exists()
+    # Base theme only (a report never themed before): copy its version.
+    version = {"visual": "1.8.95", "report": "2.0.95", "page": "1.3.95"}
+    report_doc["themeCollection"] = {"baseTheme": {
+        "name": "CY24SU10", "type": "SharedResources", "reportVersionAtImport": version}}
     _write(cand / "definition" / "report.json", report_doc)
     apply_theme(cand, "dark", load_palette("dark", None), tmp_path / "d2")
     out_doc = _read(tmp_path / "d2" / "Demo.Report" / "definition"
                     / "report.json")
     assert out_doc["themeCollection"]["customTheme"]["name"].startswith(
         "VQSAdaptive-dark-")
+    assert out_doc["themeCollection"]["customTheme"]["reportVersionAtImport"] == version
     assert audit_candidate(tmp_path / "d2")["integrityStatus"] == "pass"
 
 

@@ -31,6 +31,9 @@ vqs set edits REPORT in place: run it on a working copy or a committed project, 
 3. Your own edits, many per call: vqs set REPORT "VISUAL object.property=value" ...
    e.g. "p1_kpi1 labels.labelPrecision=1" "p3_kpi1 border.radius=8" "p2_hubs padding.top=8"
    (PAGE/VISUAL if a name repeats; a wrong property name prints the valid ones).
+Recolour the whole report (theme, dark mode, brand colours) with one command, not per visual:
+   vqs restyle REPORT --palette NAME|--brand "#0B5FFF" [--mode dark] [--out DIR] writes a themed copy
+   (DIR must be outside the project folder) and prints what it changed, left alone and validated.
 Values: labelDisplayUnits = unit divisor (1000 thousands, 1000000 millions); labelPrecision = decimals;
 columnAdjustment fitToContent|growToFit|fixedWidth; gridlineStyle solid|dashed|dotted; radius/padding px.
 Every set run is all-or-nothing and prints its own proof: old -> new per edit, the changed files, that
