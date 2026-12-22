@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **`vqs gate` checks meaning.** Against a baseline report it now fails when a red, amber or green signal is lost, turns green from red, or becomes unreadable, and when a colour scale contradicts the page's text. Changed fields, filters, sorting, visuals and model files are listed; `--style-only` fails on them. Accept a deliberate change with the `decision_id` that each new item now shows. **This can fail pull requests that passed before.**
+- **`vqs restyle` runs the same check** on its own result and prints problems as `CHECK in Desktop`.
+- **MCP agents get the main path:** `vqs_set`, `vqs_restyle`, `vqs_gate` and `brief` on `vqs_xray`. The server sends a short guide when an agent connects, so no `AGENTS.md` is needed.
+
 ## v0.8.1 - 2026-12-22 - restyled copies keep their meaning
 
 - **Fixed: a map could say the opposite of its colours.** In dark mode the colour scale was reversed, so a title like "darker = higher" became false. If the page says darker or lighter (in English), the scale now keeps its direction; any other reversed scale is reported as `CHECK in Desktop`. **Look again at dark copies made with v0.8.0 or earlier that contain maps or gradient charts.**

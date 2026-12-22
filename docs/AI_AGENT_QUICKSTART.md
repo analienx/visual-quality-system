@@ -19,7 +19,7 @@ vqs doctor
 - **Formatting and consistency work** (KPI formats, cross-page style drift, gridlines, borders, padding): use the fastest path below. It is static, needs no Desktop and was the cheapest route measured.
 - **A sealed candidate with owner decisions, rollback receipts or Desktop evidence:** use `vqs fix "C:/Reports/Sales.pbip" --run-id sales-1` or `mode=repair` (sections 3–4). That route never overwrites the source and returns a compact fixed/needs-review/blocked summary. A source-level result is not independent native acceptance.
 
-`vqs xray` maps the whole report statically in one read-only call. Its alerts never substitute for rendered Desktop review. An ambiguous inherited font size or an intentional overview/detail duplicate is **not** a source-proven automatic edit: ask for the design decision rather than inventing one. The MCP server provides thirteen tools including `vqs_xray`, `vqs_visual_qa` and `vqs_theme`. `vqs set` and `xray --brief` are CLI-only for now. Promotion requires separate authorization.
+`vqs xray` maps the whole report statically in one read-only call. Its alerts never substitute for rendered Desktop review. An ambiguous inherited font size or an intentional overview/detail duplicate is **not** a source-proven automatic edit: ask for the design decision rather than inventing one. The MCP server has the same main path as the CLI (`vqs_xray` with `brief`, `vqs_set`, `vqs_restyle`, `vqs_gate`) and sends agents a short guide when they connect. Promotion requires separate authorization.
 
 ## Recolour a whole report
 
@@ -158,7 +158,7 @@ For VS Code configurations that use `servers` entries:
 }
 ```
 
-Enter the JSON in your **client's MCP settings** (location varies); replace `python` with the **absolute interpreter path** if the agent uses another environment. Restart or reconnect. The agent should discover `vqs_run`, `vqs_inspect`, `vqs_review`, `vqs_propose`, `vqs_repair` and `vqs_verify`. MCP is a local tool protocol, not a web service; merely opening this GitHub repo in a cloud chat doesn't grant the chat access to your computer or confidential reports.
+Enter the JSON in your **client's MCP settings** (location varies); replace `python` with the **absolute interpreter path** if the agent uses another environment. Restart or reconnect. The agent should discover `vqs_xray`, `vqs_set`, `vqs_restyle`, `vqs_gate`, `vqs_run`, `vqs_inspect`, `vqs_review`, `vqs_propose`, `vqs_repair` and `vqs_verify`. MCP is a local tool protocol, not a web service; merely opening this GitHub repo in a cloud chat doesn't grant the chat access to your computer or confidential reports.
 
 ### Agent supports a terminal but not MCP
 
@@ -197,7 +197,7 @@ The exact module and tool responsibilities—and **why** multiple components are
 
 **Prepare a full release candidate:** tell it, *"Perform VQS candidate repair, verify on real Power BI Desktop with supported controls/DAX and prepare private evidence for an independent reviewer. Don't publish or overwrite the original without explicit authorization."*
 
-VQS v0.8.1 has thirteen MCP tools, including `vqs_xray` and `vqs_visual_qa` for intelligent
+VQS v0.8.1 has sixteen MCP tools. `vqs_set`, `vqs_restyle` and `vqs_gate` are the main path with `vqs_xray`; there are also `vqs_visual_qa` for intelligent
 visual QA diagnostics and `vqs_theme` for inspect/preview/apply/audit.
 Theme apply requires an explicit disposable candidate; older agents retain
 the legacy full text-envelope handshake. `vqs_promote` remains a separate,

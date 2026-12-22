@@ -321,9 +321,22 @@ head-bound `accept` answer must name to excuse it deliberately.
 
 ```console
 vqs gate head/Sales.pbip --baseline base/Sales.pbip --sarif vqs.sarif --github
+vqs gate copy/Sales.pbip --baseline Sales.pbip --style-only  # styling work: data must be unchanged
 vqs gate Sales.pbip --emit-baseline vqs-baseline.json      # store a baseline
 vqs gate Sales.pbip --baseline vqs-baseline.json --decisions answers.json
 ```
+
+**Meaning checks.** Against a baseline *report* the gate also asks whether the change made the report say
+something else. These fail like any new finding and can be excused with the same `accept` answer:
+
+- a red, amber or green KPI value, target line or conditional colour that is gone or changed sides (red to green);
+- a conditional text colour that is below 3:1 on the table's own row colour;
+- a colour scale that was reversed while the page still says "darker" or "lighter" (English only).
+
+Changed fields, filters, sorting, interactions, visuals or model files are listed under `meaning.notes`, because
+they are often the purpose of the change. For work that should only change styling, `--style-only` fails on them
+too. Only colours written in the visual files are compared, not colours that come from the theme or a measure;
+bookmarks are not compared. A stored JSON baseline cannot be checked for meaning, and the result says so.
 
 Exit codes: `0` nothing new, `1` new findings, `2` blocked (unreadable head or
 baseline). Capturing a baseline is its own operation, so

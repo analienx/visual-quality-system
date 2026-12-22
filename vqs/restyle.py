@@ -302,6 +302,9 @@ def restyle(report: str | Path, palette: dict[str, Any], mode: str, out: Path,
         manifest.update(candidateDigest=source_digest(cand_report), statusTextEdits=text_edits)
         (Path(out) / "theme-manifest.json").write_text(
             json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    from vqs.meaning import compare as compare_meaning
+
+    warnings += [p["message"] for p in compare_meaning(report_dir, cand_report)["problems"]]
     audit = audit_candidate(cand_report)
     validate = validate or mscli.validate
     check = compare_validation(validate(report_dir), validate(cand_report))
@@ -364,26 +367,34 @@ def default_out() -> Path:
     return _private_run_root() / f"restyle-{uuid.uuid4().hex[:12]}"
 
 
+def request(report: str | Path, *, palette: str | None = None, brand: str | None = None, mode: str = "light",
+            out: Path | None = None) -> dict[str, Any]:
+    """Restyle from plain options (CLI and MCP); raises ThemeError and friends when refused."""
+    if palette is not None and brand is not None:
+        raise ThemeError("choose a palette or brand colours, not both")
+    if brand is not None:
+        colours, adjusted, notes = brand_palette(brand, mode)
+        label = "brand " + ",".join(parse_brand(brand))
+    else:
+        label = palette or "executive-blue"
+        colours, adjusted, notes = load_palette(mode, None, label), [], []
+        if label != "executive-blue" and colours == load_palette(mode, None):
+            notes = [f"{label} has no {mode} version, so this copy uses executive-blue {mode}"]
+    return restyle(report, colours, mode, out if out is not None else default_out(), label,
+                   adjusted=adjusted, notes=notes)
+
+
 def cli(args) -> int:
     """Entry for `vqs restyle`; every refusal is `blocked: reason`, exit 2, no traceback."""
     try:
-        out = args.out if args.out is not None else default_out()
         if args.page is not None and not args.gallery:
             raise ThemeError("--page only works with --gallery")
         if args.gallery:
             from vqs.restyle_gallery import write_gallery
 
-            print(f"Gallery (layout sketch, not a Power BI render): {write_gallery(args.report, out, args.page)}")
+            print(f"Gallery (layout sketch, not a Power BI render): {write_gallery(args.report, args.out or default_out(), args.page)}")
             return 0
-        if args.brand is not None:
-            palette, adjusted, notes = brand_palette(args.brand, args.mode)
-            label = "brand " + ",".join(parse_brand(args.brand))
-        else:
-            palette, adjusted, notes = load_palette(args.mode, None, args.palette or "executive-blue"), [], []
-            label = args.palette or "executive-blue"
-            if label != "executive-blue" and palette == load_palette(args.mode, None):
-                notes = [f"{label} has no {args.mode} version, so this copy uses executive-blue {args.mode}"]
-        result = restyle(args.report, palette, args.mode, out, label, adjusted=adjusted, notes=notes)
+        result = request(args.report, palette=args.palette, brand=args.brand, mode=args.mode, out=args.out)
     except (ThemeError, OSError, ValueError, KeyError, TypeError) as exc:
         hint = ("; --out must be outside the report's project folder (or leave it out)"
                 if "overlaps the original" in str(exc) else "")

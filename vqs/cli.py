@@ -696,12 +696,14 @@ def _gate(args) -> int:
             return 2
     result = gate.run(str(args.report), baseline=args.baseline,
                       model=str(args.model) if args.model else None,
-                      decisions=decisions, config=config)
+                      decisions=decisions, config=config, style_only=args.style_only)
     root = args.sarif_root or Path.cwd()
     emitted = False
     try:
         if args.emit_baseline is not None and result["verdict"] != "blocked":
-            items = result["new"] + result["unchanged"] + result["waived"]
+            # Meaning findings describe a change, not a revision, so a baseline never stores them.
+            items = [i for i in result["new"] + result["unchanged"] + result["waived"]
+                     if not i["check"].startswith("meaning.")]
             args.emit_baseline.write_text(json.dumps({
                 "schema": gate.BASELINE_SCHEMA, "report": Path(result["report"]).name,
                  "source_sha256": result["source_sha256"],
@@ -729,14 +731,7 @@ def _gate(args) -> int:
     if args.github:
         for line in gate.github_annotations(result, root):
             print(line)
-    compact = {key: result.get(key) for key in
-               ("tool", "verdict", "reason", "report", "baseline",
-                "head_verdict", "counts", "unmatched_waivers", "note")
-               if key in result}
-    compact["new"] = [{key: item[key] for key in (
-        "check", "subject", "message", "classification", "before", "after")
-        if key in item} for item in result.get("new", [])][:50]
-    compact["fixed"] = result.get("fixed", [])[:50]
+    compact = gate.compact(result)
     if emitted:
         compact["baseline_written"] = str(args.emit_baseline)
     print(json.dumps(compact, indent=2, ensure_ascii=False))
@@ -1824,6 +1819,9 @@ def _main(argv: list[str] | None = None) -> int:
     gate_cmd.add_argument("--baseline", type=Path, default=None,
                           help="Base revision (.pbip/*.Report) or vqs.gate-baseline/3 JSON; "
                                "without it every current finding is new")
+    gate_cmd.add_argument("--style-only", action="store_true",
+                          help="Also fail when fields, filters, sorting, visuals or the model changed "
+                               "(for work that should only change styling)")
     gate_cmd.add_argument("--model", type=Path, default=None)
     gate_cmd.add_argument("--config", type=Path, default=None)
     gate_cmd.add_argument("--decisions", type=Path, default=None,
