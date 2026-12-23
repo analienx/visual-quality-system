@@ -1569,10 +1569,6 @@ def compile_theme(palette: dict[str, Any], mode: str, theme_name: str, source: d
 
     slicer = {"items": [{"background": c("surface"), "fontColor": c("slicerForeground")}],
               "header": [{"fontColor": c("slicerForeground")}]}
-    # Funnel labels sit inside bars of the first series colour, or outside on the surface: the text colour must suit both.
-    bar = str((series or p["dataColors"])[0])
-    funnel = {"funnel": {"*": {"labels": [{"color": c("foreground")}]}}} if contrast_ratio(
-        str(p["foreground"]), bar) > contrast_ratio(str(p["surface"]), bar) else {}
     total = [{"backColor": c("surfaceElevated"), "fontColor": c("foreground")}]
     table = {"columnHeaders": [{"backColor": c("tableHeader"), "fontColor": c("tableHeaderForeground")}],
              "values": [{"backColorPrimary": c("surface"), "backColorSecondary": c("rowAlternate"),
@@ -1597,7 +1593,7 @@ def compile_theme(palette: dict[str, Any], mode: str, theme_name: str, source: d
             "referenceLabelDetail": [{"$id": "default", "detailBackgroundColor": c("surfaceElevated")}],
             "outline": [{"$id": "default", "lineColor": c("gridline")}],
             "divider": [{"$id": "default", "dividerColor": c("gridline")}]}},
-        **funnel, "advancedSlicerVisual": {"*": tile}, "pieChart": {"*": slices}, "donutChart": {"*": slices},
+        "advancedSlicerVisual": {"*": tile}, "pieChart": {"*": slices}, "donutChart": {"*": slices},
         "pageNavigator": tabs, "bookmarkNavigator": tabs,
         "keyDriversVisual": {"*": {"keyInfluencersVisual": [{
             "canvasColor": c("surface"), "fontColor": c("foreground"), "primaryColor": c("accent"),

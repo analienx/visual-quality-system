@@ -29,6 +29,7 @@ from vqs.series_readability import MATRICES, categorical_series_findings, distan
 from vqs.theme import (
     THEME_SCHEMA,
     ThemeError,
+    _inline_color,
     _read_json,
     _set_path,
     _update_report_json,
@@ -318,6 +319,18 @@ def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any],
                 to_ground = (percent > 0) == was_light if slot > 1 else not was_ground
                 put(copy, path, _readable_on(colours.mix(base, ground if to_ground else ink, min(abs(percent), 0.7)),
                                              [ground], mode, need - 0.05))
+        visual, bar = doc.get("visual"), now["dataColors"][0]
+        objects = visual.get("objects", {}) if isinstance(visual, dict) and visual.get("visualType") == "funnel" else None
+        if isinstance(objects, dict) and "dataPoint" not in objects and "'color'" not in str(objects.get("labels")) and (
+                contrast_ratio(ink, bar) > contrast_ratio(ground, bar)):
+            # Power BI writes the numbers in the bars in the background colour. The text colour also suits labels outside.
+            label = {"properties": {"color": _inline_color(ink)}}
+            if isinstance(old := objects.get("labels"), list) and old and isinstance(old[0], dict) and isinstance(
+                    kept := old[0].get("properties", {}), dict):
+                label = {**old[0], "properties": {**kept, **label["properties"]}}
+            docs.setdefault(copy, _read_json(copy))["visual"].setdefault("objects", {})["labels"] = [
+                label, *(old[1:] if isinstance(old, list) else [])]
+            count += 1
         ramps = colours.scales(_read_json(copy), now)
         for path, stops in colours.scales(doc, theme).items():
             on_a_map = any(str(step).endswith("Layer") for step in path)  # bubbles and areas are marks, not text fills

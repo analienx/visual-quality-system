@@ -258,13 +258,21 @@ def test_slicers_have_no_strips_behind_title_and_items(tmp_path, monkeypatch):
     assert palette["surface"] in json.dumps(slicer["items"][0]["properties"]["background"])
 
 
-def test_funnel_numbers_are_readable_inside_and_outside_their_bars():
-    palette = theme.load_palette("dark", None)
-    styles = theme.compile_theme({**palette, "dataColors": ["#8B43C7"] * 8}, "dark", "T")["visualStyles"]
-    label = styles["funnel"]["*"]["labels"][0]["color"]["solid"]["color"]
-    assert min(theme.contrast_ratio(label, ground) for ground in ("#8B43C7", palette["surface"])) >= 4.5
-    # Light text on a bright bar would be worse than Power BI's own dark label.
-    assert "funnel" not in theme.compile_theme({**palette, "dataColors": ["#FFB300"] * 8}, "dark", "T")["visualStyles"]
+@pytest.mark.parametrize("brand,own,light", [
+    ("#6B2FA0,#FFB300", {}, True), ("#FFB300,#6B2FA0", {}, False), ("#6B2FA0,#FFB300", {"dataPoint": []}, False),
+    ("#6B2FA0,#FFB300", {"labels": [{"properties": []}]}, True), ("#6B2FA0,#FFB300", {"labels": []}, True)])
+def test_funnel_numbers_are_readable_on_their_bars(tmp_path, monkeypatch, brand, own, light):
+    report = build_report(tmp_path / "src")
+    file = min(report.rglob("visual.json"))
+    doc = json.loads(file.read_text(encoding="utf-8"))
+    doc["visual"].update(visualType="funnel", objects=own)
+    file.write_text(json.dumps(doc), encoding="utf-8")
+    monkeypatch.setattr(mscli, "validate", lambda *a, **k: _answer())
+    out = tmp_path / "out"
+    assert main(["restyle", str(report), "--brand", brand, "--mode", "dark", "--out", str(out)]) == 0
+    ink = json.loads((out / "theme-manifest.json").read_text(encoding="utf-8"))["palette"]["foreground"]
+    copy = json.loads((next(out.glob("*.Report")) / file.relative_to(report)).read_text(encoding="utf-8"))
+    assert (ink in json.dumps(copy["visual"]["objects"].get("labels"))) is light
 
 
 @pytest.mark.parametrize("change", [
