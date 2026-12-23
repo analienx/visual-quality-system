@@ -371,7 +371,7 @@ something else. These fail like any new finding and can be excused with the same
 - a conditional text colour that is below 3:1 on the table's own row colour;
 - a colour scale that was reversed while the page still says "darker" or "lighter" (English only);
 - text that had at least 3:1 contrast with its background and has clearly less now;
-- a scale from one colour to another (red to blue) that lost its colours;
+- a scale from one colour to another (red to blue) that lost its colours, or a scale whose two ends look the same now;
 - a white or grey area that turned into a strong colour.
 
 Two reports that name the same online model can be compared; `model` in the result then says that the model was not

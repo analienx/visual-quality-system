@@ -324,6 +324,13 @@ def scales(doc: dict[str, Any], theme: dict[str, Any]) -> dict[tuple, dict[str, 
     return out
 
 
+def flattened(before: dict[str, str], after: dict[str, str]) -> bool:
+    """A colour scale whose two ends could be told apart and now look the same."""
+    was, now = (contrast(s["min"], s["max"]) for s in (before, after))
+    return was >= 1.6 and now < 1.4 and (same_hue(after["min"], after["max"]) or is_neutral(after["min"], 0.06)
+                                         or is_neutral(after["max"], 0.06))
+
+
 def painted_by_measure(node: Any, colour: bool = False) -> bool:
     """A colour property whose value a measure or column returns, not a scale or a rule with colours in the file."""
     if isinstance(node, dict):

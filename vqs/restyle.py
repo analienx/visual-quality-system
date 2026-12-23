@@ -77,7 +77,8 @@ def brand_palette(text: str, mode: str) -> tuple[dict[str, Any], list[dict[str, 
     lead = fitted[0]
     palette.update(accent=lead, selection=lead, tableHeader=lead,
                    gradientCenter=_mix(lead, _PAPER, 0.35) if mode == "dark" else lead,
-                   gradientMin=lead if mode == "dark" else _mix(lead, _PAPER, 0.85),
+                   gradientMin=_readable_on(_mix(lead, _BLACK, 0.6), [palette["surface"]], mode) if mode == "dark"
+                   else _mix(lead, _PAPER, 0.85),
                    gradientMax=_mix(lead, _PAPER if mode == "dark" else "#000000", 0.7 if mode == "dark" else 0.45))
     for role, bg in (("accentForeground", "accent"), ("selectionForeground", "selection"),
                      ("tableHeaderForeground", "tableHeader")):
@@ -295,6 +296,24 @@ def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any],
                     value, [ink], against_text, 4.5))
             if "dataBars" in path and path[-3:] == ("expr", "Literal", "Value"):
                 put(copy, path[:-2], move(value) if "axisColor" in path else _readable_on(value, [ink], against_text, 4.5))
+    _save(docs)
+    docs.clear()
+    for file, doc in colours.documents(report_dir):
+        copy = cand_report / file.relative_to(report_dir)
+        changed = colours.scales(_read_json(copy), now)
+        for path, stops in colours.scales(doc, theme).items():
+            if path not in changed or not colours.flattened(stops, changed[path]):
+                continue
+            if "dataPoint" in path:
+                pale, strong = palette["gradientMin"], palette["gradientMax"]
+            else:  # behind text: the strong end is as strong as the text allows, so the pale end gives way
+                strong = max((changed[path][s] for s in ("min", "max")), key=lambda c: contrast_ratio(c, ground))
+                pale = colours.mix(strong, ground, 0.8)
+            low_is_pale = contrast_ratio(stops["min"], theme["background"]) < contrast_ratio(stops["max"], theme["background"])
+            ends = {"min": pale if low_is_pale else strong, "mid": colours.mix(pale, strong, 0.5),
+                    "max": strong if low_is_pale else pale}
+            for stop in stops:
+                put(copy, (*path, stop, "color"), ends[stop])
     _save(docs)
     docs.clear()
     before = colours.report_text(report_dir)

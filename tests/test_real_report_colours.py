@@ -245,6 +245,24 @@ def test_text_scales_and_shaded_marks_stay_readable(report, tmp_path, fake_ms): 
     assert contrast_ratio(mark, DARK["surface"]) >= 2.9
 
 
+@pytest.mark.parametrize("brand", ["#7A1FA2", "#FFB300", "#0B5FFF"])
+def test_a_scale_never_becomes_one_colour(report, tmp_path, fake_ms, brand):  # noqa: F811
+    _theme(report, dataColors=["#1E2F4B", "#3B5E96"])
+    mixed = _scale("#B1BFD5", "#1E2F4B")  # one end in the visual, the other from the theme
+    stops = mixed["solid"]["color"]["expr"]["FillRule"]["FillRule"]["linearGradient2"]
+    stops["max"]["color"] = {"ThemeDataColor": {"ColorId": 2, "Percent": 0}}
+    _put(report, "map", "shapeMap", {"dataPoint": [{"properties": {"fill": mixed}}]})
+    _put(report, "cells", "tableEx", {"values": [{"properties": {"backColor": _scale("#B3D8DD", "#429EAA")}}]})
+    out, _ = _dark(report, tmp_path, "--brand", brand)
+    for name in ("map", "cells"):
+        doc = json.loads((out / "definition/pages/T1/visuals" / name / "visual.json").read_text(encoding="utf-8"))
+        [ends] = colours.scales(doc, colours.tokens(out)).values()
+        assert contrast_ratio(ends["min"], ends["max"]) >= 1.6, name
+        assert contrast_ratio(ends["max"], DARK["surface"]) > contrast_ratio(ends["min"], DARK["surface"])
+        if name == "cells":
+            assert all(contrast_ratio(c, DARK["foreground"]) >= 4.4 for c in ends.values())
+
+
 def test_colours_from_a_measure_are_announced_when_the_mode_flips(report, tmp_path, capsys, fake_ms):  # noqa: F811
     measure = {"solid": {"color": {"expr": {"Measure": {"Expression": {}, "Property": "Colour"}}}}}
     _put(report, "cells", "tableEx", {"values": [{"properties": {"backColor": measure}}]})
@@ -306,6 +324,13 @@ def test_gate_reports_text_and_scales_that_lost_their_meaning(pair):
     text = path.read_text(encoding="utf-8")
     path.write_text(text.replace("#D64550", "#50146A").replace("#118DFF", "#E3BFF2"), encoding="utf-8")
     assert _problems(pair) == {("scale_colours_lost", "var")}
+    path.write_text(text.replace("#D64550", "#DBEAFE").replace("#118DFF", "#1E3A5F"), encoding="utf-8")
+    ramp = pair[0] / "definition/pages/T1/visuals/var/visual.json"
+    ramp.write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+    assert _problems(pair) == set()
+    path.write_text(ramp.read_text(encoding="utf-8").replace("#DBEAFE", "#22406A"), encoding="utf-8")
+    assert _problems(pair) == {("scale_flattened", "var")}
+    ramp.write_text(text, encoding="utf-8")
     doc = json.loads(text)
     doc["visual"]["visualContainerObjects"]["background"][0]["properties"]["color"] = _hex("#111C2E")
     path.write_text(json.dumps(doc), encoding="utf-8")

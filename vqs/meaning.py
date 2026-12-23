@@ -196,6 +196,9 @@ def compare(base: str | Path, head: str | Path, base_model: str | Path | None = 
                     shown.same_hue(low, now_low) and shown.same_hue(high, now_high)):
                 add(problems, "scale_colours_lost", page, visual,
                     f"the colour scale {low} to {high} is now {now_low} to {now_high}")
+            elif shown.flattened(ends[place], now_ends[place]):
+                add(problems, "scale_flattened", page, visual,
+                    f"both ends of the colour scale look the same now ({now_low}, {now_high}); they were {low} and {high}")
         scales, now_scales = _scales(before[key]), _scales(after[key])
         if len(scales) == len(now_scales) and any(
                 None not in (a, b) and a != b for a, b in zip(scales, now_scales)):
