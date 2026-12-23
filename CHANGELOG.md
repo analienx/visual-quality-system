@@ -20,6 +20,13 @@ VQS now does two things: give reports a new look (`restyle`, `fleet`, `learn`, `
 - **Colours:** red target lines on the second axis stay red, a barely tinted page background stays neutral, a "darker = higher" scale keeps its direction when a dark page turns light, and funnel charts no longer get a setting they do not have.
 - A path that is too long for Windows is explained in plain words.
 
+**Fixed after looking at public reports in Power BI Desktop**, where every file check had passed:
+
+- **Grey instead of dark:** a half see-through page background mixed with Power BI's white margin, so a dark page came out grey with weak text. The margin is now dark too, and `vqs gate` judges text on the page colour a reader really sees.
+- **Strips on slicers:** titles and items had their own tint. They now have the colour of the visual.
+- **Ragged panels:** on a page where visuals touch each other or the edge and had the same colour as the page, they stay one area.
+- **Funnel numbers** are light on dark bars.
+
 **Also:**
 
 - `vqs doctor` no longer looks for the Modeling MCP server, which VQS does not use any more.

@@ -233,9 +233,9 @@ def _keep_meaning(cand_report: Path, changes: list[dict[str, Any]], palette: dic
 
 
 def _keep_seamless(report_dir: Path, cand_report: Path, palette: dict[str, Any]) -> int:
-    """A page whose visuals had its own background colour and touch each other or its edge stays one area: a tinted page
-    behind them would show them as ragged panels. Returns the number of pages."""
-    theme, count = colours.tokens(report_dir), 0
+    """Pages whose visuals had the page's colour and touch each other or its edge stay one area: a tinted page behind them
+    would show them as ragged panels. Decided by at least half of the plain pages, so that all look alike. Returns how many."""
+    theme, plain, touching = colours.tokens(report_dir), [], 0
     node: Any = colours.custom_theme(report_dir).get("visualStyles")
     for step in ("page", "*", "background", 0, "color"):  # the page colour of the report's own theme, if it has one
         node = node.get(step) if isinstance(node, dict) else node[0] if step == 0 and isinstance(node, list) and node else None
@@ -261,16 +261,19 @@ def _keep_seamless(report_dir: Path, cand_report: Path, palette: dict[str, Any])
         size = [page.get("width"), page.get("height")]
         if not boxes or not all(isinstance(v, (int, float)) for v in size):
             continue
-        if any(min(b[0], b[1], size[0] - b[2], size[1] - b[3]) < _TOUCHING for b in boxes) or any(
-                max(a[0], b[0]) - min(a[2], b[2]) < _TOUCHING and max(a[1], b[1]) - min(a[3], b[3]) < _TOUCHING
-                for i, a in enumerate(boxes) for b in boxes[:i]):
-            doc = _read_json(copy)
-            for path, colour in list(_leaf_colours(doc.get("objects") or {})):
-                if path[0] in ("background", "outspace") and colour == str(palette["canvas"]).upper():
-                    _set_path(doc["objects"], list(path), f"'{palette['surface']}'")
-            copy.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-            count += 1
-    return count
+        plain.append(copy)
+        touching += any(min(b[0], b[1], size[0] - b[2], size[1] - b[3]) < _TOUCHING for b in boxes) or any(
+            max(a[0], b[0]) - min(a[2], b[2]) < _TOUCHING and max(a[1], b[1]) - min(a[3], b[3]) < _TOUCHING
+            for i, a in enumerate(boxes) for b in boxes[:i])
+    if not touching or touching * 2 < len(plain):
+        return 0
+    for copy in plain:
+        doc = _read_json(copy)
+        for path, colour in list(_leaf_colours(doc.get("objects") or {})):
+            if path[0] in ("background", "outspace") and colour == str(palette["canvas"]).upper():
+                _set_path(doc["objects"], list(path), f"'{palette['surface']}'")
+        copy.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return len(plain)
 
 
 def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any], mode: str) -> int:

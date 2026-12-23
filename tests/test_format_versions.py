@@ -7,7 +7,7 @@ import shutil
 import pytest
 
 from tests.test_theme_engine import build_report
-from vqs import colours, gate, meaning, theme
+from vqs import colours, gate, meaning, restyle, theme
 from vqs.cli import main
 from vqs.pbir import read_report_files
 from vqs.powerbi.author import mscli
@@ -266,6 +266,24 @@ def test_the_theme_decides_the_colour_of_a_page_without_its_own(tmp_path, monkey
     monkeypatch.setattr(colours, "custom_theme", lambda r: {"visualStyles": {"page": {"*": {"background": [style]}}}})
     page, _, palette = _restyled_page(tmp_path, monkeypatch, box={"x": 0})
     assert palette["surface" if style == "odd" else "canvas"] in json.dumps(page["background"])
+
+
+@pytest.mark.parametrize("apart,seamless", [(0, 1), (1, 2), (2, 0)])
+def test_all_plain_pages_of_a_report_look_alike(tmp_path, apart, seamless):
+    report, copy = tmp_path / "A.Report", tmp_path / "B.Report"
+    for n in range(apart + 1):
+        folder = report / "definition" / "pages" / f"p{n}"
+        (folder / "visuals" / "v").mkdir(parents=True)
+        (folder / "page.json").write_text(json.dumps({"width": 1280, "height": 720}), encoding="utf-8")
+        (folder / "visuals" / "v" / "visual.json").write_text(json.dumps({
+            "position": {"x": 40 if n else 0, "y": 40, "width": 100, "height": 100},
+            "visual": {"visualType": "barChart"}}), encoding="utf-8")
+    shutil.copytree(report, copy)
+    for page in copy.rglob("page.json"):
+        page.write_text(json.dumps({"objects": {"background": [{"properties": {
+            "color": theme._inline_color("#EAF4F2")}}]}}), encoding="utf-8")
+    assert restyle._keep_seamless(report, copy, {"canvas": "#EAF4F2", "surface": "#FFFFFF"}) == seamless
+    assert sum("#FFFFFF" in page.read_text(encoding="utf-8") for page in copy.rglob("page.json")) == seamless
 
 
 def test_slicers_have_no_strips_behind_title_and_items(tmp_path, monkeypatch):

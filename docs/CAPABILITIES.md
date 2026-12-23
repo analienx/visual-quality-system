@@ -11,12 +11,15 @@
 
 Microsoft's eight public 2026 sample reports, light and dark, every visible page next to the original in Power BI Desktop. 13 more Microsoft reports in the files only.
 
+6 public reports (19 pages) from GitHub, light and dark, next to the original in Power BI Desktop.
+
 220 public reports from 167 GitHub projects, in the files only: 196 pass every step. 19 are incomplete projects, 2 keep their model outside the project folder, 2 had paths too long for the test folder, and in 1 `restyle` made text unreadable, which the gate caught.
 
 ## Limits
 
 - **VQS reads files.** It does not see how Power BI draws them, and it knows nothing about your data. Look at the pages before you use a copy.
 - Colours that a measure returns cannot be adapted. When light becomes dark or the reverse, those visuals are listed.
+- The search box of an image or list slicer stays white in dark mode; Power BI has no setting for its colour.
 - Labels inside bars, columns and treemaps are not judged. Azure Maps, drillthrough pages and tooltip pages were not rendered in the tests.
 - "Darker" and "lighter" in the page text are understood in English only.
 - VQS does not judge taste, does not move visuals, does not touch the model and does not approve reports.
