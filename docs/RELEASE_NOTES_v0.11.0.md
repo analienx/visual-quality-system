@@ -46,7 +46,7 @@ Found by looking at public reports in Power BI Desktop, where every file check h
 - These were file checks with a local copy of Microsoft's public schemas. For 24 of the reports Microsoft has not published every schema, so that one check was skipped.
 - 21 public Microsoft reports went through v0.10.0 and this version. Every light and dark copy passes `vqs gate --style-only`. The results of `xray`, `set`, `learn` and `gate` on the originals are identical; the copies differ by the fixes above.
 - Both example reports in all 18 palettes, light and dark: every copy passes `vqs gate --style-only`. In v0.10.0, 27 of 72 did not.
-- **Looked at in Power BI Desktop**, original next to light and dark: 6 of the public reports (19 pages), the visible pages of Microsoft's eight sample reports, and two pages of our example. After the fixes no page lost readable text or a chart. A seventh public report was tried; its original does not open either.
+- **Looked at in Power BI Desktop**, original next to light and dark: 6 of the public reports (19 pages), the visible pages of Microsoft's eight sample reports, and two pages of our example. After the fixes no page lost a chart, and titles, values and tables stayed readable. A seventh public report was tried; its original does not open either.
 
 ## Limits
 
