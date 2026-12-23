@@ -29,34 +29,16 @@ from typing import Any
 SOURCE_EXTENSIONS = frozenset({".json", ".tmdl", ".pbism", ".pbir"})
 IMAGE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".gif", ".svg", ".bmp",
                               ".webp"})
-KNOWN_SCHEMA_MAJORS = {"page": 2, "visualcontainer": 2,
-                       "pagesmetadata": 1}
+KNOWN_SCHEMA_MAJORS = {"page": (1, 2), "visualcontainer": (1, 2), "pagesmetadata": (1,)}
 _FABRIC_ITEM = ("https://developer.microsoft.com/json-schemas/fabric/item/")
-PINNED_REPORT_SCHEMA = (_FABRIC_ITEM +
-                        "report/definition/report/3.3.0/schema.json")
 VERSION_METADATA_SCHEMA = (_FABRIC_ITEM +
                            "report/definition/versionMetadata/1.0.0/schema.json")
-# T01/T02: metadata contract identity and report content format are
-# separate axes. Only these exact canonical $schema URLs are claimed
-# supported (host + document path + full patch); anything else —
-# foreign hosts, wrong paths, malformed segments, unlisted patches —
-# blocks. Never fetch caller-supplied schema URLs during review.
-SUPPORTED_REPORT_SCHEMAS = frozenset({
-    _FABRIC_ITEM + "report/definition/report/2.0.0/schema.json",
-    _FABRIC_ITEM + "report/definition/report/2.1.0/schema.json",
-    _FABRIC_ITEM + "report/definition/report/3.0.0/schema.json",
-    _FABRIC_ITEM + "report/definition/report/3.1.0/schema.json",
-    _FABRIC_ITEM + "report/definition/report/3.2.0/schema.json",
-    PINNED_REPORT_SCHEMA,
-    # Empirically observed written by Power BI Desktop 2.160.1151.0 (26.11)
-    # on native Save (hosted probe run 47938550030, artifact 16114155595).
-    _FABRIC_ITEM + "report/definition/report/3.4.0/schema.json",
-})
+# Power BI raises the minor version almost monthly and only adds to the format, so any minor version of a
+# known major version is read. Another major version, host or path blocks. Never fetch a schema named by a report.
+_REPORT_SCHEMA_RE = re.compile(re.escape(_FABRIC_ITEM) + r"report/definition/report/([123])\.\d+\.\d+/schema\.json")
 SUPPORTED_VERSION_METADATA_SCHEMAS = frozenset({VERSION_METADATA_SCHEMA})
-# Supported report content formats, as padded (major, minor, patch).
-# Real exports carry content 2.0.0 under versionMetadata schema 1.0.0;
-# "1.0" was never a valid content version and is rejected.
-SUPPORTED_CONTENT_VERSIONS = frozenset({(2, 0, 0)})
+# Content versions found in real reports; the format of each file is given by its own $schema.
+SUPPORTED_CONTENT_VERSIONS = frozenset({(1, 0, 0), (2, 0, 0), (4, 0, 0)})
 VALID_VISUAL_GROUP_MODES = frozenset({"ScaleMode", "ScrollMode"})
 _VERSION_RE = re.compile(r"(\d+)\.(\d+)(?:\.(\d+))?")
 
@@ -338,7 +320,7 @@ def _read_index_file(
         return None, [{"rule": "pages_index_invalid", "path": rel,
                        "detail": "pageOrder must be a list of strings"}]
     entity, major = _schema_major(data.get("$schema"))
-    if entity and entity in KNOWN_SCHEMA_MAJORS and major != KNOWN_SCHEMA_MAJORS[entity]:
+    if entity and entity in KNOWN_SCHEMA_MAJORS and major not in KNOWN_SCHEMA_MAJORS[entity]:
         return None, [{"rule": "unsupported_schema", "path": rel,
                        "schema": data.get("$schema")}]
     return list(order), []
@@ -351,11 +333,9 @@ def _pad3(parts: tuple[int, ...]) -> tuple[int, int, int]:
 
 
 def _version_contract_problem(data: dict) -> str | None:
-    """S03: versionMetadata needs an exact supported $schema plus content 2.0.0.
+    """versionMetadata needs its exact $schema plus a known content version ("2.0" or "2.0.0").
 
-    T01: the $schema names the metadata contract (exactly versionMetadata
-    1.0.0); ``version`` names the report content format (exactly 2.0.0,
-    spelled "2.0" or "2.0.0"). The two are never equated.
+    The $schema names the metadata contract, ``version`` the content format; the two are never equated.
     """
     schema = data.get("$schema")
     if (not isinstance(schema, str)
@@ -515,8 +495,7 @@ def read_report_files(report_dir: str | Path) -> dict[str, Any]:
                 # allowlisted canonical report $schema URLs (exact host,
                 # path, and patch) are claimed supported.
                 schema = data.get("$schema")
-                if (not isinstance(schema, str)
-                        or schema.strip() not in SUPPORTED_REPORT_SCHEMAS):
+                if not isinstance(schema, str) or not _REPORT_SCHEMA_RE.fullmatch(schema.strip()):
                     issues.append({"rule": "unsupported_report_version",
                                    "path": "definition/report.json",
                                    "schema": data.get("$schema")})
@@ -575,7 +554,7 @@ def read_report_files(report_dir: str | Path) -> dict[str, Any]:
             issues.append({"rule": "page_metadata_incomplete", "page": page_id,
                            "missing": "width/height"})
         entity, major = _schema_major(page.get("$schema"))
-        if entity and entity in KNOWN_SCHEMA_MAJORS and major != KNOWN_SCHEMA_MAJORS[entity]:
+        if entity and entity in KNOWN_SCHEMA_MAJORS and major not in KNOWN_SCHEMA_MAJORS[entity]:
             issues.append({"rule": "unsupported_schema", "page": page_id,
                            "schema": page.get("$schema")})
         pages[page_id] = page
@@ -613,7 +592,7 @@ def read_report_files(report_dir: str | Path) -> dict[str, Any]:
                 issues.append({"rule": "visual_metadata_incomplete", "page": page_id,
                                "visual": visual_dir.name, "missing": "visual"})
             entity, major = _schema_major(visual.get("$schema"))
-            if entity and entity in KNOWN_SCHEMA_MAJORS and major != KNOWN_SCHEMA_MAJORS[entity]:
+            if entity and entity in KNOWN_SCHEMA_MAJORS and major not in KNOWN_SCHEMA_MAJORS[entity]:
                 issues.append({"rule": "unsupported_schema", "page": page_id,
                                "visual": visual_dir.name, "schema": visual.get("$schema")})
             visuals[key] = visual
@@ -648,6 +627,14 @@ def read_report_files(report_dir: str | Path) -> dict[str, Any]:
             "visuals": visuals, "order": order, "bookmarks": bookmarks,
             "bookmark_groups": bookmark_groups, "files": files,
             "issues": issues}
+
+
+def unread_model_dir(report: str | Path) -> Path | None:
+    """The folder of a local model that exists but is not in TMDL format, else None."""
+    if _resolve_model_dir(Path(report))[1] != "model_reference_unread":
+        return None
+    pbir = json.loads((Path(report) / "definition.pbir").read_text(encoding="utf-8-sig"))
+    return (Path(report) / pbir["datasetReference"]["byPath"]["path"]).resolve()
 
 
 def resolve_model_dir(report: str | Path) -> str | None:
@@ -697,6 +684,9 @@ def _resolve_model_dir(report: Path) -> tuple[Path | None, str | None, str | Non
     candidate = (report / target).resolve()
     definition = candidate / "definition"
     model_root = definition if definition.is_dir() else candidate
+    if any((candidate / name).is_file() for name in ("model.bim", "modelReference.json")) and not definition.is_dir():
+        return (None, "model_reference_unread",
+                f"referenced model is in the older model.bim format, which VQS does not read: {target}")
     if not model_root.is_dir() or not any(model_root.rglob("*.tmdl")):
         return (None, "model_reference_unresolved",
                 f"referenced model has no TMDL: {target}")

@@ -131,15 +131,15 @@ def test_mscli_keeps_full_diagnostics_separate_from_bounded_summary():
         "PBIR_THEME_FILE_NAME_MISMATCH: " + msg]
 
 
-def test_cli_oversized_untrusted_microsoft_message_fails_closed():
+def test_cli_oversized_message_is_shortened_but_still_counts():
     from vqs.powerbi.author.mscli import _structured
     msg="x"*5000
     data={"data":{"result":"failed","errorCount":1,"warningCount":0,
                   "diagnostics":{"TOO_LARGE":{"severity":"error",
                                                "items":[{"message":msg}]}}}}
     result=_structured(json.dumps(data),1)
-    assert result["status"]=="error"
-    assert "oversized" in result["note"]
+    assert result["status"] == "invalid" and result["errorCount"] == 1
+    assert max(map(len, result["diagnostics_full"]["errors"])) < 4200
 
 
 

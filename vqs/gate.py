@@ -245,6 +245,16 @@ def _online_model(report: str | Path) -> str | None:
     return json.dumps(link, sort_keys=True)
 
 
+def _unread_model(report: str | Path) -> Path | None:
+    from vqs.pbir import unread_model_dir
+    from vqs.source_paths import resolve_project_input
+
+    try:
+        return unread_model_dir(resolve_project_input(str(report), None)[0])
+    except (OSError, ValueError):
+        return None
+
+
 def evaluate(report: str, model: str | None = None,
              config: dict[str, Any] | None = None, *, remote_model_ok: bool = False) -> dict[str, Any]:
     """Review one report revision; returns items or a blocked reason."""
@@ -665,13 +675,14 @@ def run(head: str, *, baseline: Path | None = None, model: str | None = None,
                   if entry["option"] == "accept"]
     online = _online_model(head) if baseline is not None and model is None else None
     same_online = online is not None and online == _online_model(baseline)
-    head_eval = evaluate(head, model, config, remote_model_ok=same_online)
+    unread = baseline is not None and model is None and all(_unread_model(r) for r in (head, baseline))
+    head_eval = evaluate(head, model, config, remote_model_ok=same_online or unread)
     if head_eval["status"] != "ok":
         return {"tool": "vqs.gate", "verdict": "blocked",
                 "reason": "head: " + head_eval["reason"]}
     base_eval = None
     if baseline is not None:
-        base_eval = load_baseline(baseline, config, remote_model_ok=same_online)
+        base_eval = load_baseline(baseline, config, remote_model_ok=same_online or unread)
         if base_eval["status"] != "ok":
             return {"tool": "vqs.gate", "verdict": "blocked",
                     "reason": "baseline: " + base_eval["reason"]}
@@ -731,7 +742,8 @@ def run(head: str, *, baseline: Path | None = None, model: str | None = None,
             "policy": head_eval["policy"], "geometry": head_eval["geometry"],
             "baseline": (base_eval or {}).get("report"),
             "meaning": meaning,
-            **({"model": "not checked: both reports name the same online model"} if same_online else {}),
+            **({"model": "not checked: both reports name the same online model"} if same_online else
+               {"model": "compared as a whole file: VQS does not read the older model.bim format"} if unread else {}),
             "head_verdict": head_eval["verdict"],
             "counts": {key: len(result[key]) for key in
                        ("new", "unchanged", "waived", "fixed")},
@@ -748,7 +760,8 @@ def _meaning(head: str, model: str | None, head_eval: dict[str, Any], base: str,
     from vqs.source_paths import resolve_project_input
 
     found = compare_meaning(base_eval["report"], head_eval["report"],
-                            resolve_project_input(base, None)[1], resolve_project_input(head, model)[1])
+                            resolve_project_input(base, None)[1] or _unread_model(base),
+                            resolve_project_input(head, model)[1] or _unread_model(head))
     # Units, decimals and a scale that turns with dark mode are styling: worth a note, never a style-only failure.
     kept = [n for n in found["notes"] if not style_only or n["rule"] in ("number_format_changed", "scale_turned_with_page")]
     failing = found["problems"] + [n for n in found["notes"] if n not in kept]

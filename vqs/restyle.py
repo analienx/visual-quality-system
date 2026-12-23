@@ -10,6 +10,8 @@ from __future__ import annotations
 import colorsys
 import json
 import re
+import shutil
+import tempfile
 import uuid
 from collections import Counter
 from pathlib import Path
@@ -28,6 +30,7 @@ from vqs.theme import (
     ThemeError,
     _read_json,
     _set_path,
+    _update_report_json,
     apply_theme,
     audit_candidate,
     contrast_ratio,
@@ -205,7 +208,7 @@ def _keep_meaning(cand_report: Path, changes: list[dict[str, Any]], palette: dic
     fixed.update(_keep_text_hierarchy(changes, palette))
     for c in changes:
         old = str(c["old"]).strip("'").upper()
-        if re.search(r"/[xy]AxisReferenceLine/", c["pointer"]) and _HEX6.fullmatch(old) and _is_status(old):
+        if re.search(r"/(?:[xy]\d?AxisR|r)eferenceLine/", c["pointer"]) and _HEX6.fullmatch(old) and _is_status(old):
             fixed[(c["file"], c["pointer"])] = (
                 old, _readable_on(old, backgrounds, mode, 4.5 if "/dataLabelColor/" in c["pointer"] else _DATA_CONTRAST))
     planned += [(o, *fixed[(o["file"], o["pointer"])]) for o in found if (o["file"], o["pointer"]) in fixed]
@@ -257,6 +260,11 @@ def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any],
                 word in str(step).casefold() for step in path[2:] for word in _AREAS))
             need = 0 if area else min(_DATA_CONTRAST, contrast_ratio(
                 colours.shade(colours.slot_colour(slot, theme), percent), theme["background"]))
+            was = colours.shade(colours.slot_colour(slot, theme), percent)
+            if percent and colours.is_neutral(was) and any(step in ("background", "outspace") for step in path) and not (
+                    colours.is_neutral(colours.shade(colours.slot_colour(slot, now), percent))):
+                put(copy, path, move(was))  # a barely tinted background stays one, whatever the new chart colour is
+                continue
             if not flipped:
                 shown = colours.shade(colours.slot_colour(slot, now), percent)
                 if percent and contrast_ratio(shown, ground) < need - 0.05:
@@ -314,7 +322,14 @@ def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any],
             else:  # behind text: the strong end is as strong as the text allows, so the pale end gives way
                 strong = max((changed[path][s] for s in ("min", "max")), key=lambda c: contrast_ratio(c, ground))
                 pale = colours.mix(strong, ground, 0.8)
-            low_is_pale = contrast_ratio(stops["min"], theme["background"]) < contrast_ratio(stops["max"], theme["background"])
+            page = file.parents[2] if file.name == "visual.json" else file.parent
+            if any(_SHADE_TEXT.search(f.read_text(encoding="utf-8-sig")) for f in page.glob("visuals/*/visual.json")):
+                # "darker = higher" on the page stays true, also when the page itself turns light or dark.
+                low_is_pale = (colours.lightness(stops["min"]) > colours.lightness(stops["max"])) == (
+                    colours.lightness(pale) > colours.lightness(strong))
+            else:
+                low_is_pale = contrast_ratio(stops["min"], theme["background"]) < contrast_ratio(
+                    stops["max"], theme["background"])
             ends = {"min": pale if low_is_pale else strong, "mid": colours.mix(pale, strong, 0.5),
                     "max": strong if low_is_pale else pale}
             for stop in stops:
@@ -349,7 +364,7 @@ def _save(docs: dict[Path, Any]) -> None:
 def compare_validation(source: dict[str, Any], copy: dict[str, Any]) -> dict[str, Any]:
     """Per-diagnostic-code comparison; anything not run is 'not validated', never a pass."""
     why = [f"{name}: {reason}" for name, r in (("original", source), ("copy", copy))
-           if (reason := mscli.not_checked(r))]
+           if (reason := mscli.not_checked(r))] or [r for r in [mscli.schema_gap(source, copy)] if r]
     if why:
         return {"state": "not_validated", "reason": "; ".join(why), "new_errors": [], "new_warnings": []}
     new: dict[str, list[dict[str, Any]]] = {"error": [], "warning": []}
@@ -357,7 +372,36 @@ def compare_validation(source: dict[str, Any], copy: dict[str, Any]) -> dict[str
         new[row["severity"]].append({k: row[k] for k in ("code", "before", "after")})
     return {"state": "new_errors" if new["error"] else "new_warnings" if new["warning"] else "ok",
             "new_errors": new["error"], "new_warnings": new["warning"],
-            "original_errors": source.get("errorCount", 0), "copy_errors": copy.get("errorCount", 0), "reason": None}
+            "original_errors": source.get("errorCount", 0), "copy_errors": copy.get("errorCount", 0), "reason": None,
+            "unpublished_schemas": copy.get("missingSchemas") or []}
+
+
+def _discount_own_theme(report_dir: Path, copy: dict[str, Any], check: dict[str, Any], validate) -> None:
+    """Microsoft's validator skips a theme that is built in or misnamed, but reads the one VQS registers. What it
+    then finds in the parts taken over from the report's own theme is old: register that theme unchanged in a
+    scratch copy and count only what is new against it too."""
+    own = colours.custom_theme(report_dir)
+    if check["state"] not in ("new_errors", "new_warnings") or not own:
+        return
+    with tempfile.TemporaryDirectory(prefix="vqs-own-theme-") as scratch:
+        twin = Path(scratch) / report_dir.name
+        try:
+            shutil.copytree(report_dir, twin)
+        except OSError:
+            return  # cannot tell old from new, so everything keeps counting as new
+        target = twin / "StaticResources" / "RegisteredResources" / "VQSOwnTheme.json"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps({**own, "name": target.name}, ensure_ascii=False), encoding="utf-8")
+        _update_report_json(twin, target.name, None)
+        fair = compare_validation(validate(twin), copy)
+    if fair["state"] == "not_validated":
+        return
+    for kind in ("new_errors", "new_warnings"):
+        still = {row["code"] for row in fair[kind]}
+        check["own_theme_problems"] = check.get("own_theme_problems", 0) + sum(
+            row["after"] - row["before"] for row in check[kind] if row["code"] not in still)
+        check[kind] = [row for row in check[kind] if row["code"] in still]
+    check["state"] = "new_errors" if check["new_errors"] else "new_warnings" if check["new_warnings"] else "ok"
 
 
 def _page_names(report_dir: Path) -> dict[str, str]:
@@ -404,7 +448,9 @@ def restyle(report: str | Path, palette: dict[str, Any], mode: str, out: Path,
     warnings += [p["message"] for p in compare_meaning(report_dir, cand_report)["problems"]]
     audit = audit_candidate(cand_report)
     validate = validate or mscli.validate
-    check = compare_validation(validate(report_dir), validate(cand_report))
+    checked_copy = validate(cand_report)
+    check = compare_validation(validate(report_dir), checked_copy)
+    _discount_own_theme(report_dir, checked_copy, check, validate)
     unmodified = source_digest(report_dir) == before
     if check["state"] == "not_validated" or not unmodified or audit["integrityStatus"] != "pass":
         exit_code = 2  # not checked, or not to be trusted
@@ -456,6 +502,11 @@ def render_text(result: dict[str, Any]) -> str:
             for kind in ("errors", "warnings") if check[f"new_{kind}"]]
     else:
         lines.append(f"Microsoft validation: not validated ({check['reason']}). This is not a pass.")
+    if check.get("own_theme_problems"):
+        lines.append(f"Note: the report's own theme already has {check['own_theme_problems']} problems that Microsoft's "
+                     "validator only reports now; VQS did not add them")
+    if check.get("unpublished_schemas"):
+        lines.append(mscli.SCHEMA_NOTE)
     if result["integrity"] != "pass":
         lines.append(f"Integrity check: {result['integrity'].upper()}, discard this copy")
     lines.append("Original report: not modified" if result["originalUnmodified"]

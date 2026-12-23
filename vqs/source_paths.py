@@ -54,9 +54,11 @@ def resolve_project_input(report: str, model: str | None = None) -> tuple[str, s
     # Multi-model sources: the report's own definition.pbir byPath names its
     # model (F09/D1). Never pick one at random when it does not.
     if len(models) > 1:
-        from vqs.pbir import resolve_model_dir
+        from vqs.pbir import _resolve_model_dir
 
-        named = resolve_model_dir(selected)
+        named, rule, _ = _resolve_model_dir(selected)
+        if rule in ("model_reference_remote", "model_reference_unread"):
+            return str(selected.resolve()), None  # it names its model, only not one of these
         resolved = {m.resolve() for m in models}
         if named is not None and Path(named).resolve() in resolved:
             return str(selected.resolve()), str(Path(named).resolve())

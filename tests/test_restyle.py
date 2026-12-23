@@ -26,6 +26,8 @@ def fake_ms(monkeypatch):
     state = {"copy": _ok(), "source": _ok()}
 
     def validate(path, *a, **k):
+        if "vqs-own-theme-" in str(path):
+            return state.get("own", state["source"])
         return state["source"] if str(path).endswith("Demo.Report") and "src" in str(path) else state["copy"]
 
     monkeypatch.setattr(rs.mscli, "validate", validate)
@@ -62,6 +64,17 @@ def test_new_microsoft_error_exits_1(tmp_path, capsys, fake_ms):
     assert _run(build_report(tmp_path), tmp_path / "out") == 1
     text = capsys.readouterr().out
     assert "NEW ERRORS" in text and "PBIR_A 1 -> 2" in text and "PBIR_B 0 -> 1" in text
+
+
+def test_old_problems_of_the_reports_own_theme_are_not_blamed_on_the_copy(tmp_path, capsys, fake_ms):
+    fake_ms["copy"] = _ok(["PBIR_THEME: a", "PBIR_THEME: b", "PBIR_B: new"])
+    fake_ms["own"] = _ok(["PBIR_THEME: a", "PBIR_THEME: b"])
+    assert _run(build_report(tmp_path / "1"), tmp_path / "out1") == 1  # one is really new
+    text = capsys.readouterr().out
+    assert "PBIR_B 0 -> 1" in text and "PBIR_THEME" not in text
+    fake_ms["copy"] = fake_ms["own"]
+    assert _run(build_report(tmp_path / "2"), tmp_path / "out2") == 0
+    assert "own theme already has 2 problems" in capsys.readouterr().out
 
 
 def test_preexisting_errors_are_not_new(tmp_path, fake_ms):

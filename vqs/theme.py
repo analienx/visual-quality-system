@@ -1763,6 +1763,21 @@ def _write_wrapper(source_report: Path, cand_report: Path) -> Path | None:
     return wrapper
 
 
+def _schema_version(doc: Any) -> tuple[int, ...]:
+    found = re.search(r"/(\d+)\.(\d+)\.(\d+)/schema\.json", str(doc.get("$schema") if isinstance(doc, dict) else ""))
+    return tuple(map(int, found.groups())) if found else (3, 0, 0)
+
+
+def _import_version(cand_report: Path, major: int) -> str | dict[str, str]:
+    """What Desktop would write: the newest format version per kind of file; reports before format 3 carry a text."""
+    if major < 3:
+        return "5.61"
+    definition = cand_report / "definition"
+    kinds = {"visual": "pages/*/visuals/*/visual.json", "report": "report.json", "page": "pages/*/page.json"}
+    return {kind: ".".join(map(str, max((_schema_version(_read_json(f)) for f in definition.glob(pattern)),
+                                        default=(2, 0, 0)))) for kind, pattern in kinds.items()}
+
+
 def _update_report_json(cand_report: Path, theme_name: str,
                         old_theme_name: str | None) -> None:
     path = cand_report / "definition" / "report.json"
@@ -1773,15 +1788,15 @@ def _update_report_json(cand_report: Path, theme_name: str,
     if not isinstance(collection, dict):
         collection = {}
         doc["themeCollection"] = collection
-    # Required by Microsoft's schema; Desktop writes the base theme's value.
+    # Required by Microsoft's schema; Desktop writes the base theme's value: text up to report format 2, then an object.
+    major = _schema_version(doc)[0]
+    form = str if major < 3 else dict
     version = next((entry["reportVersionAtImport"] for entry in (
         collection.get("customTheme"), collection.get("baseTheme"))
         if isinstance(entry, dict)
-        and isinstance(entry.get("reportVersionAtImport"), dict)), None)
-    if version is None:
-        raise ThemeError("report.json names no theme version "
-                         "(themeCollection reportVersionAtImport); open and "
-                         "save the report once in Power BI Desktop, then retry")
+        and isinstance(entry.get("reportVersionAtImport"), form)), None)
+    if version is None:  # reports written by tools often name none
+        version = _import_version(cand_report, major)
     collection["customTheme"] = {"name": theme_name,
                                  "type": "RegisteredResources",
                                  "reportVersionAtImport": version}
@@ -1839,7 +1854,11 @@ def apply_theme(report: str | Path, mode: str, palette: dict[str, Any],
     tmp_root.mkdir(parents=True)
     try:
         cand_report = tmp_root / report_dir.name
-        shutil.copytree(report_dir, cand_report)
+        try:
+            shutil.copytree(report_dir, cand_report)
+        except shutil.Error as exc:  # its text is a raw list of every file
+            raise ThemeError(f"{len(exc.args[0])} files could not be copied, first {exc.args[0][0][0]}. Windows allows "
+                             "about 260 characters in a path: choose a shorter --out or move the report") from exc
         _check_no_links(cand_report)
         # Inline changes, grouped by file; literal-old precondition checked.
         by_file: dict[str, list[dict[str, Any]]] = {}
