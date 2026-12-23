@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased - restyle that works on real reports
+## v0.10.0 - 2026-12-23 - restyle that works on real reports
 
 Found by rendering Microsoft's eight public 2026 sample reports in light and dark mode.
 

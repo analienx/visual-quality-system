@@ -8,7 +8,7 @@ supports explicit `release_scope=powerbi-core|word-docx|combined`;
 this field is **not** a documented CLI flag. See
 [architecture](ARCHITECTURE.md) and [acceptance](ACCEPTANCE_MATRIX.md).
 
-Install the [v0.9.2 release wheel](https://github.com/analienx/visual-quality-system/releases/tag/v0.9.2) with `pip install <wheel-file>` (use `pip install -e .` only for development) to expose the `vqs`
+Install the [v0.10.0 release wheel](https://github.com/analienx/visual-quality-system/releases/tag/v0.10.0) with `pip install <wheel-file>` (use `pip install -e .` only for development) to expose the `vqs`
 entry point. Every command below was executed against synthetic fixtures
 during development; see `tests/test_pipeline.py` and
 `tests/test_validate_commands.py` for runnable shapes.
@@ -417,10 +417,10 @@ The runner image and package index remain external inputs; a locked mirror or
 verified release wheel is needed if your environment requires stronger supply
 chain reproducibility.
 
-The gate and composite GitHub Action ship in v0.3.0 and continue in v0.9.2. VQS is not currently published
+The gate and composite GitHub Action ship in v0.3.0 and continue in v0.10.0. VQS is not currently published
 as a PyPI distribution. Select and review the source commit yourself, or use a
-[published release artifact](https://github.com/analienx/visual-quality-system/releases/tag/v0.9.2)
-after verifying its [SHA-256 digest](https://github.com/analienx/visual-quality-system/releases/download/v0.9.2/SHA256SUMS)
+[published release artifact](https://github.com/analienx/visual-quality-system/releases/tag/v0.10.0)
+after verifying its [SHA-256 digest](https://github.com/analienx/visual-quality-system/releases/download/v0.10.0/SHA256SUMS)
 and supported capabilities.
 
 The job deliberately uses `pull_request`, read-only repository permissions,

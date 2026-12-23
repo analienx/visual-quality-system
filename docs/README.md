@@ -1,6 +1,6 @@
 # VQS documentation
 
-The **latest release (v0.9.2)** restyles, checks and guards Power BI reports of any size. [Release notes](RELEASE_NOTES_v0.9.2.md) · [Release history](RELEASES.md) · [Download](https://github.com/analienx/visual-quality-system/releases/tag/v0.9.2) · [SHA-256 checksums](https://github.com/analienx/visual-quality-system/releases/download/v0.9.2/SHA256SUMS)
+The **latest release (v0.10.0)** restyles, checks and guards Power BI reports of any size. [Release notes](RELEASE_NOTES_v0.10.0.md) · [Release history](RELEASES.md) · [Download](https://github.com/analienx/visual-quality-system/releases/tag/v0.10.0) · [SHA-256 checksums](https://github.com/analienx/visual-quality-system/releases/download/v0.10.0/SHA256SUMS)
 
 <a id="start-here"></a>
 <a id="the-everyday-loop"></a>

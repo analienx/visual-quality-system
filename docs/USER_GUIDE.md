@@ -26,8 +26,8 @@ Your report must be saved as a Power BI project (`.pbip`) in the enhanced report
 3. In that folder, check the download, then install it and Microsoft's report validator:
 
 ```bash
-python -c "import hashlib; from pathlib import Path; print(hashlib.sha256(Path('visual_quality_system-0.9.2-py3-none-any.whl').read_bytes()).hexdigest())"
-python -m pip install ./visual_quality_system-0.9.2-py3-none-any.whl
+python -c "import hashlib; from pathlib import Path; print(hashlib.sha256(Path('visual_quality_system-0.10.0-py3-none-any.whl').read_bytes()).hexdigest())"
+python -m pip install ./visual_quality_system-0.10.0-py3-none-any.whl
 npm install --global @microsoft/powerbi-report-authoring-cli@0.5.0
 vqs doctor
 ```
