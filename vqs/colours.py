@@ -406,6 +406,11 @@ def _surface(doc: dict[str, Any], theme: dict[str, Any]) -> tuple[bool, str | No
     return True, resolve(chrome["color"], theme) if "color" in chrome else theme["background"]
 
 
+def page_fill(page: dict[str, Any]) -> Any:
+    """The page's own background colour as it is written in the file, or None."""
+    return _entry(page.get("objects"), "background").get("color")
+
+
 def _paper(page: dict[str, Any], theme: dict[str, Any]) -> str | None:
     """The page colour a reader sees: the margin colour (white by default) shines through a see-through background."""
     seen = "#FFFFFF"

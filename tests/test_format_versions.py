@@ -252,6 +252,22 @@ def test_visuals_that_touch_stay_one_area_with_the_page(tmp_path, monkeypatch, b
     assert palette["canvas"] != palette["surface"] and palette[role] in json.dumps(page["background"])
 
 
+@pytest.mark.parametrize("colour,role", [("#FFFFFF", "surface"), ("#F0F0F0", "canvas")])
+def test_a_page_that_was_not_one_area_with_its_visuals_stays_apart(tmp_path, monkeypatch, colour, role):
+    plain = {"background": [{"properties": {"color": theme._inline_color(colour)}}]}
+    page, _, palette = _restyled_page(tmp_path, monkeypatch, plain, box={"x": 0})
+    assert palette[role] in json.dumps(page["background"])
+
+
+@pytest.mark.parametrize("base,style", [
+    ("Fluent2-CY26SU08", None), ("CY24SU10", {"color": {"solid": {"color": "#EAEAEA"}}}), ("CY24SU10", "odd")])
+def test_the_theme_decides_the_colour_of_a_page_without_its_own(tmp_path, monkeypatch, base, style):
+    monkeypatch.setattr(colours, "tokens", lambda r, real=colours.tokens: {**real(r), "fluent": base.startswith("Fluent")})
+    monkeypatch.setattr(colours, "custom_theme", lambda r: {"visualStyles": {"page": {"*": {"background": [style]}}}})
+    page, _, palette = _restyled_page(tmp_path, monkeypatch, box={"x": 0})
+    assert palette["surface" if style == "odd" else "canvas"] in json.dumps(page["background"])
+
+
 def test_slicers_have_no_strips_behind_title_and_items(tmp_path, monkeypatch):
     _, slicer, palette = _restyled_page(tmp_path, monkeypatch)
     assert "background" not in slicer["header"][0]["properties"]

@@ -236,13 +236,17 @@ def _keep_seamless(report_dir: Path, cand_report: Path, palette: dict[str, Any])
     """A page whose visuals had its own background colour and touch each other or its edge stays one area: a tinted page
     behind them would show them as ragged panels. Returns the number of pages."""
     theme, count = colours.tokens(report_dir), 0
+    node: Any = colours.custom_theme(report_dir).get("visualStyles")
+    for step in ("page", "*", "background", 0, "color"):  # the page colour of the report's own theme, if it has one
+        node = node.get(step) if isinstance(node, dict) else node[0] if step == 0 and isinstance(node, list) and node else None
+    usual = colours.resolve(node, theme) if node else None if theme["fluent"] else theme["background"]  # Fluent 2: grey
     for file in sorted((report_dir / "definition" / "pages").glob("*/page.json")):
         page, copy = _read_json(file), cand_report / file.relative_to(report_dir)
         if (page.get("objects") or {}).get("outspace") and "transparency" in json.dumps(page["objects"].get("background")):
             continue  # what shines through is another colour
-        shown = [colour for path, colour in _leaf_colours(page.get("objects") or {}) if path[0] == "background"]
-        if any(abs(colours.lightness(c) - colours.lightness(theme["background"])) > 0.02 for c in shown) or any(
-                "ThemeDataColor" in json.dumps(e) for e in (page.get("objects") or {}).get("background") or []):
+        own = colours.page_fill(page)
+        shown = colours.resolve(own, theme) if own else usual
+        if shown is None or abs(colours.lightness(shown) - colours.lightness(theme["background"])) > 0.02:
             continue
         boxes, texts = [], []
         for visual in file.parent.glob("visuals/*/visual.json"):
