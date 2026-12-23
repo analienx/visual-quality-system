@@ -1389,6 +1389,8 @@ def _synthesized_changes(report_dir: Path, palette: dict[str, Any]) -> list[dict
                 targets = {"categoryAxis": {"labelColor": "mutedForeground"},
                            "valueAxis": {"labelColor": "mutedForeground"},
                            "legend": {"labelColor": "mutedForeground"}}
+                if vtype == "funnel":  # the only chart that names this property differently
+                    targets["categoryAxis"] = {"color": "mutedForeground"}
             if vtype == "tableEx":
                 targets.pop("rowHeaders", None)
             # Power BI's implicit native legend text can render almost black

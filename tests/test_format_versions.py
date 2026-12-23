@@ -69,6 +69,23 @@ def test_an_unpublished_schema_is_named_but_an_outage_is_not_a_check():
     assert [r["code"] for r in mscli.introduced(partly, worse, same_folder=True)] == ["PBIR_X"]
 
 
+def test_the_reports_own_theme_is_compared_under_the_same_schema(tmp_path, monkeypatch):
+    """Microsoft's validator checks a theme's schema only when the theme names one, as the copy's does."""
+    from vqs import restyle
+
+    monkeypatch.setattr(restyle.colours, "custom_theme", lambda _r: {"name": "Own", "textClasses": {}})
+    seen = []
+
+    def validate(folder):
+        seen.append(json.loads(next(folder.rglob("VQSOwnTheme.json")).read_text(encoding="utf-8")))
+        return _answer(errors=["old"])
+    copy, report = _answer(errors=["old"]), build_report(tmp_path)
+    check = restyle.compare_validation(_answer(), copy)
+    assert check["state"] == "new_errors"
+    restyle._discount_own_theme(report, copy, check, validate)
+    assert check["state"] == "ok" and check["own_theme_problems"] == 1 and seen[0]["$schema"] == theme.THEME_SCHEMA
+
+
 def _with_bim(tmp_path, name, text):
     report = build_report(tmp_path / name)
     for old in report.parent.glob("*.SemanticModel"):
@@ -178,3 +195,18 @@ def test_a_path_windows_cannot_copy_is_said_in_plain_words(tmp_path, monkeypatch
     monkeypatch.setattr(theme.shutil, "copytree", fail)
     assert main(["restyle", str(report), "--mode", "dark", "--out", str(tmp_path / "out")]) == 2
     assert "shorter --out" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("kind,expected", [("funnel", {"show", "color"}), ("barChart", {"show", "labelColor"})])
+def test_axis_text_is_coloured_by_the_name_each_chart_knows(tmp_path, monkeypatch, kind, expected):
+    report = build_report(tmp_path / "src")
+
+    def change(visual):
+        visual["visualType"] = kind
+        visual["objects"] = {"categoryAxis": [{"properties": {"show": {"expr": {"Literal": {"Value": "true"}}}}}]}
+    visual = _color_visual(report, change)
+    monkeypatch.setattr(mscli, "validate", lambda *a, **k: _answer())
+    main(["restyle", str(report), "--mode", "dark", "--out", str(tmp_path / "out")])
+    copy = next((tmp_path / "out").glob("*.Report")) / visual.relative_to(report)
+    axis = json.loads(copy.read_text(encoding="utf-8"))["visual"]["objects"]["categoryAxis"]
+    assert set(axis[0]["properties"]) == expected

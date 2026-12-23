@@ -27,6 +27,7 @@ from vqs.pbir import read_report_files
 from vqs.powerbi.author import mscli
 from vqs.series_readability import MATRICES, categorical_series_findings, distance
 from vqs.theme import (
+    THEME_SCHEMA,
     ThemeError,
     _read_json,
     _set_path,
@@ -391,7 +392,9 @@ def _discount_own_theme(report_dir: Path, copy: dict[str, Any], check: dict[str,
             return  # cannot tell old from new, so everything keeps counting as new
         target = twin / "StaticResources" / "RegisteredResources" / "VQSOwnTheme.json"
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(json.dumps({**own, "name": target.name}, ensure_ascii=False), encoding="utf-8")
+        # The validator checks a theme against Microsoft's schema only when it names one, as the theme of the copy does.
+        target.write_text(json.dumps({**own, "$schema": THEME_SCHEMA, "name": target.name}, ensure_ascii=False),
+                          encoding="utf-8")
         _update_report_json(twin, target.name, None)
         fair = compare_validation(validate(twin), copy)
     if fair["state"] == "not_validated":
