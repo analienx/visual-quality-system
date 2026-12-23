@@ -714,12 +714,12 @@ def test_custom_visual_forces_partial_appearance_status(tmp_path: Path) -> None:
     assert audit["status"] == "unknown"
     assert any(c["visual"] == "custom" for c in audit["unresolved"])
 
-def test_unsupported_modern_visual_styles_are_not_advertised() -> None:
+def test_modern_visuals_get_only_their_fixed_light_colours_replaced() -> None:
     from vqs.theme import SUPPORTED_TYPES
     theme = compile_theme(load_palette("dark", None), "dark", "Demo.json")
     styles = theme["visualStyles"]
-    assert "advancedSlicerVisual" not in styles
-    assert "cardVisual" not in styles
+    assert set(styles["advancedSlicerVisual"]["*"]) == {"fillCustom"}
+    assert set(styles["cardVisual"]["*"]) == {"referenceLabelDetail", "outline", "divider"}
     assert "rowHeaders" not in styles["tableEx"]["*"]
     assert "advancedSlicerVisual" not in SUPPORTED_TYPES
     assert "cardVisual" not in SUPPORTED_TYPES
@@ -728,7 +728,8 @@ def test_registered_theme_avoids_pinned_cli_unknown_report_groups() -> None:
     theme = compile_theme(load_palette("dark", None), "dark", "Demo.json")
     # Pinned Microsoft 0.5.0 author CLI rejects the report-level groups
     # which Power BI Desktop Oct-2026 schema otherwise permits.
-    assert set(theme["visualStyles"]["*"]["*"]) == {"background"}
+    assert not set(theme["visualStyles"]["*"]["*"]) & {"outspace", "outspacePane", "filterCard"}
+    assert "page" not in theme["visualStyles"]
 
 
 def test_supported_vco_on_otherwise_unsupported_visual(tmp_path: Path) -> None:

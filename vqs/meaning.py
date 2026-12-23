@@ -3,17 +3,18 @@
 `problems` are changes that make a report say something false or hide a signal: a red, amber or green
 colour that is gone or unreadable, and a colour scale that contradicts the page's own text. `notes` are
 changes to what is shown (fields, filters, sorting, units, pages, model): often intended, so only reported.
-Only colours written in the visual files are seen; colours that come from the theme or a measure are not.
+Theme colours are resolved with each report's own theme; colours that come from a measure are not seen.
 """
 from __future__ import annotations
 
-import colorsys
 import hashlib
 from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from vqs.restyle import _HEX6, _SHADE_TEXT, _is_status, _page_names, _rgb
+from vqs import colours as shown
+from vqs.colours import signal as _signal
+from vqs.restyle import _HEX6, _SHADE_TEXT, _page_names
 from vqs.theme import _invariant_snapshot, _read_json, contrast_ratio
 
 _KPI, _LINE, _RULE = "KPI value", "reference line", "conditional colour"
@@ -50,15 +51,8 @@ def _number_format(doc: dict[str, Any]) -> list[str]:
                   if (key := next((k for k in path if str(k).casefold().endswith(_FORMAT)), None)))
 
 
-def _signal(color: str) -> str | None:
-    if not _is_status(color):
-        return None
-    hue = colorsys.rgb_to_hls(*_rgb(color))[0] * 360
-    return "green" if 90 <= hue <= 165 else "amber" if 15 < hue <= 50 else "red"
-
-
-def _colours(doc: dict[str, Any]) -> dict[str, set[str]]:
-    """Explicit colours of one visual by role; "theme" stands for a theme reference we cannot resolve."""
+def _colours(doc: dict[str, Any], theme: dict[str, Any], before: bool) -> dict[str, set[str]]:
+    """Colours of one visual by role. An amber theme colour is not taken as a signal the old report gave."""
     visual = doc.get("visual") or {}
     card = "card" in str(visual.get("visualType", "")).casefold()
     out: dict[str, set[str]] = {_KPI: set(), _LINE: set(), _RULE: set()}
@@ -71,8 +65,13 @@ def _colours(doc: dict[str, Any]) -> dict[str, set[str]]:
         text = str(value).strip("'").upper()
         if _HEX6.fullmatch(text):
             out[role].add(text)
-        elif "ThemeDataColor" in path:
-            out[role].add("theme")
+    for path, slot, percent in shown.walk_references(visual.get("objects")):
+        role = (_RULE if "Conditional" in path and "Value" in path else
+                _LINE if "ReferenceLine" in str(path[0]) else
+                _KPI if card and path[0] in ("labels", "value") else None)
+        colour = shown.shade(shown.slot_colour(slot, theme), percent)
+        if role and not (before and _signal(colour) == "amber"):
+            out[role].add(colour)
     return out
 
 
@@ -97,6 +96,18 @@ def _unreadable(doc: dict[str, Any]) -> set[str]:
     rows = [v for p, v in leaves if ("backColorPrimary" in p or "backColorSecondary" in p) and _HEX6.fullmatch(v)]
     return {v for p, v in leaves if "fontColor" in p and "Conditional" in p and "Value" in p and _HEX6.fullmatch(v)
             and any(contrast_ratio(v, row) < 3.0 for row in rows)}
+
+
+def _panels(doc: dict[str, Any], theme: dict[str, Any]) -> dict[str, str]:
+    """Colours of the areas behind content: the page or visual background and table rows."""
+    visual = doc.get("visual") if isinstance(doc.get("visual"), dict) else {}
+    out = {}
+    for holder, group, props in ((doc.get("objects"), "background", ("color",)),
+                                 (visual.get("visualContainerObjects"), "background", ("color",)),
+                                 (visual.get("objects"), "values", ("backColorPrimary", "backColorSecondary"))):
+        found = shown._entry(holder, group)
+        out.update({f"{group}.{p}": c for p in props if p in found and (c := shown.resolve(found[p], theme))})
+    return out
 
 
 def _shade_words(visuals: dict[tuple[str, str], dict[str, Any]], page: str) -> Counter:
@@ -127,7 +138,27 @@ def compare(base: str | Path, head: str | Path, base_model: str | Path | None = 
         where = " / ".join(x for x in (names.get(page, page), visual) if x)
         target.append({"rule": rule, "page": page, "visual": visual, "message": f"{where}: {text}" if where else text})
 
-    old, new = ({k: _colours(d) for k, d in docs.items()} for docs in (before, after))
+    themes = shown.tokens(base), shown.tokens(head)
+    old, new = ({k: _colours(d, themes[i], i == 0) for k, d in docs.items()} for i, docs in enumerate((before, after)))
+    readable, now_readable = shown.report_text(base), shown.report_text(head)
+    hard_text: dict[tuple[str, str], list[tuple[float, float]]] = {}
+    for place, pair in now_readable.items():
+        ratio, was_ratio = contrast_ratio(*pair), contrast_ratio(*readable[place]) if place in readable else 0
+        if ratio < 3.0 and was_ratio >= 4.5:  # 3:1 is enough for large text, which cannot be told apart here
+            hard_text.setdefault(place[:2], []).append((ratio, was_ratio))
+    for (page, visual), found in sorted(hard_text.items()):
+        add(problems, "text_unreadable", page, visual,
+            f"text contrast fell from {min(found)[1]:.1f}:1 to {min(found)[0]:.1f}:1 on its background")
+    papers = [{f.parent.name: d for f, d in shown.documents(r) if f.name == "page.json"} for r in (base, head)]
+    for page, visual, was_doc, now_doc in (
+            *((p, None, papers[0][p], papers[1][p]) for p in sorted(papers[0].keys() & papers[1].keys())),
+            *((*k, before[k], after[k]) for k in sorted(before.keys() & after.keys()))):
+        panels, now_panels = _panels(was_doc, themes[0]), _panels(now_doc, themes[1])
+        loud = sorted(p for p in panels.keys() & now_panels.keys()
+                      if shown.is_neutral(panels[p]) and not shown.is_neutral(now_panels[p]))
+        if loud:
+            add(problems, "background_became_colour", page, visual,
+                f"{loud[0]} was {panels[loud[0]]}, now {now_panels[loud[0]]}")
     cards = sum("card" in str((d.get("visual") or {}).get("visualType", "")).casefold() for d in before.values())
     share = Counter(c for roles in old.values() for c in roles[_KPI])
     for key in sorted(before.keys() & after.keys()):
@@ -135,13 +166,21 @@ def compare(base: str | Path, head: str | Path, base_model: str | Path | None = 
         for role, colours in old[key].items():
             if role == _KPI:  # a colour most KPIs share is styling, not a signal
                 colours = {c for c in colours if share[c] * 2 < cards}
-            was = {s for c in colours if c != "theme" and (s := _signal(c))}
-            now = {s for c in new[key][role] if c != "theme" and (s := _signal(c))}
-            lost = was - now
-            if lost and "theme" not in new[key][role] and (lost - {"amber"} or not now):
+            was = {s for c in colours if (s := _signal(c))}
+            now = {s for c in new[key][role] if (s := _signal(c))}
+            lost = {s for s in was - now if not any(shown.same_hue(c, n) for c in colours if _signal(c) == s
+                                                    for n in new[key][role])}
+            if lost and (lost - {"amber"} or not now):
                 add(problems, "status_colour_lost", page, visual,
-                    f"{role} was {'/'.join(sorted(lost))} ({', '.join(sorted(colours - {'theme'}))}), now "
+                    f"{role} was {'/'.join(sorted(lost))} ({', '.join(sorted(colours))}), now "
                     + (", ".join(sorted(new[key][role])) or "without its own colour"))
+        kept = {place: (slot, percent) for place, slot, percent in shown.measure_colours(before[key])}
+        for place, slot, percent in shown.measure_colours(after[key]):
+            was_colour = shown.shade(shown.slot_colour(kept[place][0], themes[0]), kept[place][1]) if place in kept else None
+            now_colour = shown.shade(shown.slot_colour(slot, themes[1]), percent)
+            if was_colour and _signal(was_colour) and _signal(was_colour) != _signal(now_colour):
+                add(notes, "measure_colour_changed", page, visual,
+                    f"a named measure was {_signal(was_colour)} ({was_colour}), now {now_colour}")
         if hard := _unreadable(after[key]) - _unreadable(before[key]):
             add(problems, "status_colour_unreadable", page, visual,
                 f"conditional text {', '.join(sorted(hard))} is below 3:1 on the row colour")
@@ -150,6 +189,13 @@ def compare(base: str | Path, head: str | Path, base_model: str | Path | None = 
             gone, came = ([x for x in a if x not in b] for a, b in ((formats, now_formats), (now_formats, formats)))
             add(notes, "number_format_changed", page, visual,
                 f"units or decimals changed: {', '.join(gone) or 'automatic'} -> {', '.join(came) or 'automatic'}")
+        ends, now_ends = shown.scales(before[key], themes[0]), shown.scales(after[key], themes[1])
+        for place in ends.keys() & now_ends.keys():
+            (low, high), (now_low, now_high) = ((e[place]["min"], e[place]["max"]) for e in (ends, now_ends))
+            if shown.is_diverging(low, high) and not (
+                    shown.same_hue(low, now_low) and shown.same_hue(high, now_high)):
+                add(problems, "scale_colours_lost", page, visual,
+                    f"the colour scale {low} to {high} is now {now_low} to {now_high}")
         scales, now_scales = _scales(before[key]), _scales(after[key])
         if len(scales) == len(now_scales) and any(
                 None not in (a, b) and a != b for a, b in zip(scales, now_scales)):

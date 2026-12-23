@@ -174,7 +174,8 @@ def _items(findings: list[dict[str, Any]], facts: Any) -> list[dict[str, Any]]:
                            f"{record.get('rationale', '')}"[:600]})
             found = True
         for record in result["decisions"]:
-            if record.get("status") == "covered_by_candidate":
+            # One suggested move can resolve several overlaps; each measured overlap is still its own finding.
+            if record.get("status") == "covered_by_candidate" and check != _OVERLAP:
                 continue
             subject = record.get("subject") or subject_of(record)
             # Missing comparison evidence cannot inherit a sibling's proved
@@ -229,8 +230,24 @@ def _drift_worsened(item: dict[str, Any], before: dict[str, Any] | None) -> bool
     return now[0] > was[0] or now[1] > was[1]
 
 
+def _online_model(report: str | Path) -> str | None:
+    """The online model a report names, as canonical text; None for a local, missing or unreadable reference."""
+    from vqs.source_paths import resolve_project_input
+
+    try:
+        folder = resolve_project_input(str(report), None)[0]
+        doc = json.loads((Path(folder) / "definition.pbir").read_text(encoding="utf-8-sig"))
+        link = doc["datasetReference"]["byConnection"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if doc["datasetReference"].get("byPath") or not isinstance(link, dict) or not any(
+            isinstance(v, str) and v.strip() for k, v in link.items() if k in ("connectionString", "pbiModelDatabaseName")):
+        return None
+    return json.dumps(link, sort_keys=True)
+
+
 def evaluate(report: str, model: str | None = None,
-             config: dict[str, Any] | None = None) -> dict[str, Any]:
+             config: dict[str, Any] | None = None, *, remote_model_ok: bool = False) -> dict[str, Any]:
     """Review one report revision; returns items or a blocked reason."""
     from vqs.config import default_config
     from vqs.pipeline import inspect_report, merge_review_facts, review_report
@@ -242,7 +259,7 @@ def evaluate(report: str, model: str | None = None,
     except ValueError as exc:
         return {"status": "blocked", "reason": str(exc), "items": []}
     try:
-        inspected = inspect_report(report, model, config)
+        inspected = inspect_report(report, model, config, remote_model_ok=remote_model_ok)
     except (OverflowError, RecursionError):
         return {"status": "blocked", "items": [], "reason": "report source exceeds measurement limits"}
     if inspected["verdict"] == "blocked":
@@ -293,8 +310,8 @@ def evaluate(report: str, model: str | None = None,
     return result
 
 
-def load_baseline(path: Path, config: dict[str, Any] | None = None
-                  ) -> dict[str, Any]:
+def load_baseline(path: Path, config: dict[str, Any] | None = None, *,
+                  remote_model_ok: bool = False) -> dict[str, Any]:
     """A baseline report revision (dir/.pbip) or an emitted baseline JSON."""
     if path.is_file() and path.suffix.lower() == ".json":
         try:
@@ -327,7 +344,7 @@ def load_baseline(path: Path, config: dict[str, Any] | None = None
                 "policy": data["policy"]}
     # Same rules as the head: a different config would invent "new" and
     # "fixed" findings between identical revisions.
-    return evaluate(str(path), None, config)
+    return evaluate(str(path), None, config, remote_model_ok=remote_model_ok)
 
 
 def compare(head: dict[str, Any], baseline: dict[str, Any] | None,
@@ -647,13 +664,15 @@ def run(head: str, *, baseline: Path | None = None, model: str | None = None,
         waiver_source = answers["source_sha256"]
         waived = [entry["decision_id"] for entry in answers["answers"]
                   if entry["option"] == "accept"]
-    head_eval = evaluate(head, model, config)
+    online = _online_model(head) if baseline is not None and model is None else None
+    same_online = online is not None and online == _online_model(baseline)
+    head_eval = evaluate(head, model, config, remote_model_ok=same_online)
     if head_eval["status"] != "ok":
         return {"tool": "vqs.gate", "verdict": "blocked",
                 "reason": "head: " + head_eval["reason"]}
     base_eval = None
     if baseline is not None:
-        base_eval = load_baseline(baseline, config)
+        base_eval = load_baseline(baseline, config, remote_model_ok=same_online)
         if base_eval["status"] != "ok":
             return {"tool": "vqs.gate", "verdict": "blocked",
                     "reason": "baseline: " + base_eval["reason"]}
@@ -713,6 +732,7 @@ def run(head: str, *, baseline: Path | None = None, model: str | None = None,
             "policy": head_eval["policy"], "geometry": head_eval["geometry"],
             "baseline": (base_eval or {}).get("report"),
             "meaning": meaning,
+            **({"model": "not checked: both reports name the same online model"} if same_online else {}),
             "head_verdict": head_eval["verdict"],
             "counts": {key: len(result[key]) for key in
                        ("new", "unchanged", "waived", "fixed")},
@@ -743,7 +763,7 @@ def _meaning(head: str, model: str | None, head_eval: dict[str, Any], base: str,
 def compact(result: dict[str, Any], limit: int = 50) -> dict[str, Any]:
     """The short result people and agents read."""
     out = {key: result[key] for key in ("tool", "verdict", "reason", "report", "baseline",
-                                        "counts", "unmatched_waivers", "note") if key in result}
+                                        "counts", "unmatched_waivers", "model", "note") if key in result}
     if "meaning" in result:
         notes = result["meaning"]["notes"]
         out["meaning"] = {**result["meaning"], "notes": notes[:limit], "notes_total": len(notes)}

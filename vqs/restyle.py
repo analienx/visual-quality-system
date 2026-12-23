@@ -15,6 +15,12 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
+from vqs import colours
+from vqs.colours import is_status as _is_status
+from vqs.colours import mix as _mix
+from vqs.colours import readable_on as _readable_on
+from vqs.colours import rgb as _rgb
+from vqs.colours import to_hex as _hex
 from vqs.pbir import read_report_files
 from vqs.powerbi.author import mscli
 from vqs.series_readability import MATRICES, categorical_series_findings, distance
@@ -38,32 +44,10 @@ _SHADE_TEXT = re.compile(r"\b(?:dark|light)(?:er|est)\b", re.IGNORECASE)
 _DATA_CONTRAST = 3.0  # WCAG 1.4.11 non-text contrast for chart marks against the surface
 
 
-def _rgb(color: str) -> tuple[float, float, float]:
-    return tuple(int(color[i:i + 2], 16) / 255 for i in (1, 3, 5))
-
-
-def _hex(rgb: tuple[float, float, float]) -> str:
-    return "#" + "".join(f"{round(max(0.0, min(1.0, v)) * 255):02X}" for v in rgb)
-
-
-def _mix(color: str, other: str, amount: float) -> str:
-    return _hex(tuple(a + (b - a) * amount for a, b in zip(_rgb(color), _rgb(other))))
-
-
 def _hls(color: str, hue: float | None = None, light: float | None = None, sat: float | None = None) -> str:
     h, lightness, s = colorsys.rgb_to_hls(*_rgb(color))
     return _hex(colorsys.hls_to_rgb(h if hue is None else hue % 1.0,
                                     lightness if light is None else light, s if sat is None else sat))
-
-
-def _readable_on(color: str, backgrounds: list[str], mode: str, minimum: float = _DATA_CONTRAST) -> str:
-    """`color`, or the same hue moved darker (light) / lighter (dark) until it is visible on every background."""
-    step = -0.01 if mode == "light" else 0.01
-    h, lightness, s = colorsys.rgb_to_hls(*_rgb(color))
-    while min(contrast_ratio(color, bg) for bg in backgrounds) < minimum and 0.0 < lightness < 1.0:
-        lightness = max(0.0, min(1.0, lightness + step))
-        color = _hex(colorsys.hls_to_rgb(h, lightness, s))
-    return color
 
 
 def parse_brand(text: str) -> list[str]:
@@ -74,10 +58,10 @@ def parse_brand(text: str) -> list[str]:
     for part in parts:
         if not _HEX6.fullmatch(part):
             raise ThemeError(f"--brand colour {part!r} is not #RRGGBB (for example #0B5FFF)")
-    colours = [p.upper() for p in parts]
-    if len(set(colours)) != len(colours):
+    chosen = [p.upper() for p in parts]
+    if len(set(chosen)) != len(chosen):
         raise ThemeError("--brand colours must be different from each other")
-    return colours
+    return chosen
 
 
 def brand_palette(text: str, mode: str) -> tuple[dict[str, Any], list[dict[str, str]], list[str]]:
@@ -91,8 +75,8 @@ def brand_palette(text: str, mode: str) -> tuple[dict[str, Any], list[dict[str, 
                 for i, (old, new) in enumerate(zip(brand, fitted)) if old != new]
     lead = fitted[0]
     palette.update(accent=lead, selection=lead, tableHeader=lead,
-                   gradientCenter=lead,
-                   gradientMin=_mix(lead, "#000000" if mode == "dark" else _PAPER, 0.5 if mode == "dark" else 0.85),
+                   gradientCenter=_mix(lead, _PAPER, 0.35) if mode == "dark" else lead,
+                   gradientMin=lead if mode == "dark" else _mix(lead, _PAPER, 0.85),
                    gradientMax=_mix(lead, _PAPER if mode == "dark" else "#000000", 0.7 if mode == "dark" else 0.45))
     for role, bg in (("accentForeground", "accent"), ("selectionForeground", "selection"),
                      ("tableHeaderForeground", "tableHeader")):
@@ -127,15 +111,6 @@ def _fill_series(chosen: list[str], palette: dict[str, Any], mode: str) -> list[
     while len(series) < 8:
         series.append(max((c for c in pool if c not in series), key=score))
     return series
-
-
-def _is_status(color: str) -> bool:
-    """A clearly red, amber or green colour: on a single KPI it usually means bad, warning or good."""
-    r, g, b = _rgb(color)
-    hue, _, sat = colorsys.rgb_to_hls(r, g, b)
-    degrees = hue * 360
-    return sat > 0.4 and max(r, g, b) - min(r, g, b) > 0.25 and (
-        degrees <= 50 or degrees >= 340 or 90 <= degrees <= 165)
 
 
 def _is_grey(color: str) -> bool:
@@ -175,6 +150,8 @@ def _keep_scale_direction(cand_report: Path, changes: list[dict[str, Any]], pale
         if not {"min", "max"} <= stops.keys() or not all(
                 _HEX6.fullmatch(str(c["old"]).strip("'")) for c in stops.values()):
             continue
+        if colours.is_diverging(*(str(stops[s]["old"]).strip("'") for s in ("min", "max"))):
+            continue  # its colours are kept
         (was_min, was_max), (now_min, now_max) = (
             [contrast_ratio(str(stops[s][key]).strip("'"), _BLACK) for s in ("min", "max")] for key in ("old", "new"))
         if max(was_min, was_max) < 1.5 * min(was_min, was_max) or (was_min < was_max) == (now_min < now_max):
@@ -197,8 +174,8 @@ def _keep_meaning(cand_report: Path, changes: list[dict[str, Any]], palette: dic
 
     KPI values that stand out in red/amber/green and reference lines in those colours (theming made them
     neutral), and conditional text colours (theming left them, so they may be unreadable now). Also keeps
-    muted text muted and a described colour scale in its direction. Returns (edits, warnings). A rule that
-    colours the cell background is only reported: which colour should give way is a design decision.
+    muted text muted and a described colour scale in its direction. Returns (edits, warnings). Text and cell
+    coloured by two rules is only reported: which colour should give way is a design decision.
     """
     names = _page_names(cand_report)
     found = inventory(cand_report)
@@ -237,13 +214,97 @@ def _keep_meaning(cand_report: Path, changes: list[dict[str, Any]], palette: dic
             edits.append({"page": names.get(o["page"], o["page"]), "visual": o["visual"], "old": old, "new": new})
     for file, doc in docs.items():
         (cand_report / file).write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    for file, colors in sorted(painted.items()):
-        hard = sorted(c for c in colors if contrast_ratio(c, palette["foreground"]) < 4.5)
-        if hard:
-            parts = file.split("/")
-            warnings.append(f"{names.get(parts[2], parts[2])} / {parts[4]}: a rule paints cells {', '.join(hard)}; "
-                            f"the new text colour {palette['foreground']} is hard to read on that")
+    for file in sorted(painted.keys() & {o["file"] for o in rules if "fontColor" in o["_path"]}):
+        parts = file.split("/")
+        warnings.append(f"{names.get(parts[2], parts[2])} / {parts[4]}: one rule paints cells and another colours "
+                        "their text; check that the text is readable on every painted cell")
     return edits, warnings
+
+
+def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any], mode: str) -> int:
+    """Repair in the copy what a new palette breaks: colour scales with two meanings, tints of theme colours,
+    data bars, and text that is harder to read on its own background than it was. Returns the number of repairs."""
+    theme, now = colours.tokens(report_dir), colours.tokens(cand_report)
+    move = colours.neutral_map(theme, palette)
+    flipped = (colours.lightness(theme["background"]) > 0.5) != (mode == "light")
+    against_text = "dark" if mode == "light" else "light"  # a fill behind text moves away from the text colour
+    ink, ground, docs, count = palette["foreground"], palette["surface"], {}, 0
+
+    def put(file: Path, path: tuple, color: str, whole: bool = False) -> None:
+        nonlocal count
+        doc = docs.setdefault(file, _read_json(file))
+        holder = doc
+        for step in path[:-1]:
+            holder = holder[step]
+        literal = {"Literal": {"Value": f"'{color}'"}}
+        value = color if "textRuns" in path else {"solid": {"color": {"expr": literal}}} if whole else literal
+        if holder.get(path[-1]) != value:
+            holder[path[-1]] = value
+            count += 1
+
+    for file, doc in colours.documents(report_dir):
+        copy = cand_report / file.relative_to(report_dir)
+        for path, slot, percent in colours.walk_references(doc):
+            if not flipped:
+                # A darker or lighter shade of a new colour can vanish into the background, unlike the old one.
+                shown = colours.shade(colours.slot_colour(slot, now), percent)
+                need = min(_DATA_CONTRAST, contrast_ratio(colours.shade(colours.slot_colour(slot, theme), percent),
+                                                          theme["background"]))
+                marks = {"dataPoint", "lineStyles", "markers", "outline", "accentBar"} & set(path)
+                if percent and marks and contrast_ratio(shown, ground) < need - 0.05:
+                    put(copy, path, _readable_on(shown, [ground], mode, need))
+                continue
+            # Power BI tints towards white, which glares on a dark page: tint towards the new background instead.
+            # Its first two colours are fixed white and black, so they become the new background and text colour.
+            if (percent or slot < 2) and isinstance(percent, (int, float)) and "FillRule" not in path:
+                base = colours.slot_colour(slot, now) if slot > 1 else ground if slot == 0 else ink
+                shift = percent if slot > 1 else -abs(percent) if slot == 0 else abs(percent)
+                put(copy, path, colours.mix(base, ground if shift > 0 else ink, min(abs(shift), 0.7)))
+        for path, stops in colours.scales(doc, theme).items():
+            behind_text = "dataPoint" not in path and any(
+                word in str(step).casefold() for step in path[2:] for word in ("background", "backcolor", "fill"))
+            if "dataPoint" in path and not colours.is_diverging(stops["min"], stops["max"]):
+                continue  # a light-to-dark ramp takes the palette's own ramp
+            for stop, old in stops.items():
+                if colours.is_neutral(old, 0.06):
+                    new = move(old)
+                elif behind_text:  # never asked to be clearer than it was in the original
+                    new = _readable_on(old, [ink], against_text, min(4.5, contrast_ratio(old, theme["foreground"])))
+                else:
+                    new = _readable_on(old, [ground], mode, min(4.5 if "fontColor" in path else _DATA_CONTRAST,
+                                                                contrast_ratio(old, theme["background"])))
+                put(copy, (*path, stop, "color"), new)
+        for path, value in _leaf_colours(doc):
+            if "Conditional" in path and "backColor" in path and path[-3:] == ("Value", "Literal", "Value"):
+                put(copy, path[:-2], move(value) if colours.is_neutral(value, 0.06) else _readable_on(
+                    value, [ink], against_text, 4.5))
+            if "dataBars" in path and path[-3:] == ("expr", "Literal", "Value"):
+                put(copy, path[:-2], move(value) if "axisColor" in path else _readable_on(value, [ink], against_text, 4.5))
+    _save(docs)
+    docs.clear()
+    before = colours.report_text(report_dir)
+    for key, (text, behind) in colours.report_text(cand_report).items():
+        if (ratio := contrast_ratio(text, behind)) >= 4.5 or (key in before and contrast_ratio(*before[key]) <= ratio):
+            continue
+        hue = [] if colours.is_neutral(text) else [_readable_on(text, [behind], m, 4.5) for m in (mode, against_text)]
+        new = next(c for c in (*hue, ink, ground, _PAPER, _BLACK) if contrast_ratio(c, behind) >= 4.5)
+        page, visual, path = key
+        put(cand_report / "definition" / "pages" / page / "visuals" / visual / "visual.json", path, new, whole=True)
+    _save(docs)
+    return count
+
+
+def _leaf_colours(node: Any, path: tuple = ()):
+    if isinstance(node, (dict, list)):
+        for key, child in node.items() if isinstance(node, dict) else enumerate(node):
+            yield from _leaf_colours(child, (*path, key))
+    elif isinstance(node, str) and _HEX6.fullmatch(node.strip("'")):
+        yield path, node.strip("'").upper()
+
+
+def _save(docs: dict[Path, Any]) -> None:
+    for file, doc in docs.items():
+        file.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
 def compare_validation(source: dict[str, Any], copy: dict[str, Any]) -> dict[str, Any]:
@@ -289,7 +350,8 @@ def restyle(report: str | Path, palette: dict[str, Any], mode: str, out: Path,
     manifest = apply_theme(report_dir, mode, palette, out)
     cand_report = Path(out) / manifest["candidateReport"]
     text_edits, warnings = _keep_meaning(cand_report, manifest["changes"], palette, mode)
-    if text_edits:  # deliberate re-seal: the audit still checks this digest against the final copy
+    repaired = _keep_readable(report_dir, cand_report, palette, mode)
+    if text_edits or repaired:  # deliberate re-seal: the audit still checks this digest against the final copy
         manifest.update(candidateDigest=source_digest(cand_report), statusTextEdits=text_edits)
         (Path(out) / "theme-manifest.json").write_text(
             json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -311,7 +373,7 @@ def restyle(report: str | Path, palette: dict[str, Any], mode: str, out: Path,
         "copy": str(out), "open": str(Path(out) / (wrapper or manifest["candidateReport"])),
         "coloursChanged": len(manifest["changes"]),
         "coloursLeft": len(left), "coloursLeftByPage": _left_by_page(cand_report, left),
-        "statusText": text_edits, "warnings": warnings,
+        "statusText": text_edits, "readabilityRepairs": repaired, "warnings": warnings,
         "adjusted": adjusted or [], "notes": notes or [],
         "integrity": audit["integrityStatus"], "validation": check,
         "originalUnmodified": unmodified,
@@ -334,6 +396,8 @@ def render_text(result: dict[str, Any]) -> str:
                      f"{edit['old']} -> {edit['new']}")
     if len(kept) > 12:
         lines.append(f"Meaning kept: {len(kept) - 12} more like these (--format json lists all)")
+    if result["readabilityRepairs"]:
+        lines.append(f"Kept readable or meaningful: {result['readabilityRepairs']} colours adjusted")
     lines += [f"CHECK in Desktop: {w}" for w in result["warnings"]]
     for item in result.get("adjusted") or []:
         lines.append(f"Brand colour adjusted for visibility on the {result['mode']} surface: "
