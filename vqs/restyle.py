@@ -497,8 +497,8 @@ def render_text(result: dict[str, Any]) -> str:
                      f"{item['brand']} {item['old']} -> {item['new']}")
     lines += [f"Note: {n}" for n in result.get("notes") or []]
     if check["state"] == "ok":
-        lines.append(f"Microsoft validation: no new errors (original {check['original_errors']}, "
-                     f"copy {check['copy_errors']})")
+        lines.append(f"Microsoft validation: no new errors{' by VQS' if check.get('own_theme_problems') else ''} "
+                     f"(original {check['original_errors']}, copy {check['copy_errors']})")
     elif check["state"] in ("new_errors", "new_warnings"):
         lines += [f"Microsoft validation: NEW {kind.upper()} in the copy: " + "; ".join(
             f"{e['code']} {e['before']} -> {e['after']}" for e in check[f"new_{kind}"])
@@ -506,8 +506,8 @@ def render_text(result: dict[str, Any]) -> str:
     else:
         lines.append(f"Microsoft validation: not validated ({check['reason']}). This is not a pass.")
     if check.get("own_theme_problems"):
-        lines.append(f"Note: the report's own theme already has {check['own_theme_problems']} problems that Microsoft's "
-                     "validator only reports now; VQS did not add them")
+        lines.append(f"Note: the copy shows {check['own_theme_problems']} problems from the report's own theme, which "
+                     "Microsoft's validator did not check in the original; VQS did not add them")
     if check.get("unpublished_schemas"):
         lines.append(mscli.SCHEMA_NOTE)
     if result["integrity"] != "pass":

@@ -11,7 +11,7 @@
 
 Microsoft's eight public 2026 sample reports, light and dark, every visible page next to the original in Power BI Desktop. 13 more Microsoft reports in the files only.
 
-220 public reports from 167 GitHub projects, in the files only: 196 pass every step. 19 are incomplete projects, 2 keep their model outside the project folder, 2 had paths too long for the test folder, and in 1 the gate found text that became unreadable.
+220 public reports from 167 GitHub projects, in the files only: 196 pass every step. 19 are incomplete projects, 2 keep their model outside the project folder, 2 had paths too long for the test folder, and in 1 `restyle` made text unreadable, which the gate caught.
 
 ## Limits
 

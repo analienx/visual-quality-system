@@ -15,7 +15,7 @@ VQS now does two things: give reports a new look (`restyle`, `fleet`, `learn`, `
 - **More reports work:** older and newer PBIR format versions are read. Before, only a fixed list was accepted, so a Power BI update could lock you out. An unknown major version still blocks.
 - **Reports made by other tools:** a theme version that is missing or written as text no longer stops `restyle`.
 - **New Power BI versions:** when Microsoft has not published the file schemas yet, `restyle` and `set` run all other checks and say which one was skipped. Without a connection the answer is still "not validated".
-- **No blame for old theme mistakes:** problems that were already in the report's own theme are listed as a note, not as new errors.
+- **No blame for old theme mistakes:** problems that were already in the report's own theme are listed as a note, not as new errors. Microsoft's validator skips such a theme in the original, so it can show more errors for the copy than for the original.
 - **`vqs gate` with older models:** a `model.bim` is compared as a whole file, and other models in the same folder no longer block a report that names its own.
 - **Colours:** red target lines on the second axis stay red, a barely tinted page background stays neutral, a "darker = higher" scale keeps its direction when a dark page turns light, and funnel charts no longer get a setting they do not have.
 - A path that is too long for Windows is explained in plain words.

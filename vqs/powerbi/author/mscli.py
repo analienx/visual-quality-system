@@ -180,10 +180,11 @@ def _schema_unreachable(result: dict[str, Any]) -> bool:
 
 def _outage(result: dict[str, Any]) -> bool:
     """Nothing could be fetched. Microsoft publishes the schemas of a new Power BI version late, so single ones may be
-    missing for months; pagesMetadata 1.x has long been there, so if that is missing too, it is the connection."""
+    missing for months; versionMetadata, which every report names, and pagesMetadata have long been there, so if one
+    of those is missing too, it is the connection."""
     missing = result.get("missingSchemas")
     return _schema_unreachable(result) and (
-        not missing or any("/definition/pagesMetadata/1." in url or "(unnamed)" in url for url in missing))
+        not missing or any(re.search(r"/definition/(?:version|pages)Metadata/1\.|\(unnamed\)", url) for url in missing))
 
 
 def schema_gap(before: dict[str, Any], after: dict[str, Any]) -> str | None:

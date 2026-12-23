@@ -74,7 +74,7 @@ def test_old_problems_of_the_reports_own_theme_are_not_blamed_on_the_copy(tmp_pa
     assert "PBIR_B 0 -> 1" in text and "PBIR_THEME" not in text
     fake_ms["copy"] = fake_ms["own"]
     assert _run(build_report(tmp_path / "2"), tmp_path / "out2") == 0
-    assert "own theme already has 2 problems" in capsys.readouterr().out
+    assert "2 problems from the report's own theme" in capsys.readouterr().out
 
 
 def test_preexisting_errors_are_not_new(tmp_path, fake_ms):

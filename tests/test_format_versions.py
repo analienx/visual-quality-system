@@ -63,6 +63,8 @@ def test_an_unpublished_schema_is_named_but_an_outage_is_not_a_check():
     partly, offline = _answer(new_format), _answer(new_format, BASE + "pagesMetadata/1.0.0/schema.json")
     assert mscli.not_checked(partly) is None and partly["missingSchemas"] == [new_format]
     assert "unreachable" in mscli.not_checked(offline)
+    no_page_index = _answer(new_format, BASE + "versionMetadata/1.0.0/schema.json")
+    assert "unreachable" in mscli.not_checked(no_page_index)
     assert mscli.schema_gap(partly, _answer()) and not mscli.schema_gap(partly, partly)
     assert mscli.introduced(partly, partly, same_folder=False) == []
     worse = _answer(new_format, errors=["bad"])
