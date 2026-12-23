@@ -10,6 +10,18 @@ VQS now does two things: give reports a new look (`restyle`, `fleet`, `learn`, `
 - The gate no longer writes a temporary evidence folder.
 - **Fixed:** on a page that says "darker = higher", eight of the built-in dark palettes made the two ends of the map scale nearly equal.
 - **Fixed false alarms in `vqs gate`:** a gold-to-pale-gold scale counted as two different colours, a dark navy card counted as a strong colour, and `--style-only` failed on a scale that only turned because the page went from light to dark.
+**Fixed after running VQS on new public reports:**
+
+- **More reports work:** older and newer PBIR format versions are read. Before, only a fixed list was accepted, so a Power BI update could lock you out. An unknown major version still blocks.
+- **Reports made by other tools:** a theme version that is missing or written as text no longer stops `restyle`.
+- **New Power BI versions:** when Microsoft has not published the file schemas yet, `restyle` and `set` run all other checks and say which one was skipped. Without a connection the answer is still "not validated".
+- **No blame for old theme mistakes:** problems that were already in the report's own theme are listed as a note, not as new errors.
+- **`vqs gate` with older models:** a `model.bim` is compared as a whole file, and other models in the same folder no longer block a report that names its own.
+- **Colours:** red target lines on the second axis stay red, a barely tinted page background stays neutral, a "darker = higher" scale keeps its direction when a dark page turns light, and funnel charts no longer get a setting they do not have.
+- A path that is too long for Windows is explained in plain words.
+
+**Also:**
+
 - `vqs doctor` no longer looks for the Modeling MCP server, which VQS does not use any more.
 
 ## v0.10.0 - 2026-12-23 - restyle that works on real reports

@@ -149,7 +149,8 @@ something else. These fail like any new finding and can be excused with the same
 - a white or grey area that turned into a strong colour.
 
 Two reports that name the same online model can be compared; `model` in the result then says that the model was not
-checked. If the online models differ or cannot be read, the gate blocks.
+checked. If the online models differ or cannot be read, the gate blocks. A model in the older `model.bim` format is compared as
+a whole file.
 
 Changed fields, filters, sorting, interactions, units and decimals, visuals or model files are listed under
 `meaning.notes`, because they are often the purpose of the change. For work that should only change styling,

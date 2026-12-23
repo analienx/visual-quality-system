@@ -128,7 +128,9 @@ A pass is not an approval. VQS compares files and rules; whether the report is g
 | Message or problem | Reason and fix |
 |---|---|
 | `report must be an existing .pbip ...` | Wrong path, or a `.pbix`. Save as a Power BI project first |
-| `not validated` | Microsoft's validator is missing or offline, so `vqs set` writes nothing. Run `vqs doctor`, then repeat |
+| `not validated` | Microsoft's validator is missing, or its schema site cannot be reached (offline, or it refuses after very many requests). `vqs set` writes nothing. Run `vqs doctor`, wait, then repeat |
+| `has not published the file schemas` | Your Power BI is newer than Microsoft's public schemas. All other checks ran |
+| `version_missing` or `model is missing` | The project is incomplete. Open it in Power BI Desktop and save it again |
 | `no loaded data` from `vqs look` | Open the original in Power BI Desktop, refresh, save, then repeat |
 | Colours left unchanged | They come from a measure, an image or a custom visual. Change them there |
 | "No style of its own" from `--style` or `learn` | That report uses Power BI's defaults. Pick another one, or use `--brand` |
