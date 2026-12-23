@@ -17,6 +17,8 @@ PBIP G2/G4 scenarios and broader release G6 remain open in
 additional theme-specific P3 interactive coverage remains open in
 [issue #80](https://github.com/analienx/visual-quality-system/issues/80).
 
+*The gallery scripts named below were removed after v0.10.0 and are in the [v0.10.0 tag](https://github.com/analienx/visual-quality-system/tree/v0.10.0/scripts).*
+
 ## Native-gallery engineering proof — captured 25 October 2026
 
 

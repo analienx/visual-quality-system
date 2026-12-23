@@ -25,11 +25,13 @@ We have no evidence that they made reports better, and they made VQS hard to use
 ## How it was checked
 
 - 21 public Microsoft reports went through v0.10.0 and this version: 315 outputs, 293 identical, including every restyled report. The other 22 are the corrected `--style-only` answers and their notes.
-- Both example reports in all 18 palettes, light and dark: every copy passes `vqs gate --style-only`. In v0.10.0, 26 of 72 did not.
-- These checks read files. Nothing was rendered in Power BI Desktop for this version.
+- Both example reports in all 18 palettes, light and dark: every copy passes `vqs gate --style-only`. In v0.10.0, 27 of 72 did not.
+- In Power BI Desktop: one page only, the example's map page in the dark `petrol-gold` palette. The highest country is the darkest again. The other checks read files.
 
 ## Limits
 
+- On a dark page the pale, low countries of a "darker = higher" map catch the eye first. That is true but easy to misread; consider rewording the title.
+- `vqs gate` decides by the theme's background whether a page went dark. A page with its own dark background on a light theme can hide a reversed scale from `--style-only`; it is still listed as a note.
 - Colours that a measure returns cannot be adapted; those visuals are listed as `CHECK in Desktop`.
 - Labels inside bars, columns and treemaps are not judged. Some are dim in dark mode.
 - Azure Maps visuals, drillthrough pages and tooltip pages were never rendered.
