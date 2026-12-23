@@ -212,3 +212,82 @@ def test_axis_text_is_coloured_by_the_name_each_chart_knows(tmp_path, monkeypatc
     copy = next((tmp_path / "out").glob("*.Report")) / visual.relative_to(report)
     axis = json.loads(copy.read_text(encoding="utf-8"))["visual"]["objects"]["categoryAxis"]
     assert set(axis[0]["properties"]) == expected
+
+
+def _restyled_page(tmp_path, monkeypatch, objects=None, mode="light", box=None):
+    """(page objects, slicer objects) of the restyled copy; `box` moves the first chart."""
+    report = build_report(tmp_path / "src")
+    page = next(report.rglob("page.json"))
+    doc = json.loads(page.read_text(encoding="utf-8"))
+    doc.update(width=1280, height=720, objects=objects or {})
+    page.write_text(json.dumps(doc), encoding="utf-8")
+    for n, visual in enumerate(sorted(page.parent.glob("visuals/*/visual.json"))):
+        doc = json.loads(visual.read_text(encoding="utf-8"))
+        doc["position"] = {"x": 40 + 60 * n, "y": 40, "z": 0, "width": 40, "height": 100}
+        if n == 0:
+            doc["visual"].update(visualType="slicer", objects={"header": [{"properties": {}}]})
+            doc["position"].update(box or {})
+        visual.write_text(json.dumps(doc), encoding="utf-8")
+    monkeypatch.setattr(mscli, "validate", lambda *a, **k: _answer())
+    assert main(["restyle", str(report), "--palette", "petrol-gold", "--mode", mode, "--out", str(tmp_path / "out")]) == 0
+    copy = next((tmp_path / "out").glob("*.Report"))
+    slicer = next(d for d in (json.loads(f.read_text(encoding="utf-8")) for f in copy.rglob("visual.json"))
+                  if d["visual"]["visualType"] == "slicer")
+    chosen = json.loads((tmp_path / "out" / "theme-manifest.json").read_text(encoding="utf-8"))["palette"]
+    return json.loads((copy / page.relative_to(report)).read_text(encoding="utf-8"))["objects"], slicer["visual"][
+        "objects"], chosen
+
+
+def test_a_see_through_dark_page_has_a_dark_margin_behind_it(tmp_path, monkeypatch):
+    half = {"background": [{"properties": {"transparency": {"expr": {"Literal": {"Value": "50D"}}}}}]}
+    page, _, palette = _restyled_page(tmp_path / "dark", monkeypatch, half, "dark")
+    assert palette["canvas"] in json.dumps(page["outspace"])
+    page, _, _ = _restyled_page(tmp_path / "light", monkeypatch, half, "light")
+    assert "outspace" not in page
+
+
+@pytest.mark.parametrize("box,role", [({}, "canvas"), ({"x": 0}, "surface"), ({"width": 200}, "surface")])
+def test_visuals_that_touch_stay_one_area_with_the_page(tmp_path, monkeypatch, box, role):
+    page, _, palette = _restyled_page(tmp_path, monkeypatch, box=box)
+    assert palette["canvas"] != palette["surface"] and palette[role] in json.dumps(page["background"])
+
+
+def test_slicers_have_no_strips_behind_title_and_items(tmp_path, monkeypatch):
+    _, slicer, palette = _restyled_page(tmp_path, monkeypatch)
+    assert "background" not in slicer["header"][0]["properties"]
+    assert palette["surface"] in json.dumps(slicer["items"][0]["properties"]["background"])
+
+
+def test_funnel_numbers_are_readable_inside_and_outside_their_bars():
+    palette = theme.load_palette("dark", None)
+    styles = theme.compile_theme({**palette, "dataColors": ["#8B43C7"] * 8}, "dark", "T")["visualStyles"]
+    label = styles["funnel"]["*"]["labels"][0]["color"]["solid"]["color"]
+    assert min(theme.contrast_ratio(label, ground) for ground in ("#8B43C7", palette["surface"])) >= 4.5
+    # Light text on a bright bar would be worse than Power BI's own dark label.
+    assert "funnel" not in theme.compile_theme({**palette, "dataColors": ["#FFB300"] * 8}, "dark", "T")["visualStyles"]
+
+
+@pytest.mark.parametrize("change", [
+    {"objects": []}, {"objects": "x"}, {"objects": {"background": "x", "outspace": 3}}, {"objects": {"background": [7]}},
+    {"width": "1280"}, {"height": None}, {"objects": {"outspace": [{"properties": 5}]}}])
+def test_a_wrongly_shaped_page_never_crashes_restyle(tmp_path, monkeypatch, change):
+    report = build_report(tmp_path / "src")
+    page = next(report.rglob("page.json"))
+    page.write_text(json.dumps({**json.loads(page.read_text(encoding="utf-8")), **change}), encoding="utf-8")
+    for n, visual in enumerate(sorted(page.parent.glob("visuals/*/visual.json"))[:3]):
+        doc = json.loads(visual.read_text(encoding="utf-8"))
+        doc["position"] = [{"x": "0"}, [], {"x": 0, "y": 0, "width": 9, "height": 9}][n]
+        visual.write_text(json.dumps(doc), encoding="utf-8")
+    monkeypatch.setattr(mscli, "validate", lambda *a, **k: _answer())
+    assert main(["restyle", str(report), "--palette", "petrol-gold", "--out", str(tmp_path / "out")]) in (0, 1, 2)
+
+
+@pytest.mark.parametrize("through,margin,seen", [
+    ("0D", None, "#102030"), ("50D", None, "#889098"), ("50D", "#102030", "#102030"), ("odd", None, "#102030")])
+def test_gate_judges_text_on_the_page_colour_a_reader_sees(through, margin, seen):
+    def fill(colour, transparency="0D"):
+        return [{"properties": {"color": theme._inline_color(colour),
+                                "transparency": {"expr": {"Literal": {"Value": transparency}}}}}]
+    page = {"objects": {"background": fill("#102030", through), **({"outspace": fill(margin)} if margin else {})}}
+    found = colours._paper(page, {})
+    assert all(abs(a - b) < 0.01 for a, b in zip(colours.rgb(found), colours.rgb(seen)))

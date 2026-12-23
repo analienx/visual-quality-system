@@ -553,10 +553,10 @@ def role_for(path: list[Any], visual_type: str, file_kind: str) -> str | None:
         if group_l == "searchbox":
             return "outline" if "border" in prop else "slicerBackground"
         if group_l == "header":
-            return "slicerBackground" if "back" in prop else "slicerForeground"
+            return "surface" if "back" in prop else "slicerForeground"
         if group_l == "items":
             if "back" in prop:
-                return "slicerBackground"
+                return "surface"
             if "selection" in prop:
                 return "selectionForeground" if "font" in prop else "selection"
             return "slicerForeground"
@@ -1263,6 +1263,12 @@ def _synthesized_changes(report_dir: Path, palette: dict[str, Any]) -> list[dict
                     add(page_file, ctx, ["objects", "background", 0, "properties", "color"],
                         "canvas", _inline_color(str(palette["canvas"])),
                         "explicit page background missing color")
+        if objects.get("outspace") is None and contrast_ratio(str(palette["canvas"]), "#FFFFFF") > 4.5:
+            # Power BI's margin around the page is white, and it shines through a half-transparent page background.
+            add(page_file, ctx, ["objects", "outspace"], "canvas",
+                [{"properties": {"color": _inline_color(str(palette["canvas"])),
+                                 "transparency": {"expr": {"Literal": {"Value": "0D"}}}}}],
+                "dark margin around a dark page")
         # Filters are distinct from report filter *definitions*. Only page
         # appearance objects are inserted/updated; never filterConfig.
         pane_roles = {"backgroundColor": "surfaceElevated",
@@ -1356,10 +1362,9 @@ def _synthesized_changes(report_dir: Path, palette: dict[str, Any]) -> list[dict
             targets: dict[str, dict[str, str]] = {}
             if vtype in SLICER_TYPES:
                 targets = {
-                    "items": {"fontColor": "slicerForeground",
-                              "background": "slicerBackground"},
-                    "header": {"fontColor": "slicerForeground",
-                               "background": "slicerBackground"},
+                    # The colour of the visual itself: any other one shows as strips behind the title and each item.
+                    "items": {"fontColor": "slicerForeground", "background": "surface"},
+                    "header": {"fontColor": "slicerForeground"},
                     "searchBox": {"background": "slicerBackground",
                                   "borderColor": "outline"}}
                 if vtype == "slicer":
@@ -1562,8 +1567,12 @@ def compile_theme(palette: dict[str, Any], mode: str, theme_name: str, source: d
     def c(role: str) -> dict[str, Any]:
         return _solid(str(p[role]))
 
-    slicer = {"items": [{"background": c("slicerBackground"), "fontColor": c("slicerForeground")}],
-              "header": [{"background": c("slicerBackground"), "fontColor": c("slicerForeground")}]}
+    slicer = {"items": [{"background": c("surface"), "fontColor": c("slicerForeground")}],
+              "header": [{"fontColor": c("slicerForeground")}]}
+    # Funnel labels sit inside bars of the first series colour, or outside on the surface: the text colour must suit both.
+    bar = str((series or p["dataColors"])[0])
+    funnel = {"funnel": {"*": {"labels": [{"color": c("foreground")}]}}} if contrast_ratio(
+        str(p["foreground"]), bar) > contrast_ratio(str(p["surface"]), bar) else {}
     total = [{"backColor": c("surfaceElevated"), "fontColor": c("foreground")}]
     table = {"columnHeaders": [{"backColor": c("tableHeader"), "fontColor": c("tableHeaderForeground")}],
              "values": [{"backColorPrimary": c("surface"), "backColorSecondary": c("rowAlternate"),
@@ -1588,7 +1597,7 @@ def compile_theme(palette: dict[str, Any], mode: str, theme_name: str, source: d
             "referenceLabelDetail": [{"$id": "default", "detailBackgroundColor": c("surfaceElevated")}],
             "outline": [{"$id": "default", "lineColor": c("gridline")}],
             "divider": [{"$id": "default", "dividerColor": c("gridline")}]}},
-        "advancedSlicerVisual": {"*": tile}, "pieChart": {"*": slices}, "donutChart": {"*": slices},
+        **funnel, "advancedSlicerVisual": {"*": tile}, "pieChart": {"*": slices}, "donutChart": {"*": slices},
         "pageNavigator": tabs, "bookmarkNavigator": tabs,
         "keyDriversVisual": {"*": {"keyInfluencersVisual": [{
             "canvasColor": c("surface"), "fontColor": c("foreground"), "primaryColor": c("accent"),

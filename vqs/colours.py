@@ -406,10 +406,27 @@ def _surface(doc: dict[str, Any], theme: dict[str, Any]) -> tuple[bool, str | No
     return True, resolve(chrome["color"], theme) if "color" in chrome else theme["background"]
 
 
+def _paper(page: dict[str, Any], theme: dict[str, Any]) -> str | None:
+    """The page colour a reader sees: the margin colour (white by default) shines through a see-through background."""
+    seen = "#FFFFFF"
+    for group in ("outspace", "background"):
+        props = _entry(page.get("objects"), group)
+        colour = resolve(props["color"], theme) if "color" in props else None
+        if colour is None:
+            if group == "background" or "color" in props:
+                return None
+            continue
+        try:
+            through = float((_literal(props, "transparency") or "0").rstrip("DLdl")) / 100
+        except ValueError:
+            through = 0.0
+        seen = mix(colour, seen, min(1.0, max(0.0, through)))
+    return seen
+
+
 def page_text(page: dict[str, Any], docs: dict[str, dict[str, Any]], theme: dict[str, Any]):
     """(visual, path to the colour, text colour, background colour) where both are known and one was chosen by hand."""
-    props = _entry(page.get("objects"), "background")
-    paper = resolve(props["color"], theme) if "color" in props else None
+    paper = _paper(page, theme)
     boxes = {name: _box(doc, docs) for name, doc in docs.items()}
     for name, doc in docs.items():
         visual, box = doc.get("visual"), boxes[name]

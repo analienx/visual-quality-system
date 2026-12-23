@@ -395,8 +395,7 @@ def test_slicer_foreground_role_applied(tmp_path: Path) -> None:
     palette = load_palette("dark", palette_file)
     plan = build_plan(report, "dark", palette)
     slicer = [c for c in plan["changes"] if c["visual"] == "slicerx"]
-    assert slicer and all(c["role"] in (
-        "slicerForeground", "slicerBackground") for c in slicer)
+    assert slicer and all(c["role"] in ("slicerForeground", "slicerBackground", "surface") for c in slicer)
     assert any(c["new"] == "#E2E8F0" for c in slicer)
 
 

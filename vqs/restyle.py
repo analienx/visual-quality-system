@@ -46,6 +46,8 @@ _HEX6 = re.compile(r"#[0-9A-Fa-f]{6}")
 _INK, _PAPER, _BLACK = "#0B1220", "#FFFFFF", "#000000"
 _SHADE_TEXT = re.compile(r"\b(?:dark|light)(?:er|est)\b", re.IGNORECASE)
 _AREAS = ("background", "backcolor", "fill", "grid", "border", "outline", "divider", "shade", "columnformatting")
+_DECORATION = {"textbox", "shape", "basicShape", "image", "actionButton", "pageNavigator", "bookmarkNavigator"}
+_TOUCHING = 4  # pixels
 _DATA_CONTRAST = 3.0  # WCAG 1.4.11 non-text contrast for chart marks against the surface
 
 
@@ -227,6 +229,43 @@ def _keep_meaning(cand_report: Path, changes: list[dict[str, Any]], palette: dic
         warnings.append(f"{names.get(parts[2], parts[2])} / {parts[4]}: one rule paints cells and another colours "
                         "their text; check that the text is readable on every painted cell")
     return edits, warnings
+
+
+def _keep_seamless(report_dir: Path, cand_report: Path, palette: dict[str, Any]) -> int:
+    """A page whose visuals had its own background colour and touch each other or its edge stays one area: a tinted page
+    behind them would show them as ragged panels. Returns the number of pages."""
+    theme, count = colours.tokens(report_dir), 0
+    for file in sorted((report_dir / "definition" / "pages").glob("*/page.json")):
+        page, copy = _read_json(file), cand_report / file.relative_to(report_dir)
+        if (page.get("objects") or {}).get("outspace") and "transparency" in json.dumps(page["objects"].get("background")):
+            continue  # what shines through is another colour
+        shown = [colour for path, colour in _leaf_colours(page.get("objects") or {}) if path[0] == "background"]
+        if any(abs(colours.lightness(c) - colours.lightness(theme["background"])) > 0.02 for c in shown) or any(
+                "ThemeDataColor" in json.dumps(e) for e in (page.get("objects") or {}).get("background") or []):
+            continue
+        boxes, texts = [], []
+        for visual in file.parent.glob("visuals/*/visual.json"):
+            doc = _read_json(visual)
+            at = doc.get("position")
+            kind = str((doc.get("visual") or {}).get("visualType", ""))
+            if kind and not doc.get("parentGroupName") and not doc.get("isHidden") and isinstance(
+                    at, dict) and all(isinstance(at.get(k), (int, float)) for k in ("x", "y", "width", "height")):
+                (texts if kind in _DECORATION else boxes).append(
+                    (at["x"], at["y"], at["x"] + at["width"], at["y"] + at["height"]))
+        boxes = boxes or texts  # text and pictures count only on a page without anything else
+        size = [page.get("width"), page.get("height")]
+        if not boxes or not all(isinstance(v, (int, float)) for v in size):
+            continue
+        if any(min(b[0], b[1], size[0] - b[2], size[1] - b[3]) < _TOUCHING for b in boxes) or any(
+                max(a[0], b[0]) - min(a[2], b[2]) < _TOUCHING and max(a[1], b[1]) - min(a[3], b[3]) < _TOUCHING
+                for i, a in enumerate(boxes) for b in boxes[:i]):
+            doc = _read_json(copy)
+            for path, colour in list(_leaf_colours(doc.get("objects") or {})):
+                if path[0] in ("background", "outspace") and colour == str(palette["canvas"]).upper():
+                    _set_path(doc["objects"], list(path), f"'{palette['surface']}'")
+            copy.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            count += 1
+    return count
 
 
 def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any], mode: str) -> int:
@@ -436,13 +475,14 @@ def restyle(report: str | Path, palette: dict[str, Any], mode: str, out: Path,
     manifest = apply_theme(report_dir, mode, palette, out)
     cand_report = Path(out) / manifest["candidateReport"]
     text_edits, warnings = _keep_meaning(cand_report, manifest["changes"], palette, mode)
+    seamless = _keep_seamless(report_dir, cand_report, palette)
     repaired = _keep_readable(report_dir, cand_report, palette, mode)
     if (colours.lightness(colours.tokens(report_dir)["background"]) > 0.5) != (mode == "light"):
         names = _page_names(cand_report)
         warnings += [f"{names.get(f.parts[-4], f.parts[-4])} / {f.parent.name}: a measure returns colours here, which VQS "
                      f"cannot adapt to {mode} mode" for f, doc in colours.documents(cand_report)
                      if f.name == "visual.json" and colours.painted_by_measure(doc.get("visual"))]
-    if text_edits or repaired:  # deliberate re-seal: the audit still checks this digest against the final copy
+    if text_edits or repaired or seamless:  # deliberate re-seal: the audit still checks this digest against the final copy
         manifest.update(candidateDigest=source_digest(cand_report), statusTextEdits=text_edits)
         (Path(out) / "theme-manifest.json").write_text(
             json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
