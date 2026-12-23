@@ -144,7 +144,7 @@ def compare(base: str | Path, head: str | Path, base_model: str | Path | None = 
     hard_text: dict[tuple[str, str], list[tuple[float, float]]] = {}
     for place, pair in now_readable.items():
         ratio, was_ratio = contrast_ratio(*pair), contrast_ratio(*readable[place]) if place in readable else 0
-        if ratio < 3.0 and was_ratio >= 4.5:  # 3:1 is enough for large text, which cannot be told apart here
+        if ratio < 3.0 <= was_ratio and was_ratio > ratio * 1.2:  # 3:1 is enough for large text, which is not told apart
             hard_text.setdefault(place[:2], []).append((ratio, was_ratio))
     for (page, visual), found in sorted(hard_text.items()):
         add(problems, "text_unreadable", page, visual,

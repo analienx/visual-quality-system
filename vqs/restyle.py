@@ -41,6 +41,7 @@ from vqs.theme import (
 _HEX6 = re.compile(r"#[0-9A-Fa-f]{6}")
 _INK, _PAPER, _BLACK = "#0B1220", "#FFFFFF", "#000000"
 _SHADE_TEXT = re.compile(r"\b(?:dark|light)(?:er|est)\b", re.IGNORECASE)
+_AREAS = ("background", "backcolor", "fill", "grid", "border", "outline", "divider", "shade", "columnformatting")
 _DATA_CONTRAST = 3.0  # WCAG 1.4.11 non-text contrast for chart marks against the surface
 
 
@@ -246,13 +247,14 @@ def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any],
     for file, doc in colours.documents(report_dir):
         copy = cand_report / file.relative_to(report_dir)
         for path, slot, percent in colours.walk_references(doc):
+            # A shade of a new colour can vanish into the background, unlike the old one: marks stay as visible, up to 3:1.
+            area = "FillRule" in path or ("dataPoint" not in path and any(
+                word in str(step).casefold() for step in path[2:] for word in _AREAS))
+            need = 0 if area else min(_DATA_CONTRAST, contrast_ratio(
+                colours.shade(colours.slot_colour(slot, theme), percent), theme["background"]))
             if not flipped:
-                # A darker or lighter shade of a new colour can vanish into the background, unlike the old one.
                 shown = colours.shade(colours.slot_colour(slot, now), percent)
-                need = min(_DATA_CONTRAST, contrast_ratio(colours.shade(colours.slot_colour(slot, theme), percent),
-                                                          theme["background"]))
-                marks = {"dataPoint", "lineStyles", "markers", "outline", "accentBar"} & set(path)
-                if percent and marks and contrast_ratio(shown, ground) < need - 0.05:
+                if percent and contrast_ratio(shown, ground) < need - 0.05:
                     put(copy, path, _readable_on(shown, [ground], mode, need))
                 continue
             # Power BI tints towards white and shades towards black: keep the direction, towards the background or
@@ -261,11 +263,13 @@ def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any],
                 was_ground = (slot == 0) == was_light
                 base = colours.slot_colour(slot, now) if slot > 1 else ground if was_ground else ink
                 to_ground = (percent > 0) == was_light if slot > 1 else not was_ground
-                put(copy, path, colours.mix(base, ground if to_ground else ink, min(abs(percent), 0.7)))
+                put(copy, path, _readable_on(colours.mix(base, ground if to_ground else ink, min(abs(percent), 0.7)),
+                                             [ground], mode, need - 0.05))
         ramps = colours.scales(_read_json(copy), now)
         for path, stops in colours.scales(doc, theme).items():
             behind_text = "dataPoint" not in path and any(
-                word in str(step).casefold() for step in path[2:] for word in ("background", "backcolor", "fill"))
+                word in str(step).casefold() for step in path[2:] if step != "FillRule"
+                for word in ("background", "backcolor", "fill"))
             if "dataPoint" in path and not colours.is_diverging(stops["min"], stops["max"]):
                 # A light-to-dark ramp takes the palette's own ramp, but its faint end must stay as visible as it was,
                 # and still fainter than the next step.
@@ -275,14 +279,15 @@ def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any],
                 if new and contrast_ratio(new, ground) < need - 0.05:
                     put(copy, (*path, "min", "color"), _readable_on(new, [ground], mode, need))
                 continue
+            is_text = any("fontcolor" in str(step).casefold() or step == "labels" for step in path)
             for stop, old in stops.items():
                 if colours.is_neutral(old, 0.06):
                     new = move(old)
                 elif behind_text:  # never asked to be clearer than it was in the original
                     new = _readable_on(old, [ink], against_text, min(4.5, contrast_ratio(old, theme["foreground"])))
                 else:
-                    new = _readable_on(old, [ground], mode, min(4.5 if "fontColor" in path else _DATA_CONTRAST,
-                                                                contrast_ratio(old, theme["background"])))
+                    new = _readable_on(old, [ground], mode, 4.5 if is_text else min(
+                        _DATA_CONTRAST, contrast_ratio(old, theme["background"])))
                 put(copy, (*path, stop, "color"), new)
         for path, value in _leaf_colours(doc):
             if "Conditional" in path and "backColor" in path and path[-3:] == ("Value", "Literal", "Value"):
@@ -361,6 +366,11 @@ def restyle(report: str | Path, palette: dict[str, Any], mode: str, out: Path,
     cand_report = Path(out) / manifest["candidateReport"]
     text_edits, warnings = _keep_meaning(cand_report, manifest["changes"], palette, mode)
     repaired = _keep_readable(report_dir, cand_report, palette, mode)
+    if (colours.lightness(colours.tokens(report_dir)["background"]) > 0.5) != (mode == "light"):
+        names = _page_names(cand_report)
+        warnings += [f"{names.get(f.parts[-4], f.parts[-4])} / {f.parent.name}: a measure returns colours here, which VQS "
+                     f"cannot adapt to {mode} mode" for f, doc in colours.documents(cand_report)
+                     if f.name == "visual.json" and colours.painted_by_measure(doc.get("visual"))]
     if text_edits or repaired:  # deliberate re-seal: the audit still checks this digest against the final copy
         manifest.update(candidateDigest=source_digest(cand_report), statusTextEdits=text_edits)
         (Path(out) / "theme-manifest.json").write_text(

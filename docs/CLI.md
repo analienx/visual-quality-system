@@ -50,7 +50,7 @@ vqs fleet "C:/Reports" --style "Best.pbip"                  # the same for every
 - **Colour scales (maps, charts coloured by value):** if the page says "darker" or "lighter", the scale keeps its direction so the text stays true. Any other scale that ends up reversed is printed as `CHECK in Desktop`.
 - **Conditional formatting:** rules are kept. Text colours in a rule keep their hue but are made lighter or darker when they would be hard to read, and each change is printed. Cell colours in a rule are treated the same way. If one rule colours the cell and another its text, VQS prints `CHECK in Desktop` instead of guessing.
 - **The report's own theme:** its sizes, fonts and switches are kept; only colours change. White and grey theme colours stay white and grey areas. A scale from one colour to another (red to blue) and a red, amber or green set for a named measure keep their colours.
-- **Readable text:** VQS works out what is behind each text (banner, shape, panel, row) and adjusts text that became harder to read. The output counts these as `Kept readable or meaningful`.
+- **Readable text:** VQS works out what is behind each text (banner, shape, panel, row) and adjusts text that became harder to read. The output counts these as `Kept readable or meaningful`. Labels of columns and bars can sit inside the bar, so VQS does not judge them. Colours that a measure returns cannot be adapted; when light becomes dark or the reverse, those visuals are printed as `CHECK in Desktop`.
 - **Left unchanged:** colours VQS cannot classify safely. The output counts them per page.
 - **Exit codes:** `0` no new Microsoft validation errors or warnings; `1` new ones in the copy; `2` refused, the validator could not run (the copy is not validated) or a failed integrity check. Up to v0.9.1, `1` and `2` were swapped for new errors and a missing validator.
 
@@ -370,7 +370,7 @@ something else. These fail like any new finding and can be excused with the same
 - a red, amber or green KPI value, target line or conditional colour that is gone or changed sides (red to green);
 - a conditional text colour that is below 3:1 on the table's own row colour;
 - a colour scale that was reversed while the page still says "darker" or "lighter" (English only);
-- text that was readable on its background and is now below 3:1;
+- text that had at least 3:1 contrast with its background and has clearly less now;
 - a scale from one colour to another (red to blue) that lost its colours;
 - a white or grey area that turned into a strong colour.
 

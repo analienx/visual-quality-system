@@ -9,8 +9,10 @@ Found by rendering Microsoft's eight public 2026 sample reports in light and dar
 - **White and grey theme colours stay white and grey areas.** They no longer turn into chart colours behind tables and pages. White shapes are not painted in the brand colour.
 - **Colours with a meaning stay:** a scale from one colour to another (red to blue), and a red, amber or green set for a named measure.
 - **Text is checked on what is really behind it:** a banner, a shape, a panel or a painted cell. If the new colours make it harder to read than before, it is adjusted, and the output counts these repairs.
-- **`vqs gate` resolves theme colours** and fails when text drops below 3:1, a two-colour scale loses its colours, or a white or grey area turns into a strong colour.
+- **`vqs gate` resolves theme colours** and fails when text drops below 3:1 (also reference lines, card details and slicers), a two-colour scale loses its colours, or a white or grey area turns into a strong colour.
 - **`vqs gate` compares two reports that use the same online model.** The result says that the model was not checked. Different or unclear models still block.
+- **`vqs restyle` prints `CHECK in Desktop`** for visuals whose colours come from a measure when the mode changes, because it cannot adapt those.
+- **Fixed:** a malformed text box could crash the measurement.
 - **Fixed:** `vqs gate` blocked on some large reports with "baseline geometry is missing failing findings".
 
 ## v0.9.2 - 2026-12-23 - validation that cannot be fooled by long lists

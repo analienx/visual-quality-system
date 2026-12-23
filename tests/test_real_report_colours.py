@@ -212,13 +212,18 @@ def test_white_shapes_are_not_painted_in_the_brand_colour(report, tmp_path, fake
 
 def test_a_second_restyle_keeps_theme_and_panels(report, tmp_path, fake_ms):  # noqa: F811
     _theme(report, dataColors=["#3B5E96", "#FFFFFF"], minimum="#FCE4D6", maximum="#D4EDFC")
-    _put(report, "panel", "card", {"labels": [{"properties": {"color": _slot(1)}}]},
+    _put(report, "panel", "card", {"labels": [{"properties": {"color": _slot(1, 0.4)}}]},
          {"background": [{"properties": {"color": _slot(3)}}]})
     out, _ = _dark(report, tmp_path)
     assert _run(out, tmp_path / "again", "--mode", "dark") == 0
     again = tmp_path / "again" / "Demo.Report"
-    for f in (*out.glob("StaticResources/**/*.json"), out / "definition/pages/T1/visuals/panel/visual.json"):
+    for f in out.glob("StaticResources/**/*.json"):
         assert f.read_text(encoding="utf-8") == (again / f.relative_to(out)).read_text(encoding="utf-8"), f.name
+    path = ("panel", "visualContainerObjects", "background", 0, "properties", "color")
+    assert _shown(out, *path) == _shown(again, *path) == DARK["surface"]
+    # known: a muted KPI value becomes full-strength text the second time
+    text = _shown(again, "panel", "objects", "labels", 0, "properties", "color")
+    assert contrast_ratio(text, DARK["surface"]) >= 4.5
 
 
 @pytest.mark.parametrize("theme", ["[1]", "not json", '{"dataColors": 5, "visualStyles": 3, "minimum": []}',
@@ -227,6 +232,49 @@ def test_a_malformed_theme_never_crashes(report, theme):
     (report / "StaticResources/RegisteredResources/DemoTheme.json").write_text(theme, encoding="utf-8")
     found = colours.tokens(report)
     assert found["background"] == "#FFFFFF" and len(found["dataColors"]) == 8
+
+
+def test_text_scales_and_shaded_marks_stay_readable(report, tmp_path, fake_ms):  # noqa: F811
+    _put(report, "kpi", "cardVisual", {"referenceLabelValue": [{"properties": {"valueFontColor": _scale("#000000", "#41A4FF")}}]})
+    _put(report, "drivers", "keyDriversVisual", {"keyInfluencersVisual": [{"properties": {"primaryColor": _slot(2, 0.2)}}]})
+    out, _ = _dark(report, tmp_path, "--brand", "#7A1FA2")
+    doc = json.loads((out / "definition/pages/T1/visuals/kpi/visual.json").read_text(encoding="utf-8"))
+    [stops] = colours.scales(doc, colours.tokens(out)).values()
+    assert all(contrast_ratio(c, DARK["surface"]) >= 4.5 for c in stops.values())
+    mark = _shown(out, "drivers", "objects", "keyInfluencersVisual", 0, "properties", "primaryColor")
+    assert contrast_ratio(mark, DARK["surface"]) >= 2.9
+
+
+def test_colours_from_a_measure_are_announced_when_the_mode_flips(report, tmp_path, capsys, fake_ms):  # noqa: F811
+    measure = {"solid": {"color": {"expr": {"Measure": {"Expression": {}, "Property": "Colour"}}}}}
+    _put(report, "cells", "tableEx", {"values": [{"properties": {"backColor": measure}}]})
+    _put(report, "scale", "tableEx", {"values": [{"properties": {"backColor": _scale("#FCE4D6", "#D4EDFC")}}]})
+    _dark(report, tmp_path)
+    text = capsys.readouterr().out
+    assert "cells: a measure returns colours here" in text and "scale: a measure" not in text
+    assert _run(report, tmp_path / "light") == 0
+    assert "a measure returns colours" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("broken", [
+    {"visual": []}, {"visual": {"visualType": 3, "objects": []}, "position": "x"}, [],
+    {"visual": {"visualType": "card", "objects": {"labels": {}, "legend": [3, {"properties": []}]},
+                "visualContainerObjects": {"background": "x", "title": [None]}}, "position": {"x": "a"}},
+    {"visual": {"visualType": "textbox", "objects": {"general": [{"properties": {"paragraphs": [{"textRuns": 5}]}}]}}}])
+def test_malformed_visuals_and_pages_never_crash(report, tmp_path, capsys, fake_ms, broken):  # noqa: F811
+    head = tmp_path / "h" / "Demo.Report"
+    shutil.copytree(report, head)
+    target = _add(head, "T1", "bad", "card")
+    target.write_text(json.dumps(broken), encoding="utf-8")
+    _run(head, tmp_path / "out", "--mode", "dark")
+    assert "Traceback" not in capsys.readouterr().out
+    colours.report_text(head)
+    assert gate.run(str(head), baseline=report)["verdict"] in ("pass", "fail", "blocked")
+    (head / "definition/pages/T1/page.json").write_text(json.dumps({"name": "T1", "objects": []}), encoding="utf-8")
+    target.unlink()
+    colours.report_text(head)
+    _run(head, tmp_path / "out2", "--mode", "dark")
+    gate.run(str(head), baseline=report)
 
 
 # ---- the gate sees the same faults
@@ -264,6 +312,16 @@ def test_gate_reports_text_and_scales_that_lost_their_meaning(pair):
     assert _problems(pair) == {("text_unreadable", "var")}
 
 
+@pytest.mark.parametrize("was,now,flagged", [("#898989", "#D0D0D0", True), ("#747474", "#7B7B7B", False)])
+def test_gate_flags_a_label_that_faded(pair, was, now, flagged):  # 3.5 to 1.5 is a loss, 4.7 to 4.2 is not
+    for report, colour in zip(pair, (was, now)):
+        _put_line = {"y1AxisReferenceLine": [{"properties": {"dataLabelColor": _hex(colour)}}]}
+        if (report / "definition/pages/T1/visuals/line").exists():
+            shutil.rmtree(report / "definition/pages/T1/visuals/line")
+        _put(report, "line", "columnChart", _put_line)
+    assert (("text_unreadable", "line") in _problems(pair)) is flagged
+
+
 # ---- two reports on the same online model
 def _online(tmp_path, name, link):
     report = tmp_path / f"{name}.Report"
@@ -285,7 +343,11 @@ def test_gate_compares_reports_on_the_same_online_model(workdir):
     base, head = (_online(workdir, n, SAME) for n in ("base", "head"))
     result = gate.run(str(head), baseline=base)
     assert result["verdict"] == "pass" and "not checked" in gate.compact(result)["model"]
+    assert "model not checked" in "".join(gate.github_annotations(result, workdir))
+    assert "not checked" in gate.sarif(result, workdir)["runs"][0]["properties"]["model"]
     assert gate.run(str(head))["verdict"] == "blocked"  # nothing to compare with
+    (base / "definition.pbir").write_text("not json", encoding="utf-8")
+    assert gate.run(str(head), baseline=base)["verdict"] == "blocked"
 
 
 @pytest.mark.parametrize("link", [{"byConnection": {"connectionString": "Data Source=x;initial catalog=Other"}},

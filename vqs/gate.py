@@ -610,6 +610,7 @@ def sarif(result: dict[str, Any], root: Path) -> dict[str, Any]:
             "name": "vqs", "version": __version__,
             "informationUri": "https://github.com/analienx/visual-quality-system",
             "rules": [rules[key] for key in sorted(rules)]}},
+        **({"properties": {"model": result["model"]}} if "model" in result else {}),
         "results": results}]}
 
 
@@ -633,7 +634,7 @@ def github_annotations(result: dict[str, Any], root: Path) -> list[str]:
     if result.get("verdict") == "blocked" or "new" not in result:
         return [command([f"title={prop(BLOCKED_RULE)}"],
                         str(result.get("reason") or "gate blocked"))]
-    lines = []
+    lines = [f"::notice title=vqs gate::model {escape(result['model'])}"] if "model" in result else []
     for item in result["new"]:
         uri = _artifact(result.get("report"), item, root)
         properties = [f"file={prop(uri)}"] if uri else []

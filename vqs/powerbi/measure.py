@@ -230,7 +230,7 @@ def _visual_text_runs(found: dict) -> list[dict]:
                 for index, para in enumerate(paragraphs):
                     text_runs = (para.get("textRuns")
                                  if isinstance(para, dict) else None)
-                    for run in text_runs or []:
+                    for run in text_runs if isinstance(text_runs, list) else []:
                         if not isinstance(run, dict):
                             continue
                         style = run.get("textStyle") or {}

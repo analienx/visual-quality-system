@@ -18,6 +18,15 @@ _DEFAULT_SERIES = ["#118DFF", "#12239E", "#E66C37", "#6B007B", "#E044A7", "#744E
 _DEFAULT_SCALE = {"Fluent2": ("#FCE4D6", "#FAFAFA", "#D4EDFC"), "": ("#DEEFFF", "#D9B300", "#118DFF")}
 _HEX = re.compile(r"#[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?")
 _SEE_THROUGH = {"textbox", "shape", "basicShape", "image", "actionButton", "group", "pageNavigator", "bookmarkNavigator"}
+# Text that sits on the visual's own background: (group, text colour, colour behind it).
+_LABELS = (("referenceLabelTitle", "titleFontColor", None), ("referenceLabelValue", "valueFontColor", None),
+           ("referenceLabelDetail", "detailFontColor", None), ("cardTitle", "color", None),
+           *((g, "dataLabelColor", None) for g in ("referenceLine", "y1AxisReferenceLine", "xAxisReferenceLine")),
+           ("categoryAxis", "titleColor", None), ("valueAxis", "titleColor", None),
+           ("header", "fontColor", "background"), ("items", "fontColor", "background"), ("date", "fontColor", "background"),
+           ("categoryLabels", "categoryLabelFontColor", None), ("dataLabels", "dataLabelFontColor", None),
+           ("levelHeader", "levelTitleFontColor", None), ("levelHeader", "levelSubtitleFontColor", None),
+           ("keyInfluencersVisual", "primaryFontColor", None), ("keyInfluencersVisual", "secondaryFontColor", None))
 _TABLE_GROUPS = {"columnHeaders": ("fontColor", "backColor"), "rowHeaders": ("fontColor", "backColor"),
                  "total": ("fontColor", "backColor"), "rowTotal": ("fontColor", "backColor"),
                  "columnTotal": ("fontColor", "backColor"), "subTotals": ("fontColor", "backColor")}
@@ -315,6 +324,16 @@ def scales(doc: dict[str, Any], theme: dict[str, Any]) -> dict[tuple, dict[str, 
     return out
 
 
+def painted_by_measure(node: Any, colour: bool = False) -> bool:
+    """A colour property whose value a measure or column returns, not a scale or a rule with colours in the file."""
+    if isinstance(node, dict):
+        if colour and node.keys() & {"Measure", "Aggregation", "Column"}:
+            return True
+        return any(painted_by_measure(child, colour or str(key).casefold().endswith("color"))
+                   for key, child in node.items() if key not in ("FillRule", "Conditional"))
+    return isinstance(node, list) and any(painted_by_measure(child, colour) for child in node)
+
+
 # ---- which text sits on which background
 
 def _entry(holder: Any, group: str) -> dict[str, Any]:
@@ -409,7 +428,7 @@ def page_text(page: dict[str, Any], docs: dict[str, dict[str, Any]], theme: dict
                 return
             for i, entry in enumerate(entries):
                 selector = entry.get("selector")
-                if isinstance(selector, dict) and "data" in selector:
+                if isinstance(selector, dict) and "scopeId" in str(selector.get("data")):  # one category's own label
                     continue
                 own = next((f["properties"][back] for f in fills if back in f["properties"]
                             and f.get("selector") == selector), None)
@@ -436,6 +455,9 @@ def page_text(page: dict[str, Any], docs: dict[str, dict[str, Any]], theme: dict
             pass
         else:
             rows += [r for g in ("categoryAxis", "valueAxis", "legend") for r in pairs(objects, "objects", g, "labelColor")]
+            rows += [r for g, p, back in _LABELS for r in pairs(objects, "objects", g, p, back)]
+            if kind in ("lineChart", "areaChart", "stackedAreaChart"):  # elsewhere labels can sit inside a bar
+                rows += pairs(objects, "objects", "labels", "color")
             if "card" in kind.casefold():
                 rows += [r for g, p in (("labels", "color"), ("categoryLabels", "color"), ("value", "fontColor"),
                                         ("label", "fontColor")) for r in pairs(objects, "objects", g, p)]
@@ -444,7 +466,8 @@ def page_text(page: dict[str, Any], docs: dict[str, dict[str, Any]], theme: dict
             for i, entry in enumerate(objects.get("general") or [] if isinstance(objects, dict) else []):
                 paragraphs = ((entry.get("properties") or {}).get("paragraphs") if isinstance(entry, dict) else None) or []
                 for j, paragraph in enumerate(paragraphs if isinstance(paragraphs, list) else []):
-                    for k, run in enumerate(paragraph.get("textRuns") or [] if isinstance(paragraph, dict) else []):
+                    runs = paragraph.get("textRuns") if isinstance(paragraph, dict) else None
+                    for k, run in enumerate(runs if isinstance(runs, list) else []):
                         style = run.get("textStyle") if isinstance(run, dict) else None
                         ink = resolve(style.get("color"), theme) if isinstance(style, dict) and "color" in style else None
                         if ink:
