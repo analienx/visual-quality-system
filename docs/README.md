@@ -30,4 +30,4 @@ Static checks do not certify how a report renders in Power BI Desktop or its liv
 
 - [Fictional Contoso reference report](VERIFIED_CONTOSO_SHOWCASE.md) and [its project files](../examples/contoso-retail-verified/README.md)
 - [Theme gallery](REAL_THEME_SHOWCASE.md) and [palette library](APPROVED_THEME_LIBRARY.md)
-- [Releases](RELEASES.md) and [changelog](../CHANGELOG.md). Documents about removed features are in the [v0.10.0 tag](https://github.com/analienx/visual-quality-system/tree/v0.10.0/docs).
+- [Releases](RELEASES.md) and [changelog](../CHANGELOG.md).

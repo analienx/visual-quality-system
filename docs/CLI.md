@@ -15,7 +15,7 @@ Install the [v0.11.0 release wheel](https://github.com/analienx/visual-quality-s
 | [`doctor`](#vqs-doctor) | Which outside tools are installed | no |
 
 Exit codes: `0` fine, `1` needs attention, `2` could not be done or checked. `2` is never a pass. No command approves a report.
-The [user guide](USER_GUIDE.md) shows how the commands work together. Commands of earlier versions (`fix`, `run`, `design`, `review` and others) are described in [v0.10.0](https://github.com/analienx/visual-quality-system/blob/v0.10.0/docs/CLI.md), the last version that has them.
+The [user guide](USER_GUIDE.md) shows how the commands work together.
 
 <a id="restyle-a-report"></a>
 ## Restyle a report (`vqs restyle`)
