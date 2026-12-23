@@ -1665,6 +1665,9 @@ def _report_theme(report_dir: Path, palette: dict[str, Any], mode: str, theme_na
     ink, away = str(palette["foreground"]), "dark" if mode == "light" else "light"
     scale = tuple(colours.readable_on(c, [ink], away, 4.5) for c in (
         low if keep else str(palette["gradientMin"]), middle, high if keep else str(palette["gradientMax"])))
+    if colours.flattened({"min": low, "max": high}, {"min": scale[0], "max": scale[2]}):
+        # Bounded by the text on it, the strong end cannot get stronger: the faint end moves to the background.
+        scale = tuple(colours.mix(scale[2], str(palette["surface"]), away_by) for away_by in (0.7, 0.35, 0))
     return compile_theme(palette, mode, theme_name, source, series, scale)
 
 

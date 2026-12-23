@@ -306,6 +306,7 @@ def scales(doc: dict[str, Any], theme: dict[str, Any]) -> dict[tuple, dict[str, 
                     for stop, own in (("min", "minimum"), ("mid", "center"), ("max", "maximum")):
                         if isinstance(node[kind].get(stop), dict):
                             value = node[kind][stop].get("color")
+                            value = value.get("expr", value) if isinstance(value, dict) else value
                             # "minColor" and the like, or no colour at all: the theme's own scale.
                             unset = value is None or _placeholder(value) == f"{stop}Color"
                             stops[stop] = theme[own] if unset else resolve(value, theme)

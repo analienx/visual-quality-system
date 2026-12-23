@@ -263,6 +263,23 @@ def test_a_scale_never_becomes_one_colour(report, tmp_path, fake_ms, brand):  # 
             assert all(contrast_ratio(c, DARK["foreground"]) >= 4.4 for c in ends.values())
 
 
+@pytest.mark.parametrize("brand", ["#7A1FA2", "#FFB300", "#0B5FFF"])
+def test_a_map_on_the_themes_own_scale_keeps_its_shades(report, tmp_path, fake_ms, brand):  # noqa: F811
+    _theme(report, minimum="#B1BFD5", center="#6A7A98", maximum="#1E2F4B")
+    stops = {k: {"color": {"expr": {"Literal": {"Value": f"'{k}Color'"}}}} for k in ("min", "max")}
+    _put(report, "map", "shapeMap", {"dataPoint": [{"properties": {"fillRule": {"linearGradient2": stops}}}]})
+    out, theme = _dark(report, tmp_path, "--brand", brand)
+    assert contrast_ratio(theme["minimum"], theme["maximum"]) >= 1.4
+    assert contrast_ratio(theme["maximum"], DARK["foreground"]) >= 4.4  # also a data bar behind numbers
+    doc = json.loads((out / "definition/pages/T1/visuals/map/visual.json").read_text(encoding="utf-8"))
+    [ends] = colours.scales(doc, colours.tokens(out)).values()
+    assert not colours.flattened({"min": "#B1BFD5", "max": "#1E2F4B"}, ends)
+    head = tmp_path / "flat" / "Demo.Report"
+    shutil.copytree(report, head)
+    _theme(head, minimum="#A129D5", maximum="#A837D6")
+    assert ("scale_flattened", "map") in {(p["rule"], p["visual"]) for p in meaning.compare(report, head)["problems"]}
+
+
 def test_colours_from_a_measure_are_announced_when_the_mode_flips(report, tmp_path, capsys, fake_ms):  # noqa: F811
     measure = {"solid": {"color": {"expr": {"Measure": {"Expression": {}, "Property": "Colour"}}}}}
     _put(report, "cells", "tableEx", {"values": [{"properties": {"backColor": measure}}]})
