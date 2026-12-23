@@ -1,3 +1,6 @@
+from vqs.config import default_config
+from vqs.pipeline import inspect_report
+
 """S06-S07: dynamic layers stay unknown; every run is retained.
 
 S06: present-but-unresolvable transparency (visual or canvas) and
@@ -135,6 +138,5 @@ def test_mixed_known_unknown_blocks_review(tmp_path: Path) -> None:
                for reading in readings)
     assert any(reading.get("visual") == "darkbox"
                and "unresolved" in reading for reading in readings)
-    verdict = review_report(report_dir=str(report),
-                            run_root=str(tmp_path / "runs"))
+    verdict = review_report(inspect_report(str(report))["facts"], default_config())
     assert verdict["verdict"] != "pass"

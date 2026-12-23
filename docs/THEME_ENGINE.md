@@ -174,7 +174,7 @@ sRGB**, not gamma-encoded RGB, before the CIELAB comparison. These are **screeni
 medical claims, a complete accessibility guarantee or G2 native acceptance.
 
 A bad approved preset fails when loaded; a custom/customer PBIP remains
-supported. For existing reports, `vqs premium REPORT --format json` emits
+supported. For existing reports, `vqs premium` (up to v0.10.0) emitted
 `color.palette_series_collision` when a registered theme declares weak
 categorical pairs in the presence of chart visuals. It marks these as
 **source-proven palette risks, not witnessed pixels**. Another advisory,
@@ -291,7 +291,7 @@ are displayed as compact palette swatches rather than fabricated screenshots.
 
 **A theme palette passing pairwise tests is not enough.** For built-in bar,
 column and line series with explicit `dataPoint.scopeId` category selectors,
-`vqs premium REPORT --format json` now resolves each native
+`vqs premium` (up to v0.10.0) resolved each native
 `ThemeDataColor.ColorId` against that report's *active registered theme*,
 with Microsoft's offset of two. It reports
 `color.category_series_collision` (**HIGH**) with the exact chart ID,

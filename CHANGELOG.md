@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.11.0 - 2026-12-23 - only what proved useful
+
+VQS now does two things: give reports a new look (`restyle`, `fleet`, `learn`, `theme`) and check whether a change did harm (`gate`, `look`, `reader`), with `xray` and `set` for the overview and exact edits. Apart from the fixes below, their results are the same as in v0.10.0.
+
+- **Removed commands:** `fix`, `run`, `design`, `triage`, `premium`, `review`, `inspect`, `check`, `measure`, `cycles`, `propose`, `repair`, `verify`, `verify-runtime`, `promote`, `run-status`, `decisions`, `visual-qa`, `spacing-audit`, `compare-renders`, `compare-authoring`, `evidence-report`, `capture`, `plan-capture`, `prepare-preview`, `bundle`, `review-images`, `request-review`, `adjudicate-bundle`, `regions`, `assurance`, `validate-plan`, `inventory` and `status`. They were slow, hard to use and had not made reports better. v0.10.0 is the last version that has them.
+- **Removed MCP tools:** all except `vqs_xray`, `vqs_set`, `vqs_restyle`, `vqs_fleet`, `vqs_gate` and `vqs_look`. The setting `VQS_MCP_TOOLS` is gone.
+- **Removed Python modules** behind these commands, including the Word checks. About two thirds of the code.
+- The gate no longer writes a temporary evidence folder.
+- **Fixed:** on a page that says "darker = higher", eight of the built-in dark palettes made the two ends of the map scale nearly equal.
+- **Fixed false alarms in `vqs gate`:** a gold-to-pale-gold scale counted as two different colours, a dark navy card counted as a strong colour, and `--style-only` failed on a scale that only turned because the page went from light to dark.
+- `vqs doctor` no longer looks for the Modeling MCP server, which VQS does not use any more.
+
 ## v0.10.0 - 2026-12-23 - restyle that works on real reports
 
 Found by rendering Microsoft's eight public 2026 sample reports in light and dark mode.
@@ -33,7 +45,7 @@ Known limits: colours that a measure returns are listed, not adapted. Labels ins
 - **Fixed: `vqs set` ended with exit 1 when the report already had validator warnings.** Only problems that the edit adds count now; the older ones are shown as such.
 - **Fixed: `vqs restyle` called a copy validated when Microsoft's schema server was unreachable.** It now says "not validated", which is not a pass. `vqs set` follows the same rule.
 - **The agent skill covers large reports:** whole-report commands instead of page by page, and which pages to render.
-- **Documentation rewritten around what you want to do:** README, [user guide](docs/USER_GUIDE.md) and [AI agent setup](docs/AI_AGENT_QUICKSTART.md) with prompts. The repair and evidence workflows moved unshortened to [advanced workflows](docs/ADVANCED_WORKFLOWS.md).
+- **Documentation rewritten around what you want to do:** README, [user guide](docs/USER_GUIDE.md) and [AI agent setup](docs/AI_AGENT_QUICKSTART.md) with prompts. The repair and evidence workflows moved unshortened to [advanced workflows](https://github.com/analienx/visual-quality-system/blob/v0.10.0/docs/ADVANCED_WORKFLOWS.md).
 
 ## v0.9.0 - 2026-12-22 - see it, copy it, scale it, prove it
 
@@ -259,7 +271,7 @@ of the whole `v0.1.1..main` delta. **Power BI static source scope only.** No
 native Desktop behaviour, Shape Map country clicking, contextual tooltip hover
 or Word/DOCX certification is added, and no report-level G2/G4/G6 acceptance is
 claimed. See [release notes](docs/RELEASE_NOTES_v0.1.2.md) and the
-[open-issue reconciliation](docs/V012_ISSUE_RECONCILIATION.md).
+[open-issue reconciliation](https://github.com/analienx/visual-quality-system/blob/v0.10.0/docs/V012_ISSUE_RECONCILIATION.md).
 
 ### Release review fixes
 
@@ -428,7 +440,7 @@ The owner authorized publishing a **supported-scope installable distribution**. 
 
 This change approves publishing the synthetic **example**, **not** a production release. Shape Map country-specific selection, genuine hidden Tooltip hover and arbitrary third-party Desktop interactions are still outside confirmed G4 scope. A distinct authorized human G2/G4 reviewer and publisher G6 owner approval are not recorded. Issues [#16](https://github.com/analienx/visual-quality-system/issues/16) (core acceptance) and [#17](https://github.com/analienx/visual-quality-system/issues/17) (consumer release) remain open until their actual unmet gate conditions are resolved.
 
-Read the [agent auto-fix guide](docs/AI_AGENT_QUICKSTART.md), [architecture](docs/AGENT_AUTOFIX_ARCHITECTURE.md), [full public example](docs/VERIFIED_CONTOSO_SHOWCASE.md), and [two-subject acceptance ledger](docs/POWER_BI_CORE_ACCEPTANCE_2026-10-28.md). Word/DOCX quality remains independent.
+Read the [agent auto-fix guide](docs/AI_AGENT_QUICKSTART.md), [architecture](https://github.com/analienx/visual-quality-system/blob/v0.10.0/docs/AGENT_AUTOFIX_ARCHITECTURE.md), [full public example](docs/VERIFIED_CONTOSO_SHOWCASE.md), and [two-subject acceptance ledger](docs/POWER_BI_CORE_ACCEPTANCE_2026-10-28.md). Word/DOCX quality remains independent.
 
 
 ## Native saved-source provenance — 27 October 2026 (engineering preview)
@@ -446,7 +458,7 @@ On two unrelated disposable Desktop PBIPs, real local `byPath` model/source atte
 
 **Current consolidated notes:** [26 October engineering update](docs/RELEASE_NOTES_2026-10-26.md). This is an **engineering preview**, not a production tag or independently approved release.
 
-- **Agent-first auto-fixing / premium onboarding:** [merged PR #85](https://github.com/analienx/visual-quality-system/pull/85) (merge [`c36a7e1`](https://github.com/analienx/visual-quality-system/commit/c36a7e189f232d83fc80e76a8970a8536b3fc3a8)) makes the README an agent-led repair landing page and prominently links the [5-minute MCP/CLI setup](docs/AI_AGENT_QUICKSTART.md) and [component-by-component auto-fix architecture](docs/AGENT_AUTOFIX_ARCHITECTURE.md). Supported typed source fixes go to isolated candidates with verification, not automatic report overwrites or production promotion.
+- **Agent-first auto-fixing / premium onboarding:** [merged PR #85](https://github.com/analienx/visual-quality-system/pull/85) (merge [`c36a7e1`](https://github.com/analienx/visual-quality-system/commit/c36a7e189f232d83fc80e76a8970a8536b3fc3a8)) makes the README an agent-led repair landing page and prominently links the [5-minute MCP/CLI setup](docs/AI_AGENT_QUICKSTART.md) and [component-by-component auto-fix architecture](https://github.com/analienx/visual-quality-system/blob/v0.10.0/docs/AGENT_AUTOFIX_ARCHITECTURE.md). Supported typed source fixes go to isolated candidates with verification, not automatic report overwrites or production promotion.
 - **Power BI Desktop source assurance:** [merged PR #83](https://github.com/analienx/visual-quality-system/pull/83) (merge [`48757e5`](https://github.com/analienx/visual-quality-system/commit/48757e570da52f465a2f69b6479c8b230d4a1e77)) adds opt-in, fail-closed exact-PBIP OS/Bridge identity and saved-state verification, including declared local semantic model source checks. A native disposable report with unsaved state was correctly **blocked**, not falsely accepted.
 - **Themes:** [PR #81](https://github.com/analienx/visual-quality-system/pull/81) and follow-up documentation [PR #82](https://github.com/analienx/visual-quality-system/pull/82) are merged. 14 Light/Dark families, 28 modes, source-bound authentic gallery and associated static/native default-state checks are in `main`. **Implementation issue [#80](https://github.com/analienx/visual-quality-system/issues/80) is closed**; its outstanding dynamic state and independent release acceptance obligations were consolidated into still-open [#16](https://github.com/analienx/visual-quality-system/issues/16).
 - **PBIPDocumenter engineering handoff:** [merged PR #84](https://github.com/analienx/visual-quality-system/pull/84) ([`8aade94`](https://github.com/analienx/visual-quality-system/commit/8aade94a944ec85d2c2aab3f50b79572cf5ac10e)) now ships a version-pinned consumer integration guide, fail-closed CLI/manifest example and installed-package parity tests. Independent source-inventory parity is supported on two unrelated reports; actual consumer migration, native parity and production G6 remain open in [#17](https://github.com/analienx/visual-quality-system/issues/17) and [#16](https://github.com/analienx/visual-quality-system/issues/16).

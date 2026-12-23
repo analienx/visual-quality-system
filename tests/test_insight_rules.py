@@ -177,7 +177,7 @@ def test_pipeline_runs_new_rules(tmp_path: Path) -> None:
             {"page": "P1", "visual": "t", "analyze": [SALES],
              "explain_by": [REGION, CATEGORY],
              "unrecognized_roles": False}]}}}
-    result = run_check(facts, tmp_path, run_id="insight-pipeline")
+    result = run_check(facts)
     assert result["verdict"] == "fail"
     assert {f["check"] for f in result["findings"]} == {
         "insight.no_duplicate_grain", "chart.decomposition_tree_dimensions"}
@@ -364,7 +364,7 @@ def test_contradictory_evidence_is_unknown_through_pipeline(tmp_path: Path, chan
         second["analysis"]["bindings"]["items"][0]["property"] = "Profit"
     facts = {"rules": {"insight.no_duplicate_grain": {
         "comparison_contract": CONTRACT, "visuals": [first, second]}}}
-    result = run_check(facts, tmp_path, run_id="contradictory")
+    result = run_check(facts)
     assert result["findings"][0]["status"] == "blocked"
 
 
@@ -385,29 +385,6 @@ def test_wrong_shaped_aggregate_target_is_unknown() -> None:
     assert insight_no_duplicate_grain([first, second])["status"] == "unknown"
 
 
-def test_proved_conflict_with_unverified_pair_cannot_be_waived(tmp_path: Path) -> None:
-    from vqs import gate
-    from vqs.pipeline import run_check
-    from vqs.repair.decisions import waived_checks
-    from vqs.repair.synthesize import synthesize_plan
-
-    pair = [_grain("P1", "a", "columnChart", [SALES], [REGION]),
-            _grain("P2", "b", "columnChart", [SALES], [REGION]),
-            _grain("P2", "c", "columnChart", [SALES], [REGION])]
-    pair[2]["analysis"]["presentation"] = {"state": "unsupported", "mode": None}
-    facts = {"rules": {"insight.no_cross_page_duplicate_grain": {
-        "comparison_contract": CONTRACT, "visuals": pair}}}
-    findings = run_check(facts, tmp_path, run_id="mixed")['findings']
-    decisions = synthesize_plan(findings, facts, source_sha256="a" * 64)["decisions"]
-    assert {d["status"] for d in decisions} == {"needs_owner_decision", "unsupported"}
-    subjects = [d["subject"] for d in decisions if d["status"] == "needs_owner_decision"]
-    assert waived_checks(findings, facts, subjects) == []
-    items = gate._items(findings, facts)
-    unsupported = [item for item in items if item["status"] == "blocked"]
-    assert unsupported
-    comparison = gate.compare({"items": items}, None,
-                              waived=[item["subject"] for item in items])
-    assert all(item in comparison["new"] for item in unsupported)
 
 
 def test_unverified_only_pairs_do_not_offer_accept_option(tmp_path: Path) -> None:
@@ -419,7 +396,7 @@ def test_unverified_only_pairs_do_not_offer_accept_option(tmp_path: Path) -> Non
     second["analysis"]["presentation"] = {"state": "unsupported", "mode": None}
     facts = {"rules": {"insight.no_duplicate_grain": {
         "comparison_contract": CONTRACT, "visuals": [first, second]}}}
-    findings = run_check(facts, tmp_path, run_id="unknown-only")["findings"]
+    findings = run_check(facts)["findings"]
     decisions = synthesize_plan(findings, facts)["decisions"]
     assert len(decisions) == 1
     assert decisions[0]["status"] == "unsupported"

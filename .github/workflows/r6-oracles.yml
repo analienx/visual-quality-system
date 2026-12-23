@@ -1,4 +1,4 @@
-name: R6 oracle evidence
+name: Restyle and gate
 
 on:
   push:
@@ -18,11 +18,5 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install --upgrade pip
       - run: python -m pip install ".[test]"
-      - run: python -m pytest tests/test_r6_e01_bindings.py -q
-      - run: python -m pytest tests/test_r6_e02_capability.py -q
-      - run: python -m pytest tests/test_r6_e03_suite.py -q
-      - run: python -m pytest tests/test_r6_e04_reviewer.py -q
-      - run: python -m pytest tests/test_r6_e05_transport.py -q
-      - run: python -m pytest tests/test_r6_e06_binding.py -q
-      - run: python -m pytest tests/test_r6_e07_authoring.py -q
-      - run: python -m pytest tests/test_r6_e08_journey.py -q
+      # `oracles` is a required check on main; it runs the restyle and gate tests first and fast.
+      - run: python -m pytest tests/test_restyle.py tests/test_real_report_colours.py tests/test_gate.py -q

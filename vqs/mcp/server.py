@@ -9,15 +9,13 @@ traffic goes to stdout; nothing is ever logged there. Tool verdicts
 from __future__ import annotations
 
 import json
-import os
 import sys
 from pathlib import Path
 from typing import Any
 
 from vqs import __version__
-from vqs.mcp.schemas import OUTPUT_SCHEMA, listed_tools, validate_call
+from vqs.mcp.schemas import OUTPUT_SCHEMA, TOOL_SPECS, validate_call
 
-PROTOCOL_VERSION = "2024-11-05"
 LEGACY_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
 MODERN_VERSION = "2026-07-28"
 SUPPORTED_VERSIONS = (*LEGACY_VERSIONS, MODERN_VERSION)
@@ -35,8 +33,7 @@ Work on a copy or a committed project, never the only original. The usual path:
    instead of editing visuals; vqs_fleet does a whole folder.
 3. vqs_gate against the original (style_only=true if only styling should change).
 4. vqs_look with the original as baseline (Windows): open the after picture of every page, not a sample, and compare.
-Show "blocked" reasons and warnings to the person; never promote or overwrite on your own.
-The slower candidate-repair workflow (vqs_run and its evidence tools) is listed with VQS_MCP_TOOLS=all."""
+Show "blocked" reasons and warnings to the person; never promote or overwrite on your own."""
 
 
 def _dispatch(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -47,152 +44,11 @@ def _dispatch(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         return _dispatch_call(name, arguments)
 
 
+def _blocked(tool: str, reason: str) -> dict[str, Any]:
+    return {"tool": tool, "verdict": "blocked", "blocked_reasons": [reason]}
+
+
 def _dispatch_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-    from vqs import pipeline
-    from vqs.config import default_config, load_config
-
-    config = default_config()
-    config_path = arguments.get("config_path")
-    if name in ("vqs_inspect", "vqs_review"):
-        config, issues = load_config(config_path)
-        if issues:
-            return pipeline.blocked_envelope(
-                {"vqs_inspect": "vqs.inspect",
-                 "vqs_review": "vqs.review"}[name], issues)
-    if name == "vqs_theme":
-        from vqs.theme import (
-            apply_theme,
-            audit_candidate,
-            inspect_report,
-            load_palette,
-            palette_contrast_check,
-            palette_presets,
-            preview_plan,
-        )
-
-        action = arguments["action"]
-        if action == "presets":
-            return {"status": "pass", "presets": list(palette_presets()),
-                    "default": "executive-blue", "modes": ["light", "dark"]}
-        report = arguments.get("report_dir")
-        if not isinstance(report, str) or not report:
-            return pipeline.blocked_envelope("vqs.theme",
-                                              ["report_dir required for " + action])
-        if action == "audit":
-            return audit_candidate(Path(report))
-        if action == "inspect":
-            return inspect_report(Path(report))
-        if action not in ("preview", "apply"):
-            return pipeline.blocked_envelope("vqs.theme", ["invalid theme action"])
-        mode = arguments.get("mode")
-        if mode not in ("light", "dark"):
-            return pipeline.blocked_envelope("vqs.theme", ["mode light/dark required"])
-        palette_path = arguments.get("palette_path")
-        preset = arguments.get("palette_preset")
-        if palette_path and preset:
-            return pipeline.blocked_envelope("vqs.theme",
-                                              ["choose palette_preset or palette_path"])
-        palette = load_palette(mode, Path(palette_path) if palette_path else None,
-                               preset or "executive-blue")
-        violations = palette_contrast_check(palette)
-        if violations:
-            return {"status": "blocked", "violations": violations,
-                    "reason": "palette contrast check failed"}
-        if action == "preview":
-            return preview_plan(Path(report), mode, palette)
-        root = arguments.get("candidate_root")
-        if not isinstance(root, str) or not root:
-            return pipeline.blocked_envelope("vqs.theme",
-                                              ["apply requires explicit candidate_root"])
-        return apply_theme(Path(report), mode, palette, Path(root))
-    if name == "vqs_inspect":
-        from vqs.source_paths import resolve_project_input
-
-        report, model = arguments["report_dir"], arguments.get("model_dir")
-        if Path(report).exists():
-            try:
-                report, model = resolve_project_input(report, model)
-            except ValueError as exc:
-                return pipeline.blocked_envelope("vqs.inspect", [str(exc)])
-        return pipeline.inspect_report(report, model, config)
-    if name == "vqs_review":
-        params: dict[str, Any] = {"scope": "static", "state": "default",
-                                  "run_root": ".vqs-runs"}
-        params.update({k: v for k, v in arguments.items()
-                       if k in ("report_dir", "model_dir", "facts", "scope",
-                                "state", "run_root", "run_id", "resume_from")
-                       and v is not None})
-        if (isinstance(params.get("report_dir"), str)
-                and Path(params["report_dir"]).exists()):
-            from vqs.source_paths import resolve_project_input
-
-            try:
-                params["report_dir"], params["model_dir"] = resolve_project_input(
-                    params["report_dir"], params.get("model_dir"))
-            except ValueError as exc:
-                return pipeline.blocked_envelope("vqs.review", [str(exc)])
-        return pipeline.review_report(config=config, **params)
-    if name == "vqs_propose":
-        params_propose: dict[str, Any] = {"run_root": arguments["run_root"],
-                                          "run_id": arguments["run_id"]}
-        if arguments.get("facts") is not None:
-            params_propose["facts"] = arguments["facts"]
-        return pipeline.propose_candidates(**params_propose)
-    if name == "vqs_repair":
-        params = {"plan_path": arguments["plan_path"],
-                  "original": arguments["original"],
-                  "candidate_root": arguments["candidate_root"]}
-        params.update({k: v for k, v in arguments.items()
-                       if k in ("run_root", "run_id", "authoring_backend",
-                                "authoring_timeout", "authoring_allow_warnings",
-                                "authoring_assurance")
-                       and v is not None})
-        return pipeline.repair_candidate(**params)
-    if name == "vqs_verify":
-        params = {k: v for k, v in arguments.items()
-                  if k in ("run_root", "run_id", "original", "candidate",
-                           "edits", "approved_removals")}
-        return pipeline.verify_candidate(**params)
-    if name == "vqs_verify_runtime":
-        params = {k: v for k, v in arguments.items()
-                  if k in ("run_root", "run_id", "pid", "scale",
-                           "wait_seconds", "reload_first", "runtime_run_id")
-                  and v is not None}
-        return pipeline.verify_runtime(**params)
-    if name == "vqs_promote":
-        params = {k: v for k, v in arguments.items()
-                  if k in ("run_root", "run_id", "owner_approval",
-                           "runtime_run_id", "backup_dir", "desktop_recheck",
-                           "promote_run_id", "scope")
-                  and v is not None}
-        return pipeline.promote_candidate(**params)
-    if name == "vqs_run":
-        from vqs.coordinator import run_workflow
-
-        run_params: dict[str, Any] = {"mode": "review", "scope": "static",
-                                      "run_root": arguments["run_root"]}
-        run_params.update({k: v for k, v in arguments.items()
-                           if k in ("report_dir", "model_dir", "facts",
-                                    "mode", "scope", "run_id",
-                                    "resume_from", "candidate_root",
-                                    "plan_path", "fixer_id", "reviewer",
-                                    "specialist_provider",
-                                    "pid", "renders_dir", "authoring_backend",
-                                    "live_answers", "decisions")
-                           and v is not None})
-        config, issues = load_config(arguments.get("config_path"))
-        if issues:
-            return pipeline.blocked_envelope("vqs.run", issues)
-        if (isinstance(run_params.get("report_dir"), str)
-                and Path(run_params["report_dir"]).exists()):
-            from vqs.source_paths import resolve_project_input
-
-            try:
-                run_params["report_dir"], run_params["model_dir"] = resolve_project_input(
-                    run_params["report_dir"], run_params.get("model_dir"))
-            except ValueError as exc:
-                return pipeline.blocked_envelope("vqs.run", [str(exc)])
-        return run_workflow(config=config, **run_params)
     if name == "vqs_restyle":
         from vqs.restyle import default_out, request
         from vqs.restyle_gallery import write_gallery
@@ -206,7 +62,7 @@ def _dispatch_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
                              brand=arguments.get("brand"), mode=arguments.get("mode"),
                              style=arguments.get("style"), out=out)
         except (OSError, ValueError, KeyError, TypeError) as exc:
-            return pipeline.blocked_envelope("vqs.restyle", [str(exc)])
+            return _blocked("vqs.restyle", str(exc))
         kept = result["statusText"]
         return {"tool": "vqs.restyle", "verdict": _VERDICTS[result["exit"]], **result,
                 "statusText": kept[:12], "statusTextTotal": len(kept)}
@@ -217,7 +73,7 @@ def _dispatch_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         if arguments.get("undo"):
             lines, code = undo(report, arguments["undo"])
         elif not edits and not apply:
-            return pipeline.blocked_envelope("vqs.set", ["give edits, apply or undo"])
+            return _blocked("vqs.set", "give edits, apply or undo")
         else:
             lines, code = set_properties(report, edits, apply=apply, pages=arguments.get("pages"),
                                          dry_run=arguments.get("dry_run", False))
@@ -227,108 +83,32 @@ def _dispatch_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
 
         return gate.compact(gate.run(arguments["report_dir"], baseline=Path(arguments["baseline"]),
                                      style_only=arguments.get("style_only", False), style=arguments.get("style")))
-    if name in ("vqs_fleet", "vqs_look", "vqs_reader"):
-        from vqs import fleet, look, reader
+    if name in ("vqs_fleet", "vqs_look"):
+        from vqs import fleet, look
 
         out = Path(arguments["out"]) if arguments.get("out") else None
         try:
-            if name == "vqs_reader":
-                return reader.compare(arguments["folder"])
             if name == "vqs_look":
                 return look.look(arguments["report_dir"], arguments.get("baseline"), out, arguments.get("pages"))
             result = fleet.fleet(arguments["folder"], out, **{k: arguments.get(k) for k in ("palette", "brand", "mode", "style")})
         except (OSError, ValueError, KeyError, TypeError) as exc:
-            return pipeline.blocked_envelope(name.replace("_", "."), [str(exc)])
+            return _blocked(name.replace("_", "."), str(exc))
         return {"verdict": {**_VERDICTS, 1: "needs_review"}[result["exit"]], **fleet.exceptions(result)}
     if name == "vqs_xray" and arguments.get("brief"):
         from vqs.agent_edit import brief_result
 
         if arguments.get("baseline"):
-            return pipeline.blocked_envelope("vqs.xray", ["baseline does not work with brief"])
+            return _blocked("vqs.xray", "baseline does not work with brief")
         try:
             text, verdict = brief_result(arguments["report_dir"], pages=arguments.get("pages"))
         except ValueError as exc:
-            return pipeline.blocked_envelope("vqs.xray", [str(exc)])
+            return _blocked("vqs.xray", str(exc))
         return {"tool": "vqs.xray", "verdict": verdict, "brief": text}
-    if name == "vqs_xray":
-        from vqs.xray import xray_report
+    from vqs.xray import xray_report
 
-        if arguments.get("pages"):
-            return pipeline.blocked_envelope("vqs.xray", ["pages only works with brief"])
-        return xray_report(arguments["report_dir"], baseline=arguments.get("baseline"))
-    if name == "vqs_design":
-        from vqs.design import run_design
-
-        return run_design(arguments["report_dir"], arguments["out"],
-                          propose=arguments.get("propose", False),
-                          bundle_dir=arguments.get("bundle_dir"),
-                          regions_dir=arguments.get("regions_dir"),
-                          intent_contract=arguments.get("intent_contract"),
-                          desktop=arguments.get("desktop", False))
-    if name == "vqs_visual_qa":
-        from vqs.source_paths import resolve_project_input
-
-        report = arguments["report_dir"]
-        if Path(report).exists():
-            try:
-                report, _ = resolve_project_input(report, None)
-            except ValueError as exc:
-                return pipeline.blocked_envelope("vqs.visual_qa", [str(exc)])
-        vqa_params = {
-            k: v for k, v in arguments.items()
-            if k in (
-                "bundle_dir", "regions_dir", "baseline_bundle",
-                "spacing_policy", "pixel_policy", "data_bounds",
-                "measure_formats", "cache_path", "scale",
-                "desktop_version", "viewport", "data_snapshot_sha256",
-            ) and v is not None
-        }
-        if arguments.get("specialist_provider") is not None:
-            vqa_params["provider"] = arguments["specialist_provider"]
-        if arguments.get("reviewer") is not None:
-            from vqs.review.port import ReviewError, resolve_reviewer
-
-            try:
-                page_rev, _ = resolve_reviewer(arguments["reviewer"])
-            except ReviewError as exc:
-                return pipeline.blocked_envelope("vqs.visual_qa", [f"reviewer refused: {exc}"])
-            vqa_params["page_reviewer"] = page_rev
-        return pipeline.visual_qa_report(report, **vqa_params)
-    return pipeline.run_status_report(arguments["run_root"],
-                                      arguments["run_id"])
-
-
-def _compact_result(envelope: dict[str, Any], arguments: dict[str, Any]) -> dict[str, Any]:
-    if envelope.get("tool") == "vqs.run":
-        from vqs.compact_result import summarize_verified
-
-        return summarize_verified(envelope, arguments["run_root"])
-    if envelope.get("tool") == "vqs.review":
-        compact = {key: envelope[key] for key in
-                   ("tool", "verdict", "run_id", "run_dir", "blocked_reasons",
-                    "next_actions", "coverage") if key in envelope}
-        compact["findings"] = [
-            {key: finding[key] for key in
-             ("check", "status", "severity", "location") if key in finding}
-            for finding in envelope.get("findings", [])[:50]
-            if isinstance(finding, dict)]
-        compact["evidence"] = ("Full sealed review evidence remains in run_dir; "
-                               "no human acceptance is implied")
-        return compact
-    if envelope.get("tool") == "vqs.visual_qa":
-        plan = envelope.get("spacing_repair_plan")
-        if (isinstance(plan, dict) and isinstance(plan.get("audit"), dict)
-                and isinstance(envelope.get("spacing_audit"), dict)):
-            trimmed = dict(envelope)
-            trimmed["spacing_repair_plan"] = {
-                **plan, "audit": None, "audit_ref": "spacing_audit",
-            }
-            return trimmed
-        return envelope
-    # Inspect, proposal, repair, verification and themes are explicitly
-    # requested tools. Do not silently strip required plans/edits/measurements.
-    # Only the high-level coordinator and reviewer have a compact default.
-    return envelope
+    if arguments.get("pages"):
+        return _blocked("vqs.xray", "pages only works with brief")
+    return xray_report(arguments["report_dir"], baseline=arguments.get("baseline"))
 
 
 def _modern_request(message: dict[str, Any]) -> tuple[bool, str | None]:
@@ -452,9 +232,9 @@ def handle_message(message: Any,
         listed = [{"name": spec["name"],
                    "description": spec["description"],
                    "inputSchema": spec["inputSchema"],
-                   **({"outputSchema": spec.get("outputSchema", OUTPUT_SCHEMA)}
+                   **({"outputSchema": OUTPUT_SCHEMA}
                       if include_output else {})}
-                  for spec in listed_tools(os.environ.get("VQS_MCP_TOOLS") == "all")]
+                  for spec in TOOL_SPECS]
         result: dict[str, Any] = {"tools": listed}
         if modern:
             result.update(resultType="complete", ttlMs=300000,
@@ -479,17 +259,11 @@ def handle_message(message: Any,
                                  MODERN_VERSION)
         arguments = params.get("arguments", {})
         try:
-            envelope = _dispatch(spec["name"], arguments)
+            output = _dispatch(spec["name"], arguments)
         except (OSError, ValueError, TypeError, KeyError) as exc:
-            if not compact or spec["name"] != "vqs_run":
-                return {"jsonrpc": "2.0", "id": request_id,
-                        "error": {"code": -32603, "message": f"Internal error: {exc}"}}
-            envelope = {"tool": "vqs.run"}
-        output = _compact_result(envelope, arguments) if compact else envelope
-        # The design brief's byte budget is defined on the compact UTF-8
-        # wire representation. Preserve the legacy serialization elsewhere.
-        wire = (json.dumps(output, ensure_ascii=False, separators=(",", ":"))
-                if spec["name"] == "vqs_design" else json.dumps(output, ensure_ascii=False))
+            return {"jsonrpc": "2.0", "id": request_id,
+                    "error": {"code": -32603, "message": f"Internal error: {exc}"}}
+        wire = json.dumps(output, ensure_ascii=False)
         result: dict[str, Any] = {"content": [
             {"type": "text", "text": wire}]}
         if compact:

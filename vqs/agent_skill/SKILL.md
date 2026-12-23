@@ -74,4 +74,3 @@ These need eyes. In a test, an agent that read only the files called a map fine 
 - Accept a gate finding on the person's behalf, or call a blocked check a pass.
 - Send report pictures or data to an outside service without permission: they show real business data.
 - Close Power BI windows. `vqs look` closes the ones it opened; the others belong to the person.
-- Start with `vqs fix`, `vqs run` or `vqs design`. They are a slower repair workflow with sealed evidence; use them only when the person asks for that.

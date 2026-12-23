@@ -6,15 +6,11 @@ and vqs-mcp serve (typed initialize, no invalid-init effects).
 """
 import io
 import json
-import sys
-import threading
-import time
 from pathlib import Path
 
 import pytest
 
 from vqs.mcp.server import handle_message, serve
-from vqs.powerbi.modeling import ModelingError, StdioModelingClient
 
 FAKE = (Path(__file__).resolve().parent / "helpers" /
         "fake_modeling_mcp.py")
@@ -22,17 +18,6 @@ ONE_INSTANCE = [{"server": "localhost:52383",
                  "database": "AdventureWorks"}]
 
 
-def _client(tmp_path: Path, responses: dict, name: str = "script.json",
-            timeout: int = 60, **extra) -> StdioModelingClient:
-    script = tmp_path / name
-    script.write_text(json.dumps({"responses": responses, **extra}),
-                      encoding="utf-8")
-    log = tmp_path / f"{name}.log"
-    client = StdioModelingClient(
-        command=[sys.executable, str(FAKE), str(script), str(log)],
-        timeout=timeout)
-    client._vqs_log = log  # test-only handle, never read by vqs/*
-    return client
 
 
 def _connected(responses: dict | None = None) -> dict:
@@ -56,34 +41,8 @@ MALFORMED = {
 }
 
 
-@pytest.mark.parametrize("raw", MALFORMED.values(), ids=list(MALFORMED))
-def test_malformed_matching_frame_rejected(tmp_path: Path, raw: str) -> None:
-    """T13: a matching id never validates a malformed response frame."""
-    scripted = _connected({"connection_operations/ListLocalInstances":
-                           {"__raw__": raw}})
-    client = _client(tmp_path, scripted)
-    try:
-        with pytest.raises(ModelingError, match="malformed"):
-            client.connect()
-    finally:
-        client.close()
 
 
-def test_valid_notifications_kept_under_deadline(tmp_path: Path) -> None:
-    """T13 positive: legal logging/progress frames precede the answer."""
-    scripted = _connected()
-    client = _client(
-        tmp_path, scripted, notify_before={
-            "connection_operations/ListLocalInstances": [
-                ('{"jsonrpc": "2.0", "method": "notifications/message", '
-                 '"params": {"level": "info"}}'),
-                ('{"jsonrpc": "2.0", "method": "notifications/progress", '
-                 '"params": {"progressToken": 1}}')]})
-    try:
-        bound = client.connect()
-    finally:
-        client.close()
-    assert bound["model"] == "localhost:52383/AdventureWorks"
 
 
 @pytest.mark.parametrize("client_info", [
@@ -124,25 +83,3 @@ def test_invalid_init_has_no_tool_effects(tmp_path: Path,
     assert list(tmp_path.iterdir()) == []
 
 
-def test_write_deadline_when_server_stops_reading(tmp_path: Path) -> None:
-    """T14: an over-pipe-capacity request fails finite with cleanup."""
-    client = _client(tmp_path, _connected(), timeout=3,
-                     stop_reading=True)
-    baseline = len(threading.enumerate())
-    started = time.monotonic()
-    try:
-        with pytest.raises(ModelingError, match="timed out"):
-            client._call("dax_query_operations",
-                         {"operation": "Execute",
-                          "query": "X" * 2_000_000})
-    finally:
-        client.close()
-    elapsed = time.monotonic() - started
-    assert elapsed < 30
-    assert client._process is None
-    assert len(threading.enumerate()) == baseline
-    logged = [json.loads(line) for line in
-              client._vqs_log.read_text(encoding="utf-8").splitlines()
-              if line.strip()]
-    assert [entry["tool"] for entry in logged] == [
-        "handshake/initialize"]

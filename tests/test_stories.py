@@ -1,18 +1,11 @@
-"""WP-10 story oracles: scoped answers preserved, ambiguous ones clarified.
-
-DES-08 (never fabricate) and DES-09 (same scope or no pass). Synthetic
-inputs only; no model query is exercised.
-"""
-from vqs.stories import ambiguity_check, oracle_matches, scope_digest
+"""Configured questions and oracles: same scope or no pass, ambiguous ones clarified."""
+from vqs.stories.oracles import ambiguity_check, oracle_matches
 
 
 def test_oracle_requires_identical_scope() -> None:
-    scope = scope_digest({"Year": "2024"}, role="viewer", period="2024", measure="Revenue")
-    assert scope_digest({"Year": "2024"}, role="viewer", period="2024", measure="Revenue") == scope
-    assert scope_digest({"Year": "2023"}, role="viewer", period="2024", measure="Revenue") != scope
-    assert oracle_matches(scope, scope)["verdict"] == "pass"
-    assert oracle_matches(scope, scope_digest({}))["verdict"] == "fail"
-    assert oracle_matches("", scope)["verdict"] == "blocked"
+    assert oracle_matches("a", "a")["verdict"] == "pass"
+    assert oracle_matches("a", "b")["verdict"] == "fail"
+    assert oracle_matches("", "a")["verdict"] == "blocked"
 
 
 def test_ambiguous_questions_need_clarification() -> None:

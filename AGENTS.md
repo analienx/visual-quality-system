@@ -26,13 +26,13 @@ Before any Power BI report content change, run `python scripts/report_skill.py -
 
 Guide: [owner decisions and PR gate](docs/OWNER_DECISIONS_AND_PR_GATE.md).
 
-- A blocked `vqs fix`/`vqs_run` returns `needs_review` questions (`decision_id`, options). **Show the options to the owner and wait; never choose an option or an `accept` waiver yourself**, even when one looks obvious. Answers (`vqs.decision-answers/1`) authorize disposable-candidate edits and scoped waivers only. They are never G2/G4 review or G6 promotion, and missing evidence (`blocked`/`unknown`/`unsupported`) is never waivable.
-- A verified result carries `changes` (what was edited) and `adopt` (the exact `vqs promote` / `vqs_promote` step). Report both. Run `adopt` only on the owner's explicit request in the current context, since promotion replaces the original (backup kept as `<report>.vqs-backup`).
+- A new `vqs gate` finding carries a `decision_id`. **Show the finding to the owner and wait; never write an `accept` waiver yourself**, even when it looks obvious. Answers (`vqs.decision-answers/1`) are scoped waivers only. They are never G2/G4 review or G6 promotion, and missing evidence (`blocked`/`unknown`/`unsupported`) is never waivable.
+- Report what was edited. Replace an original report with a copy only on the owner's explicit request in the current context, and keep a backup.
 - Use `vqs gate HEAD --baseline BASE` for pull-request regressions (exit 0 nothing new / 1 new / 2 blocked). A green gate is static evidence, not acceptance.
 
 ## Native behaviour questions and engineering rules
 
-- Answer "what does real Desktop do?" with `.github/workflows/windows-desktop-probe.yml`: an ephemeral runner, a **copy of fictional demo data** (never customer reports), and a JSON-only summary with no screenshots. Pin every external tool version the probe installs. Record findings in [V012_NATIVE_G_ACCEPTANCE.md](docs/V012_NATIVE_G_ACCEPTANCE.md). Probe output is engineering evidence, not G2/G4/G6.
+- Answer "what does real Desktop do?" by rendering a **copy of fictional or public demo data** (never customer reports) with `vqs look` on Windows. Keep the pictures private. Earlier findings are in [V012_NATIVE_G_ACCEPTANCE.md](docs/V012_NATIVE_G_ACCEPTANCE.md). Such output is engineering evidence, not G2/G4/G6.
 - Every text-mode subprocess pins `encoding=` (Node CLIs emit UTF-8, and PowerShell scripts set `[Console]::OutputEncoding` to UTF-8). Non-ASCII PBIP paths must work. A source-scan test enforces this.
 - Attestation paths use built-in OS facilities, never optional third-party modules (for example `psutil`), and compare paths as physical files, never as case-sensitive strings.
 - Wrong-shaped but valid JSON must block, never crash. New readers of PBIR/TMDL/receipts need a malformed-input negative test.

@@ -102,8 +102,8 @@ def same_hue(first: str, second: str) -> bool:
 
 def is_diverging(low: str, high: str) -> bool:
     """Two ends with different meanings (red to blue), or an end in a status colour; not a light-to-dark ramp."""
-    if signal(low) != signal(high):
-        return True
+    if signal(low) != signal(high):  # gold to pale gold is a ramp, although only its strong end counts as amber
+        return {signal(low), signal(high)} != {None, "amber"} or not same_hue(low, high)
     return not (is_neutral(low, 0.06) or is_neutral(high, 0.06) or same_hue(low, high))
 
 

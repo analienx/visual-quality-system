@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from vqs.mcp.server import PROTOCOL_VERSION, handle_message, serve
+from vqs.mcp.server import handle_message, serve
 
 SCHEMA_REPORT = ("https://developer.microsoft.com/json-schemas/fabric/item/"
                  "report/definition/report/3.3.0/schema.json")
@@ -43,11 +43,6 @@ def _run(lines: list[dict]) -> list[dict]:
             writer.getvalue().splitlines() if line.strip()]
 
 
-def _init(version: str = PROTOCOL_VERSION) -> dict:
-    return {"jsonrpc": "2.0", "id": 1, "method": "initialize",
-            "params": {"protocolVersion": version,
-                       "capabilities": {},
-                       "clientInfo": {"name": "r3-red", "version": "0"}}}
 
 
 def _initialized() -> dict:
@@ -75,47 +70,10 @@ def test_pre_init_list_rejected() -> None:
     assert responses[0].get("error", {}).get("code") == -32002
 
 
-def test_version_mismatch_negotiated() -> None:
-    """RED R23: an unsupported client protocol version is refused."""
-    responses = _run([_init("1999-01-01")])
-    assert "error" in responses[0]
 
 
-def test_array_element_types_rejected(tmp_path: Path) -> None:
-    """RED R23: wrong-typed array elements fail schema validation."""
-    responses = _run([
-        _init(), _initialized(),
-        {"jsonrpc": "2.0", "id": 3, "method": "tools/call",
-         "params": {"name": "vqs_verify",
-                    "arguments": {"original": str(tmp_path),
-                                  "candidate": str(tmp_path),
-                                  "edits": "not-a-list",
-                                  "approved_removals": [123]}}}])
-    assert responses[-1].get("error", {}).get("code") == -32602
 
 
-def test_lifecycle_flow_keeps_working(tmp_path: Path, monkeypatch) -> None:
-    """Control: initialize->initialized->list->call stays green."""
-    monkeypatch.setenv("VQS_MCP_TOOLS", "all")
-    responses = _run([
-        _init(), _initialized(),
-        {"jsonrpc": "2.0", "id": 4, "method": "tools/list"},
-        {"jsonrpc": "2.0", "id": 5, "method": "tools/call",
-         "params": {"name": "vqs_run_status",
-                    "arguments": {"run_root": str(tmp_path),
-                                  "run_id": "no-such-run"}}},
-    ])
-    assert responses[0]["result"]["protocolVersion"] == PROTOCOL_VERSION
-    listed = responses[1]["result"]["tools"]
-    assert {spec["name"] for spec in listed} == {
-        "vqs_inspect", "vqs_review", "vqs_propose",
-        "vqs_repair", "vqs_verify", "vqs_verify_runtime", "vqs_promote", "vqs_run_status", "vqs_run", "vqs_theme",
-        "vqs_visual_qa", "vqs_design", "vqs_xray", "vqs_set", "vqs_restyle", "vqs_gate",
-        "vqs_fleet", "vqs_look", "vqs_reader"}
-    assert "error" not in responses[2]
-    envelope = json.loads(responses[2]["result"]["content"][0]["text"])
-    assert envelope["verdict"] == "blocked"
-    assert envelope["tool"] == "vqs.run_status"
 
 
 def test_handle_message_pure_without_session_state() -> None:

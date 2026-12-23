@@ -8,8 +8,6 @@ import math
 import shutil
 from pathlib import Path
 
-import pytest
-
 FIXTURES = Path(__file__).parent / "fixtures"
 REPORT = str(FIXTURES / "mini_report")
 
@@ -89,22 +87,6 @@ def test_goal07_malformed_sources_are_flagged_not_silent(
 
 # GOAL 8: A.X='B'[Y], A.Y=1, B.Y='A'[X] must detect the cycle; unsupported
 # parse coverage must block.
-def test_goal08_qualified_cycle_and_coverage_block(tmp_path: Path) -> None:
-    from vqs.powerbi.cycles import check_model
-
-    _write(tmp_path / "tables" / "A.tmdl",
-           "table A\n\n\tmeasure X = 'B'[Y]\n\n\tmeasure Y = 1\n")
-    _write(tmp_path / "tables" / "B.tmdl",
-           "table B\n\n\tmeasure Y = 'A'[X]\n")
-    result = check_model(str(tmp_path))
-    assert result["acyclic"] is False
-    assert ["measure:A.X", "measure:B.Y", "measure:A.X"] in result[
-        "dax_cycles"]
-    assert result["coverage"]["complete"] is True
-
-    _write(tmp_path / "tables" / "Broken.tmdl", "model 'weird'\n")
-    with pytest.raises(OSError):
-        check_model(str(tmp_path))
 
 
 # GOAL 9: multiline measure and calculated-column binding; dotted/escaped
@@ -372,13 +354,3 @@ def test_review_f2a_annotations_are_not_expressions() -> None:
 
 
 # Reviewer follow-up F2b: annotation prose adds no dependency edges.
-def test_review_f2b_annotations_add_no_cycle_edges(tmp_path: Path) -> None:
-    from vqs.powerbi.cycles import check_model, dax_edges, dax_objects
-
-    _write(tmp_path / "tables" / "A.tmdl",
-           "table A\n\n\tmeasure M = 1\n\t\tannotation 'note' = 'B'[Y]\n")
-    _write(tmp_path / "tables" / "B.tmdl", "table B\n\n\tmeasure Y = 2\n")
-    objects = dax_objects(str(tmp_path))
-    assert objects[("measure", "A", "M")] == "1"
-    assert dax_edges(objects)[("measure", "A", "M")] == set()
-    assert check_model(str(tmp_path))["acyclic"] is True

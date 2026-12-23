@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from vqs import gate, meaning
+from vqs import colours, gate, meaning
 from vqs.mcp.server import INSTRUCTIONS, _dispatch
 from vqs.repair.decisions import ANSWERS_SCHEMA
 
@@ -63,6 +63,39 @@ def test_scale_must_agree_with_the_text(pair):
     assert _rules(meaning.compare(base, head)) == (["scale_contradicts_text"], [])
     _edit(head, MAP, ("darker = higher", "lighter = higher"))  # the text was corrected with it
     assert _rules(meaning.compare(base, head)) == ([], ["scale_reversed"])
+
+
+def _page_goes_dark(monkeypatch, head):
+    real = colours.tokens
+    monkeypatch.setattr(colours, "tokens", lambda r: {**real(r), "background": "#111C2E" if Path(r) == head else "#FFFFFF"})
+
+
+def test_scale_that_turns_with_dark_mode_is_only_a_note(pair, monkeypatch):
+    base, head = pair
+    for report in pair:
+        _edit(report, MAP, ("darker = higher", "sales"))
+    _edit(head, MAP, ("#DCE8FC", "#TMP"), ("#1F56BB", "#DCE8FC"), ("#TMP", "#1F56BB"))
+    assert gate.run(str(head), baseline=base, style_only=True)["verdict"] == "fail"  # same page colour: really reversed
+    _page_goes_dark(monkeypatch, head)
+    result = gate.run(str(head), baseline=base, style_only=True)
+    assert result["verdict"] == "pass" and any("like the page background" in n for n in result["meaning"]["notes"])
+
+
+def test_gold_ramp_is_one_colour_but_red_to_pale_red_is_a_signal():
+    assert not colours.is_diverging("#BFA154", "#F8E5B9") and not colours.is_diverging("#F8E5B9", "#BFA154")
+    assert colours.is_diverging("#D64550", "#F7DCDE") and colours.is_diverging("#BFA154", "#1F56BB")
+
+
+@pytest.mark.parametrize("ground,rules", [("#1C3050", []), ("#5A0000", ["background_became_colour"]),
+                                          ("#A8E6A0", ["background_became_colour"])])
+def test_dark_navy_is_a_surface_but_dark_red_is_not(pair, ground, rules):
+    for report, colour in zip(pair, ("#F3F4F6", ground)):
+        path = next(report.rglob("pages/*/page.json"))
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        doc.setdefault("objects", {})["background"] = [
+            {"properties": {"color": {"solid": {"color": {"expr": {"Literal": {"Value": f"'{colour}'"}}}}}}}]
+        path.write_text(json.dumps(doc), encoding="utf-8")
+    assert [r for r in _rules(meaning.compare(*pair))[0] if "background" in r] == rules
 
 
 def test_red_rule_on_a_dark_row_is_unreadable(pair):

@@ -100,9 +100,7 @@ def test_container_title_typography_detects_mixed_default_declarations(
         {"cohort": "card/vco.title.fontSize", "page": "P1", "value": None,
          "visual": "cardy"},
     ]
-    finding = next(x for x in run_check(
-        facts, tmp_path / "gate", run_id="container-title",
-        config={"design_profile": {"policies": {
+    finding = next(x for x in run_check(facts, config={"design_profile": {"policies": {
             "peer_typography_consistency": True}}})["findings"]
         if x["check"] == "typography.format_declaration_consistency")
     # The design rule remains evidence-unknown; the pipeline's fail-closed
@@ -166,7 +164,7 @@ def test_measured_readings_evaluate_through_run_check(
     from vqs.pipeline import run_check
     facts = measure_report(REPORT, MODEL)
     facts["rules"].pop("typography.format_declaration_consistency")
-    result = run_check(facts, tmp_path, run_id="emitter-shape")
+    result = run_check(facts)
     assert result["verdict"] == "pass", result["findings"]
     by_check = {item["check"]: item for item in result["findings"]}
     contrast = by_check["typography.text_contrast"]

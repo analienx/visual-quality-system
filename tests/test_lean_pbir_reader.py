@@ -8,8 +8,33 @@ from pathlib import Path
 
 import pytest
 
-from tests.test_visual_qa_benchmark import _make_defective_spacing_report
+from tests.helpers.small_report import _make_pbip
 from vqs.pbir import read_report_files
+
+
+def _make_defective_spacing_report(tmp_path: Path) -> Path:
+    report = _make_pbip(tmp_path, pages=("p1", "p2", "p3"))
+    p1_visuals = report / "definition" / "pages" / "p1" / "visuals"
+    (p1_visuals / "v1" / "visual.json").unlink()
+    (p1_visuals / "v1").rmdir()
+    specs = [
+        ("c1", "card", 20, 20, 180, 100),
+        ("c2", "card", 204, 20, 180, 112),  # 4px tight gutter + 12px height drift
+        ("c3", "card", 440, 20, 180, 100),  # 56px uneven gutter (anchor right=620)
+        ("ch1", "clusteredColumnChart", 24, 150, 596, 300),  # 4px left-edge drift from c1 (x=20)
+    ]
+    for vid, vtype, x, y, w, h in specs:
+        vdir = p1_visuals / vid
+        vdir.mkdir(parents=True, exist_ok=True)
+        (vdir / "visual.json").write_text(json.dumps({
+            "$schema": "https://developer.microsoft.com/json-schemas/fabric/item/report/definition/visualContainer/2.7.0/schema.json",
+            "name": vid,
+            "position": {"x": x, "y": y, "width": w, "height": h, "z": 1},
+            "visual": {"visualType": vtype, "objects": {}, "visualContainerObjects": {}},
+        }), encoding="utf-8")
+    return report
+
+
 
 
 @pytest.mark.parametrize("legacy", [False, True])

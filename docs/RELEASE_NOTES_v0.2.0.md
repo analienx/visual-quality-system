@@ -217,7 +217,7 @@ corrections do not rebuild or replace these artifacts or move the release tag.
 
 ## Further reading
 
-[Quickstart](QUICKSTART.md) · [CLI reference](CLI.md) ·
+[Quickstart](https://github.com/analienx/visual-quality-system/blob/v0.10.0/docs/QUICKSTART.md) · [CLI reference](CLI.md) ·
 [User guide](USER_GUIDE.md) · [Capabilities and limits](CAPABILITIES.md) ·
 [Owner decisions and the PR gate](OWNER_DECISIONS_AND_PR_GATE.md) ·
 [Acceptance matrix](ACCEPTANCE_MATRIX.md) ·

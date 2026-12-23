@@ -9,7 +9,6 @@ erasing a bad actual. Original fields/units/categories preserved.
 """
 import json
 import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -208,46 +207,8 @@ def test_fields_units_preserved(tmp_path: Path) -> None:
         assert binding["kind"] == "Measure"
 
 
-@needs_vqs
-def test_installed_measure_check_dangling_fails(tmp_path: Path) -> None:
-    """Installed headline: measure -> check exits 1 on same-alias dangle."""
-    report = _write_report(tmp_path / "r", {"P1": {
-        "v1": {"Values": [_measure_projection("Value", "T", "Good")]},
-        "v2": {"Values": [_measure_projection("Value", "T", "Missing")]}}})
-    model = _model(tmp_path / "m")
-    facts_file = tmp_path / "facts.json"
-    measured = subprocess.run(
-        [VQS_BIN, "measure", str(report), "--model", str(model),
-         "--out", str(facts_file)],
-        capture_output=True, text=True, timeout=180, check=False)
-    assert measured.returncode == 0, measured.stderr + measured.stdout
-    checked = subprocess.run(
-        [VQS_BIN, "check", str(facts_file), "--run-root",
-         str(tmp_path / "runs"), "--run-id", "r6-e01-dangle"],
-        capture_output=True, text=True, timeout=180, check=False)
-    assert checked.returncode == 1, checked.stderr + checked.stdout
-    assert "missing_dimension_or_measure" in checked.stdout
 
 
-@needs_vqs
-def test_installed_measure_check_unsupported_blocks(tmp_path: Path) -> None:
-    """Installed headline: measure -> check exits 2 on unknown shape."""
-    report = _write_report(tmp_path / "r", {"P1": {
-        "v1": {"Values": [_measure_projection("Value", "T", "Good")]},
-        "v2": {"Values": [_unsupported_projection("Value")]}}})
-    model = _model(tmp_path / "m")
-    facts_file = tmp_path / "facts.json"
-    measured = subprocess.run(
-        [VQS_BIN, "measure", str(report), "--model", str(model),
-         "--out", str(facts_file)],
-        capture_output=True, text=True, timeout=180, check=False)
-    assert measured.returncode == 0, measured.stderr + measured.stdout
-    checked = subprocess.run(
-        [VQS_BIN, "check", str(facts_file), "--run-root",
-         str(tmp_path / "runs"), "--run-id", "r6-e01-unknown"],
-        capture_output=True, text=True, timeout=180, check=False)
-    assert checked.returncode == 2, checked.stderr + checked.stdout
-    assert "binding_expression_unsupported" in checked.stdout
 
 
 def test_non_dict_projection_keeps_scoped_diagnostic(

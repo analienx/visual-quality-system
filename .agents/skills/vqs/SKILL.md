@@ -1,20 +1,20 @@
 ---
 name: vqs
-description: Work in the VQS repository, or use VQS on Power BI reports (restyle, brand colours, dark mode, polish, look like another report, compare before and after, gate a pull request). Points to the user skill and adds the rules for VQS-owned repair runs, evidence and promotion.
+description: Work in the VQS repository, or use VQS on Power BI reports (restyle, brand colours, dark mode, polish, look like another report, compare before and after, gate a pull request). Points to the user skill and adds the rules for changing VQS.
 ---
 
 # VQS in this repository
 
 **To use VQS on a report, read [`vqs/agent_skill/SKILL.md`](../../../vqs/agent_skill/SKILL.md) first.** It is the skill that ships with the package and that `vqs agents-md FOLDER` installs for Claude Code and Codex: which command for which request, the order of steps, how to read results, what to look for in the pictures. Do not run `vqs agents-md` on this repository itself.
 
-The rest of this file adds the rules for changing VQS and for its evidence-sealed repair workflow (`vqs run --mode review|propose|repair --scope static|desktop|release`, `vqs doctor`). Details: `docs/CLI.md`, `docs/JOURNEY.md`, `docs/ACCEPTANCE_MATRIX.md`.
+The rest of this file adds the rules for changing VQS. Commands: `docs/CLI.md`. Gates: `docs/ACCEPTANCE_MATRIX.md`.
 
 ## Using `vqs xray` alongside visual review
 
 - Inspect rendered Power BI Desktop pages first so visual hierarchy, storytelling, palette meaning, and readability drive your edits. Pair that visual review with `vqs xray` to catch cross-page PBIR inconsistencies across large reports.
-- `vqs xray` and `vqs spacing-audit` inspect static PBIR/TMDL metadata only. They cannot see rendered text clipping, aesthetic hierarchy, chart-type fitness, or live DAX values.
+- `vqs xray` inspects static PBIR/TMDL metadata only. It cannot see rendered text clipping, aesthetic hierarchy, chart-type fitness, or live DAX values.
 - `NO STATIC ALERTS` means no detected static anomalies; it never means a report is well-designed or accepted. Never skip baseline Desktop screenshots or stop improving a report solely because static counts dropped.
-- For creative or cross-page visual authoring, edit PBIR using official `powerbi-report-author` schemas rather than forcing broad design changes through VQS's narrow geometry repair solver, then use `vqs xray --baseline` and `vqs gate --baseline` to verify changed pages and regressions.
+- For creative or cross-page visual authoring, edit PBIR using official `powerbi-report-author` schemas then use `vqs xray --baseline` and `vqs gate --baseline` to verify changed pages and regressions.
 
 ## Mandatory Microsoft report skill before editing report content
 
@@ -30,30 +30,20 @@ Use `powerbi-report-author catalog`, `formatting`, `expr`, `theme` and `validate
 
 ## Division of responsibility
 
-| Layer | Authoritative owner |
+| Layer | Owner |
 | --- | --- |
-| Design advice and PBIR metadata | Official Microsoft `powerbi-report-cli` skill / authoring CLI |
-| Semantic model inspection, live DAX, same-question regression | Microsoft Modeling MCP |
-| Facts, deterministic quality rules, static X-ray, independent review, acceptance | VQS |
-| Safe candidate planning and bounded repair | VQS typed preconditioned candidate-only engine |
-| Candidate Desktop identity, data/render binding, sealing | VQS coordinator; ONE Desktop lifecycle |
-| Promotion and rollback | VQS owner-controlled promotion, never implicit |
+| Design advice and PBIR metadata | Microsoft's `powerbi-report-cli` skill and authoring CLI |
+| New look, consistency, checking a change | VQS |
+| How a page looks | a person or an agent that opens the pictures |
+| Replacing an original report, publishing, merging | the owner |
 
-Microsoft skill guidance is an authoring reference, not proof of VQS acceptance. Structural validation does not certify data answers, rendered appearance, reviewer independence, or an approvable release.
+Structural validation does not certify data answers or appearance.
 
-For **standalone** report authoring outside an active VQS run, follow the official authoring reference and its `powerbi-report-author` preview path. For **VQS-owned** disposable candidate runs, do NOT independently open/reload/capture through a second preview controller: VQS currently owns the isolated Bridge open -> PID/path/source lease -> reload -> screenshot lifecycle. The unified preview-port replacement is tracked in issue #32; until independently verified, preserve the safe single-host route rather than claiming the two tools are interchangeable.
+## Safety
 
-## Safety and acceptance
-
-- Source facts before pixel loops: `vqs xray` / `vqs measure` / `vqs cycles` / `vqs check` as appropriate. One-command `vqs run` is preferred for sealed coordinator runs.
-- Default to review/read-only, proposal/no source write, or isolated candidate repair. Never write the original or a model in a report-only repair; never use `pbir.tools` or arbitrary TMDL fallback.
-- Preserve page filters, interactions, units, roles, categories and meaningful design unless an authorized plan explicitly changes them. Exact source preconditions, typed operations, sealed diffs and model SHA must hold.
-- Model facts/answers use Modeling MCP. Unsupported non-empty filter/period/RLS scopes stay **BLOCKED** until implemented.
-- Before/after screenshots must belong to the exact candidate report, Desktop PID, source digest, page and data context. Render identity does not establish pixel-to-PBIR coordinate calibration.
-- User-owned Desktop instances with unsaved work are never driven. A VQS-owned disposable instance has a separately evidenced ownership/save-state policy.
-- After structural validation, independently review each affected page and neighboring visuals, answer regression if configured, and record fixed/remaining/new findings. The fixer cannot self-approve.
-- No silent publish, release, merged PR or owner promotion; no report acceptance from a successful repair stage or a `no_static_alerts` X-ray. Missing trusted reviewer authority keeps release **BLOCKED**.
-- Keep renders, raw evidence, model caches, customer files, tokens and temporary run data out of public Git commits.
-
-Compatibility/skill freshness issue: https://github.com/analienx/visual-quality-system/issues/32
-Core live usability acceptance: https://github.com/analienx/visual-quality-system/issues/22
+- Never write the original report or a model. Work on a copy.
+- Keep filters, interactions, units, roles, categories and meaningful design unless the task changes them.
+- Never drive a Power BI Desktop window you did not open.
+- Look at each affected page and its neighbours after an edit. The author never approves its own work.
+- No publishing, merging or replacing without the owner's request. `no_static_alerts` is not an acceptance.
+- Keep pictures, evidence, model caches, customer files, tokens and temporary data out of public Git commits.

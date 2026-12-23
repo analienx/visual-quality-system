@@ -1107,42 +1107,8 @@ def _load_tmdl_measure_formats(report_path: Path) -> dict[str, str]:
     return formats
 
 
-def _read_composition(report_path: Path) -> list[dict[str, Any]]:
-    """One invocation-local PBIR composition read; not a persistent cache."""
-    from ..pbir import read_report_files
-    from .composition import composition_facts
-
-    return composition_facts(read_report_files(report_path))
 
 
-def audit_report_spacing(
-    report: str | Path,
-    *,
-    policy: Mapping[str, Any] | None = None,
-    data_bounds: Mapping[tuple[str, str], Mapping[str, float]] | None = None,
-    measure_formats: Mapping[str, str] | None = None,
-) -> dict[str, Any]:
-    """Read PBIR report files and run the full deterministic G0 spacing/fidelity audit.
-
-    Automatically loads TMDL measure format strings from the declared sibling
-    semantic model when ``measure_formats`` is not explicitly supplied, and
-    reports explicit ``fidelity_coverage`` so unchecked DAX bounds are never
-    silently omitted.
-    """
-    from ..pbir import source_digest
-
-    report_path = Path(report)
-    before_digest = source_digest(report_path)
-    pages = _read_composition(report_path)
-    local_formats = (_load_tmdl_measure_formats(report_path)
-                     if measure_formats is None else {})
-    after_digest = source_digest(report_path)
-    if after_digest != before_digest:
-        raise ValueError("report changed during spacing audit")
-    return _audit_composition(
-        pages, before_digest, local_formats, policy=policy,
-        data_bounds=data_bounds, measure_formats=measure_formats,
-    )
 
 
 def _audit_composition(

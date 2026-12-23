@@ -75,7 +75,7 @@ def test_pipeline_runs_layout_and_label_rules(tmp_path: Path) -> None:
         "chart.map_location_labels": {"maps": [
             {"page": "P1", "visual": "m", "labels_shown": True,
              "heatmap": False}]}}}
-    result = run_check(facts, tmp_path, run_id="layout-pipeline")
+    result = run_check(facts)
     assert result["verdict"] == "pass"
     assert {f["check"] for f in result["findings"]} == {
         "layout.no_visual_overlap", "chart.map_location_labels"}

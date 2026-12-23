@@ -9,7 +9,6 @@ measures and calculated columns.
 from pathlib import Path
 
 from vqs.data.tmdl import check_bindings, extract_objects, inventory_model
-from vqs.powerbi.cycles import check_model
 
 
 def _model(root: Path, files: dict[str, str]) -> str:
@@ -39,15 +38,6 @@ def test_f11_apostrophe_escaping_control() -> None:
     assert extracted["tables"]["T"]["measures"] == {"O'Brien": "[X]"}
 
 
-def test_f11_quoted_equals_cycle_found(tmp_path: Path) -> None:
-    """RED: the return edge of Y=[A=B] must close the cycle."""
-    model = _model(tmp_path, {"tables/T.tmdl":
-                              "table T\n"
-                              "\tmeasure 'A=B' = [Y]\n"
-                              "\tmeasure Y = [A=B]\n"})
-    result = check_model(model)
-    assert result["acyclic"] is False
-    assert result["dax_cycles"] != []
 
 
 def test_f11_quoted_equals_binding_resolves(tmp_path: Path) -> None:

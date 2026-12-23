@@ -27,7 +27,6 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -266,8 +265,7 @@ def evaluate(report: str, model: str | None = None,
         return {"status": "blocked", "report": report, "items": [],
                 "reason": "; ".join(inspected["blocked_reasons"]) or "inspect blocked"}
     facts = merge_review_facts(inspected["facts"], config)
-    with tempfile.TemporaryDirectory(prefix="vqs-gate-") as runs:
-        reviewed = review_report(facts=facts, config=config, run_root=runs)
+    reviewed = review_report(facts, config)
     findings = reviewed.get("findings") or []
     if reviewed["verdict"] == "blocked" and not findings:
         # A review refused before producing findings proves nothing:
@@ -751,8 +749,8 @@ def _meaning(head: str, model: str | None, head_eval: dict[str, Any], base: str,
 
     found = compare_meaning(base_eval["report"], head_eval["report"],
                             resolve_project_input(base, None)[1], resolve_project_input(head, model)[1])
-    # Units and decimals are styling: worth a note, but never a style-only failure.
-    kept = [n for n in found["notes"] if not style_only or n["rule"] == "number_format_changed"]
+    # Units, decimals and a scale that turns with dark mode are styling: worth a note, never a style-only failure.
+    kept = [n for n in found["notes"] if not style_only or n["rule"] in ("number_format_changed", "scale_turned_with_page")]
     failing = found["problems"] + [n for n in found["notes"] if n not in kept]
     head_eval["items"] += [{
         "subject": ":".join(filter(None, (f"meaning.{f['rule']}", f["page"], f["visual"]))),

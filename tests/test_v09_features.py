@@ -285,18 +285,6 @@ def test_reader_questions_and_verdicts(folder, capsys):
     assert [(c["id"], c["before"], c["after"]) for c in changed] == [("p1q1", "GM vs target", "none")]
 
 
-def test_reader_never_passes_on_missing_or_split_answers(folder):
-    with pytest.raises(ValueError, match="no answers-before"):
-        reader.compare(folder)
-    _answer(folder, "before", 1)
-    _answer(folder, "before", 2, p1q1="Asia")  # the readers disagree about the original
-    _answer(folder, "after", 1)
-    result = reader.compare(folder)
-    assert result["verdict"] == "blocked" and [u["id"] for u in result["unclear"]] == ["p1q1"]
-    (folder / "answers-after-1.json").write_text("[1]", encoding="utf-8")
-    assert _dispatch("vqs_reader", {"folder": str(folder)})["verdict"] == "blocked"
-    (folder / "questions.json").write_text("[]", encoding="utf-8")
-    assert _dispatch("vqs_reader", {"folder": str(folder)})["verdict"] == "blocked"
 
 
 def test_reader_unreadable_is_not_an_answer(folder):

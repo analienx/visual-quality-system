@@ -1,17 +1,11 @@
 """Tests for WP-52 deterministic spacing, grid, design-system drift, and source-fidelity audit."""
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import pytest
 
-from vqs.visual.spacing_audit import (
-    POLICY_SCHEMA,
-    SCHEMA,
-    audit_report_spacing,
-    audit_spacing,
-)
+from vqs.visual.spacing_audit import POLICY_SCHEMA, SCHEMA, audit_spacing
 
 
 def _visual(
@@ -180,60 +174,6 @@ def test_detects_source_fidelity_axis_clip_currency_and_stale_year():
     assert by_subtype["title_filter_year_mismatch"]["severity"] == "review"
 
 
-def test_audit_report_spacing_reads_pbir_and_extracts_padding_axis_and_filters(tmp_path: Path):
-    report = tmp_path / "Demo.Report"
-    (report / "definition").mkdir(parents=True)
-    (report / "definition.pbir").write_text(json.dumps({"version": "4.0", "datasetReference": {}}), encoding="utf-8")
-    (report / "definition" / "version.json").write_text(json.dumps({
-        "$schema": "https://developer.microsoft.com/json-schemas/fabric/item/report/definition/versionMetadata/1.0.0/schema.json",
-        "version": "2.0.0",
-    }), encoding="utf-8")
-    (report / "definition" / "report.json").write_text(json.dumps({
-        "$schema": "https://developer.microsoft.com/json-schemas/fabric/item/report/definition/report/3.3.0/schema.json",
-    }), encoding="utf-8")
-    pages_dir = report / "definition" / "pages"
-    pages_dir.mkdir(parents=True)
-    (pages_dir / "pages.json").write_text(json.dumps({
-        "$schema": "https://developer.microsoft.com/json-schemas/fabric/item/report/definition/pagesMetadata/1.0.0/schema.json",
-        "pageOrder": ["p1"],
-    }), encoding="utf-8")
-    p1 = pages_dir / "p1"
-    (p1 / "visuals" / "v1").mkdir(parents=True)
-    (p1 / "page.json").write_text(json.dumps({
-        "$schema": "https://developer.microsoft.com/json-schemas/fabric/item/report/definition/page/2.0.0/schema.json",
-        "name": "p1", "displayName": "Overview", "width": 1280, "height": 720,
-    }), encoding="utf-8")
-    (p1 / "visuals" / "v1" / "visual.json").write_text(json.dumps({
-        "$schema": "https://developer.microsoft.com/json-schemas/fabric/item/report/definition/visualContainer/2.7.0/schema.json",
-        "name": "v1",
-        "position": {"x": 20, "y": 20, "width": 500, "height": 300, "z": 1},
-        "filterConfig": {"filters": [{"filter": {"Where": [{"Condition": {"Literal": {"Value": "'2025'"}}}]}}]},
-        "visual": {
-            "visualType": "clusteredColumnChart",
-            "query": {"queryState": {"Y": {"projections": [{
-                "field": {"Measure": {"Expression": {"SourceRef": {"Entity": "Sales"}}, "Property": "Rev"}},
-            }]}}},
-            "objects": {"valueAxis": [{"properties": {"end": {"expr": {"Literal": {"Value": "100D"}}}}}]},
-            "visualContainerObjects": {
-                "title": [{"properties": {"text": {"expr": {"Literal": {"Value": "'2024 Sales (EUR)'"}}}}}],
-                "border": [{"properties": {"show": {"expr": {"Literal": {"Value": "true"}}}}}],
-                "padding": [{"properties": {"left": {"expr": {"Literal": {"Value": "0D"}}}}}],
-            },
-        },
-    }), encoding="utf-8")
-    res = audit_report_spacing(
-        report,
-        data_bounds={("p1", "v1"): {"min": 0.0, "max": 180.0}},
-        measure_formats={"Sales.Rev": "$#,0"},
-    )
-    subtypes = {f["subtype"] for f in res["findings"]}
-    assert {"zero_framed_padding", "axis_range_clips_data", "title_format_unit_mismatch", "title_filter_year_mismatch"} <= subtypes
-    assert res["fidelity_coverage"]["data_bounds_supplied"] is True
-    assert res["fidelity_coverage"]["measure_formats_source"] == "explicit"
-
-    # F05: without data_bounds, unchecked_fidelity_rules explicitly lists axis_range_clips_data!
-    res_no_bounds = audit_report_spacing(report)
-    assert "axis_range_clips_data" in res_no_bounds["fidelity_coverage"]["unchecked_fidelity_rules"]
 
 
 def test_f08_vertical_gutters_and_filter_exclusion_year_semantics(tmp_path: Path):

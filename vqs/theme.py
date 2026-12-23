@@ -26,7 +26,6 @@ THEME_SCHEMA = (
     "https://raw.githubusercontent.com/microsoft/powerbi-desktop-samples/"
     "main/Report%20Theme%20JSON%20Schema/reportThemeSchema-2.159.json"
 )
-HEX_RE = re.compile(r"#(?:[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8}|[0-9A-Fa-f]{3})\b")
 HEX_FULL = re.compile(r"#(?:[0-9A-Fa-f]{6})")
 
 REQUIRED_ROLES: tuple[str, ...] = (
@@ -139,7 +138,6 @@ CHART_TYPES = SUPPORTED_TYPES - SLICER_TYPES - CARD_TYPES - TABLE_TYPES - {
     "textbox", "shape", "basicShape", "image", "button", "actionButton",
     "azureMap", "map", "filledMap", "shapeMap",
 }
-MAP_TYPES = frozenset({"azureMap", "map", "filledMap", "shapeMap"})
 
 
 class ThemeError(ValueError):
@@ -273,8 +271,7 @@ def load_palette(mode: str, palette_path: Path | None,
         raise ThemeError("palette dataColors must be >=8 #RRGGBB hex strings")
     palette["dataColors"] = [_norm_hex(str(item)) for item in colors]
     # New approved presets must pass the categorical perceptual screen when
-    # loaded, not only in test fixtures. Legacy palettes retain compatibility;
-    # arbitrary imported customer palettes are analyzed via vqs premium.
+    # loaded, not only in test fixtures. Legacy palettes retain compatibility.
     if preset in PALETTE_PRESETS[4:] and palette_path is None:
         weaknesses = categorical_series_findings(palette["dataColors"][:8])
         if weaknesses:
@@ -645,8 +642,6 @@ def _extract_hex(value: str) -> str | None:
     return None
 
 
-def _is_full_hex(text: str) -> bool:
-    return bool(re.fullmatch(r"#[0-9A-Fa-f]{6}", text.strip()))
 
 
 def _repr_value(old: str, new_hex: str) -> str:

@@ -18,7 +18,6 @@ preserved.
 from __future__ import annotations
 
 import hashlib
-import json
 import struct
 import zlib
 from fractions import Fraction
@@ -31,12 +30,6 @@ _SIGNATURE = 48
 _PERIOD = 6
 _SCALED_PERIOD = 12  # Desktop Bridge's 2x screenshot uses 6px dashes / 6px spaces
 
-SUPPORTED_CANVAS_METHODS = frozenset({
-    "desktop-dotted-page-boundary-v1",
-    "desktop-pillarboxed-dotted-boundary-v1",
-    "desktop-framed-canvas-boundary-v1",
-    "desktop-measured-canvas-boundary-v1",
-})
 
 
 class CanvasUnproven(ValueError):
@@ -79,27 +72,6 @@ def verify_canvas_scale(
         f"cannot uniformly map to {pbir_w}x{pbir_h}")
 
 
-def verify_direct_canvas(calibration: object, canvas: tuple[int, int],
-                         pixels: tuple[int, int]) -> str | None:
-    """Recognize the Bridge's measured full-page PNG, not a guessed crop."""
-    if not isinstance(calibration, dict) or calibration.get("method") != "bridge-viewport-measured":
-        return None
-    from ..capture import _parse_viewport
-    from ..evidence import check_calibration
-
-    viewport = _parse_viewport(calibration.get("viewport"))
-    if (calibration.get("geometry_calibration", "proven") != "proven"
-            or (calibration.get("canvas_width"), calibration.get("canvas_height")) != canvas
-            or calibration.get("viewport_device_pixels") != list(pixels)
-            or viewport is None or viewport[:2] != pixels
-            or check_calibration(calibration, pixels)):
-        raise CanvasUnproven("inconsistent Bridge full-canvas calibration")
-    sx, sy, _ = verify_canvas_scale(*pixels, *canvas)
-    if (sx != sy or sx != viewport[2]
-            or calibration.get("viewport_dpr") != str(sx)
-            or calibration.get("effective_scale") != str(sx)):
-        raise CanvasUnproven("Bridge canvas DPR does not match decoded pixels")
-    return str(sx)
 
 
 def _pixel(raw: bytes, offset: int, channels: int) -> tuple[int, int, int]:
@@ -737,29 +709,3 @@ def crop_canvas(source: Path, target: Path,
     }
 
 
-def extract_report_canvases(renders: Path, pages: list[str],
-                           canvas: tuple[int, int] | dict[str, tuple[int, int]]) -> dict[str, Any]:
-    """Build private clean page images; partial proofs never become a PASS."""
-    results: dict[str, Any] = {}
-    for page in pages:
-        if (not page or page.startswith(".")
-                or any(char in page for char in ("/", "\\", ":"))):
-            raise CanvasUnproven("unsafe page filename")
-        source = renders / f"{page}.png"
-        target = renders / f"canvas-{page}.png"
-        try:
-            page_canvas = canvas[page] if isinstance(canvas, dict) else canvas
-            results[page] = crop_canvas(
-                source, target, locate_desktop_canvas(source, page_canvas))
-        except (CanvasUnproven, OSError, ValueError, KeyError) as exc:
-            results[page] = {
-                "status": "blocked", "reason": str(exc),
-            }
-    status = ("complete" if all(
-        v.get("status") == "measured" for v in results.values())
-              and len(results) == len(pages) and bool(pages)
-              else "blocked")
-    proof = {"status": status, "page_count": len(pages), "pages": results}
-    (renders / "canvas-evidence.json").write_text(
-        json.dumps(proof, indent=2), encoding="utf-8")
-    return proof

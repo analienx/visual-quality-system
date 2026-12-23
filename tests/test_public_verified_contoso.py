@@ -11,7 +11,6 @@ import zipfile
 from pathlib import Path
 
 from vqs.evidence import png_size
-from vqs.pbir import report_context, source_digest
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = ROOT / "examples" / "contoso-retail-verified"
@@ -29,25 +28,6 @@ PAGES = {
 }
 
 
-def test_verified_contoso_public_pbip_is_a_distinct_exact_source_revision():
-    assert (EXAMPLE / "Contoso Retail.pbip").is_file()
-    assert source_digest(EXAMPLE / "Contoso Retail.Report") == SHA_NORMALIZED
-    assert META["normalized_source_sha256"] == SHA_NORMALIZED
-    assert META["exact_tested_source_sha256"] == SHA_EXACT_NATIVE
-    assert META["exact_tested_source_sha256"] != META["normalized_source_sha256"]
-    assert META["source_normalization_changes"] == [
-        "Contoso Retail.Report/definition.pbir", "Contoso Retail.pbip"
-    ]
-    ctx = report_context(EXAMPLE / "Contoso Retail.Report")
-    assert {p["id"] for p in ctx["pages"]} == set(PAGES.values())
-    assert len(ctx["pages"]) == 5
-    assert sum(len(p["visuals"]) for p in ctx["pages"]) == 54
-    assert all(tuple(p["canvas"]) == (1280, 720) for p in ctx["pages"])
-    assert META["native_capture"]["page_count"] == len(PAGES) == 5
-    assert META["normalization_validation"]["microsoft_report_author"] == {
-        "errors": 0, "warnings": 0, "status": "succeeded"
-    }
-    assert META["owner_G6"] is False and META["distinct_human_review"] is False
 
 
 def test_native_archive_contains_the_same_model_and_only_schema_metadata_differs():

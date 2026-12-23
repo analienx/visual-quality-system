@@ -873,23 +873,6 @@ def synthesize_plan(findings: Any, facts: Any, *,
     return result
 
 
-def build_plan(operations: list[dict], all_pages: list[str], *,
-               source_run_id: str | None, source_sha256: str | None,
-               facts_sha256: str | None,
-               finding_checks: list[str]) -> dict[str, Any]:
-    """A plan document for already-bound operations (owner answers)."""
-    targets = sorted({target for op in operations
-                      for target in op.get("writes", [])})
-    pages = sorted({page for op in operations
-                    for page in affected_pages(op, all_pages)["pages"]})
-    return {"schema_version": PLAN_SCHEMA_VERSION,
-            "source_run_id": source_run_id,
-            "source_sha256": source_sha256,
-            "facts_sha256": facts_sha256,
-            "operations": [dict(op) for op in operations],
-            "write_targets": targets, "rollback": _ROLLBACK_RECIPE,
-            "affected_pages": pages,
-            "finding_checks": sorted(set(finding_checks))}
 
 
 def _synthesize(findings: Any, facts: Any, *,

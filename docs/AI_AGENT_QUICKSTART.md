@@ -4,7 +4,7 @@ You describe the result in plain words. The agent runs VQS, and VQS makes the ex
 
 **Why not just let the agent edit the files?** On a small report it can. On a large one it has to read or script its way through hundreds of files. VQS handles all pages in one call, does it the same way every time, and checks the result independently of the agent.
 
-**On this page:** [Set up](#1-set-up-once) · [What to ask](#2-what-to-ask) · [What the agent does](#3-what-the-agent-does) · [Large reports](#4-large-reports) · [What to check yourself](#5-what-to-check-yourself) · [What it costs](#6-what-it-costs) · [Advanced repair](#7-advanced-sealed-candidate-repair)
+**On this page:** [Set up](#1-set-up-once) · [What to ask](#2-what-to-ask) · [What the agent does](#3-what-the-agent-does) · [Large reports](#4-large-reports) · [What to check yourself](#5-what-to-check-yourself) · [What it costs](#6-what-it-costs)
 
 <a id="1-install-the-local-vqs-engine-once"></a>
 
@@ -102,7 +102,7 @@ This is where VQS helps an agent most. On a 150-page report the page files are a
 - Open the copy in Power BI Desktop and click through it. Neither VQS nor the agent is an approval.
 - Read every `CHECK` line. It marks a place where colours and text may disagree.
 - Exit code `2` or `blocked` means "could not be checked", never "fine".
-- A gate finding is excused only by the report's owner, not by the agent. See [owner decisions](OWNER_DECISIONS_AND_PR_GATE.md).
+- A gate finding is excused only by the report's owner, not by the agent. See [accept a deliberate change](OWNER_DECISIONS_AND_PR_GATE.md#owner-decisions).
 
 **Privacy:** VQS works locally, but your agent sends what it reads, including page pictures, to its provider. Allow that only for data you may share.
 
@@ -120,8 +120,4 @@ One trial, one run each: Claude Sonnet put the 50-page test report in dark mode 
 
 `vqs gate` found all 10 map faults; the agent without VQS did not report them. Neither agent was allowed to render pages; we rendered one page of each layout afterwards. Some of the other agent's commands were refused by the test's permission rules, which cost it extra steps. On small reports, earlier trials showed little or no saving.
 
-## 7. Advanced: sealed candidate repair
-
-For work that needs recorded owner decisions, sealed evidence or an independent reviewer, there is a slower route: `vqs_run` with `mode=repair`, or `vqs run --mode repair` in a terminal. It repairs a disposable candidate, never the original, and reports what is fixed, blocked or waiting for the owner. Its tools (`vqs_inspect`, `vqs_review`, `vqs_propose`, `vqs_repair`, `vqs_verify` and others) answer by name; set the environment variable `VQS_MCP_TOOLS=all` in the server configuration to list them.
-
-[Advanced workflows, prompts and safety rules](ADVANCED_WORKFLOWS.md) · [How the auto-fix architecture works](AGENT_AUTOFIX_ARCHITECTURE.md) · [Every command](CLI.md)
+[Every command](CLI.md) · [What VQS can and cannot do](CAPABILITIES.md) · [User guide](USER_GUIDE.md)

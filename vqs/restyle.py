@@ -147,7 +147,9 @@ def _keep_scale_direction(cand_report: Path, changes: list[dict[str, Any]], pale
             base, stop = re.split(r"/linearGradient[23]/", c["pointer"])
             scales.setdefault((c["file"], base), {})[stop.split("/")[0]] = c
     out, warnings = {}, []
-    strong = palette["gradientCenter"]  # the far end that is still visible on the new background
+    # The far end that is still visible on the new background, unless it is too close to the other end to tell apart.
+    apart = [contrast_ratio(palette[k], _BLACK) for k in ("gradientMax", "gradientCenter")]
+    strong = palette["gradientCenter" if max(apart) >= 1.5 * min(apart) else "gradientMin"]
     for (file, _), stops in sorted(scales.items()):
         if not {"min", "max"} <= stops.keys() or not all(
                 _HEX6.fullmatch(str(c["old"]).strip("'")) for c in stops.values()):

@@ -5,8 +5,6 @@ import json
 import shutil
 from pathlib import Path
 
-from vqs.cli import main as cli_main
-from vqs.mcp.server import PROTOCOL_VERSION, handle_message
 from vqs.xray import SCHEMA, main_xray, xray_report
 
 CONTOSO_PBIP = (
@@ -274,31 +272,6 @@ def test_xray_malformed_json_fails_closed_and_non_ascii_path_works(tmp_path: Pat
     assert res_ok["summary"]["page_count"] == 1
 
 
-def test_xray_cli_and_mcp_roundtrip(tmp_path: Path):
-    report = _make_minimal_report(tmp_path / "CliDemo.Report", {"p1": {"c1": _visual_doc("c1", "card", 24, 24, 200, 100)}})
-    out_md = tmp_path / "xray.md"
-    rc = cli_main(["xray", str(report), "--format", "markdown", "--out", str(out_md)])
-    assert rc == 0
-    md_text = out_md.read_text(encoding="utf-8")
-    assert "# VQS X-Ray (NO STATIC ALERTS)" in md_text
-    assert "## Static Limitations" in md_text
-
-    # MCP roundtrip
-    session: dict = {}
-    handle_message({
-        "jsonrpc": "2.0", "id": 1, "method": "initialize",
-        "params": {"protocolVersion": PROTOCOL_VERSION, "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}},
-    }, session)
-    handle_message({"jsonrpc": "2.0", "method": "notifications/initialized"}, session)
-    resp = handle_message({
-        "jsonrpc": "2.0", "id": 2, "method": "tools/call",
-        "params": {"name": "vqs_xray", "arguments": {"report_dir": str(report)}},
-    }, session)
-    assert resp is not None and "error" not in resp
-    envelope = json.loads(resp["result"]["content"][0]["text"])
-    assert envelope["schema"] == SCHEMA
-    assert envelope["status"] == "no_static_alerts"
-    assert envelope["verdict"] == "no_static_alerts"
 
 
 def test_xray_missing_baseline_fails_closed_with_markdown_error(tmp_path: Path):
