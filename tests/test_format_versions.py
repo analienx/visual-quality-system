@@ -231,8 +231,8 @@ def _restyled_page(tmp_path, monkeypatch, objects=None, mode="light", box=None):
     monkeypatch.setattr(mscli, "validate", lambda *a, **k: _answer())
     assert main(["restyle", str(report), "--palette", "petrol-gold", "--mode", mode, "--out", str(tmp_path / "out")]) == 0
     copy = next((tmp_path / "out").glob("*.Report"))
-    slicer = next(d for d in (json.loads(f.read_text(encoding="utf-8")) for f in copy.rglob("visual.json"))
-                  if d["visual"]["visualType"] == "slicer")
+    first = min((copy / page.relative_to(report)).parent.glob("visuals/*/visual.json"))
+    slicer = json.loads(first.read_text(encoding="utf-8"))
     chosen = json.loads((tmp_path / "out" / "theme-manifest.json").read_text(encoding="utf-8"))["palette"]
     return json.loads((copy / page.relative_to(report)).read_text(encoding="utf-8"))["objects"], slicer["visual"][
         "objects"], chosen
