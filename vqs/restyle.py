@@ -270,7 +270,8 @@ def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any],
                                              [ground], mode, need - 0.05))
         ramps = colours.scales(_read_json(copy), now)
         for path, stops in colours.scales(doc, theme).items():
-            behind_text = "dataPoint" not in path and any(
+            on_a_map = any(str(step).endswith("Layer") for step in path)  # bubbles and areas are marks, not text fills
+            behind_text = "dataPoint" not in path and not on_a_map and any(
                 word in str(step).casefold() for step in path[2:] if step != "FillRule"
                 for word in ("background", "backcolor", "fill"))
             if "dataPoint" in path and not colours.is_diverging(stops["min"], stops["max"]):

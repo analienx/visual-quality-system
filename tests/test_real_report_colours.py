@@ -286,6 +286,16 @@ def test_a_map_on_the_themes_own_scale_keeps_its_shades(report, tmp_path, fake_m
     assert ("scale_flattened", "map") in {(p["rule"], p["visual"]) for p in meaning.compare(report, head)["problems"]}
 
 
+def test_map_bubbles_stay_visible_when_dark_becomes_light(report, tmp_path, fake_ms):  # noqa: F811
+    _theme(report, background="#111111", foreground="#FFFFFF")
+    _put(report, "map", "azureMap", {"bubbleLayer": [{"properties": {"fillColor": _scale("#8A6D1B", "#E6C84F")}}]})
+    assert _run(report, tmp_path / "out", "--mode", "light") == 0
+    out, _ = _copy(tmp_path)
+    doc = json.loads((out / "definition/pages/T1/visuals/map/visual.json").read_text(encoding="utf-8"))
+    [ends] = colours.scales(doc, colours.tokens(out)).values()
+    assert all(contrast_ratio(c, LIGHT["surface"]) >= 2.9 for c in ends.values())
+
+
 def test_colours_from_a_measure_are_announced_when_the_mode_flips(report, tmp_path, capsys, fake_ms):  # noqa: F811
     measure = {"solid": {"color": {"expr": {"Measure": {"Expression": {}, "Property": "Colour"}}}}}
     _put(report, "cells", "tableEx", {"values": [{"properties": {"backColor": measure}}]})

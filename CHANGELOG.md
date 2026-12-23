@@ -15,6 +15,8 @@ Found by rendering Microsoft's eight public 2026 sample reports in light and dar
 - **Fixed:** a malformed text box could crash the measurement.
 - **Fixed:** `vqs gate` blocked on some large reports with "baseline geometry is missing failing findings".
 
+Known limits: colours that a measure returns are listed, not adapted. Labels inside bars, columns and treemaps are not judged. Restyling a copy a second time turns muted KPI text into full-strength text. Azure Maps visuals could not be rendered for this check, because they need a sign-in.
+
 ## v0.9.2 - 2026-12-23 - validation that cannot be fooled by long lists
 
 - **Fixed:** `vqs set` and `vqs restyle` compared only the first 50 problems Microsoft's validator reported. On a report with more, a new error or an unreachable schema server could go unnoticed. Every problem now counts.
