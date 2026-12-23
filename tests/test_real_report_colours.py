@@ -120,6 +120,33 @@ def test_fixed_white_and_black_follow_the_mode(report, tmp_path, fake_ms):  # no
     assert _shown(out, "chart", "visualContainerObjects", "background", 0, "properties", "color") == DARK["surface"]
 
 
+def test_in_a_dark_report_white_was_the_text(report, tmp_path, fake_ms):  # noqa: F811
+    _theme(report, background="#111111", foreground="#FFFFFF")
+    _put(report, "chart", "columnChart", {"y1AxisReferenceLine": [{"properties": {"lineColor": _slot(0, -0.1)}}],
+                                          "legend": [{"properties": {"labelColor": _slot(0)}}]},
+         {"background": [{"properties": {"color": _slot(1)}}]})
+    assert _run(report, tmp_path / "out", "--mode", "light") == 0
+    out, _ = _copy(tmp_path)
+    assert _shown(out, "chart", "visualContainerObjects", "background", 0, "properties", "color") == LIGHT["surface"]
+    assert _shown(out, "chart", "objects", "legend", 0, "properties", "labelColor") == LIGHT["foreground"]
+    line = _shown(out, "chart", "objects", "y1AxisReferenceLine", 0, "properties", "lineColor")
+    assert contrast_ratio(line, LIGHT["surface"]) >= 4.5
+
+
+@pytest.mark.parametrize("low,least", [("#118DFF", 2.9), ("#DBEAFE", 1.1)])  # the second was pale and may stay pale
+@pytest.mark.parametrize("brand", ["#7A1FA2", "#FFD700"])
+def test_the_faint_end_of_a_ramp_stays_as_visible_as_it_was(report, tmp_path, fake_ms, low, least, brand):  # noqa: F811
+    _put(report, "ramp", "lineChart", {"dataPoint": [{"properties": {"fill": _scale(low, "#0B1F3A")}}]})
+    assert _run(report, tmp_path / "out", "--brand", brand) == 0
+    out, _ = _copy(tmp_path)
+    doc = json.loads((out / "definition/pages/T1/visuals/ramp/visual.json").read_text(encoding="utf-8"))
+    stops = next(iter(colours.scales(doc, colours.tokens(out)).values()))
+    faint, strong = (contrast_ratio(stops[k], LIGHT["surface"]) for k in ("min", "max"))
+    assert least <= faint < strong / 1.2
+    if least < 2:
+        assert faint < 2
+
+
 @pytest.mark.parametrize("mode", ["light", "dark"])
 def test_red_to_blue_scale_keeps_both_meanings(report, tmp_path, fake_ms, mode):  # noqa: F811
     _put(report, "var", "barChart", {"dataPoint": [{"properties": {"fill": _scale("#D64550", "#118DFF", "#E6E6E6")}}]})

@@ -226,7 +226,8 @@ def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any],
     data bars, and text that is harder to read on its own background than it was. Returns the number of repairs."""
     theme, now = colours.tokens(report_dir), colours.tokens(cand_report)
     move = colours.neutral_map(theme, palette)
-    flipped = (colours.lightness(theme["background"]) > 0.5) != (mode == "light")
+    was_light = colours.lightness(theme["background"]) > 0.5
+    flipped = was_light != (mode == "light")
     against_text = "dark" if mode == "light" else "light"  # a fill behind text moves away from the text colour
     ink, ground, docs, count = palette["foreground"], palette["surface"], {}, 0
 
@@ -254,17 +255,26 @@ def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any],
                 if percent and marks and contrast_ratio(shown, ground) < need - 0.05:
                     put(copy, path, _readable_on(shown, [ground], mode, need))
                 continue
-            # Power BI tints towards white, which glares on a dark page: tint towards the new background instead.
-            # Its first two colours are fixed white and black, so they become the new background and text colour.
+            # Power BI tints towards white and shades towards black: keep the direction, towards the background or
+            # the text. Its first two colours are fixed white and black: one was the background, the other the text.
             if (percent or slot < 2) and isinstance(percent, (int, float)) and "FillRule" not in path:
-                base = colours.slot_colour(slot, now) if slot > 1 else ground if slot == 0 else ink
-                shift = percent if slot > 1 else -abs(percent) if slot == 0 else abs(percent)
-                put(copy, path, colours.mix(base, ground if shift > 0 else ink, min(abs(shift), 0.7)))
+                was_ground = (slot == 0) == was_light
+                base = colours.slot_colour(slot, now) if slot > 1 else ground if was_ground else ink
+                to_ground = (percent > 0) == was_light if slot > 1 else not was_ground
+                put(copy, path, colours.mix(base, ground if to_ground else ink, min(abs(percent), 0.7)))
+        ramps = colours.scales(_read_json(copy), now)
         for path, stops in colours.scales(doc, theme).items():
             behind_text = "dataPoint" not in path and any(
                 word in str(step).casefold() for step in path[2:] for word in ("background", "backcolor", "fill"))
             if "dataPoint" in path and not colours.is_diverging(stops["min"], stops["max"]):
-                continue  # a light-to-dark ramp takes the palette's own ramp
+                # A light-to-dark ramp takes the palette's own ramp, but its faint end must stay as visible as it was,
+                # and still fainter than the next step.
+                new = ramps.get(path, {}).get("min")
+                need = min(_DATA_CONTRAST, contrast_ratio(stops["min"], theme["background"]),
+                           contrast_ratio(ramps[path].get("mid", ramps[path]["max"]), ground) / 1.3) if new else 0
+                if new and contrast_ratio(new, ground) < need - 0.05:
+                    put(copy, (*path, "min", "color"), _readable_on(new, [ground], mode, need))
+                continue
             for stop, old in stops.items():
                 if colours.is_neutral(old, 0.06):
                     new = move(old)
