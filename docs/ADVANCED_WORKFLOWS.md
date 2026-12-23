@@ -26,7 +26,7 @@ The workflows below are advanced reference examples. Examples using repository f
 ## Workflow 1: static review (no Desktop)
 
 Measure facts from sources, run them to a sealed verdict, and gate
-model cycles — all offline:
+model cycles, all offline:
 
 ```bash
 vqs measure path/to/Example.Report --model path/to/Example.SemanticModel/definition --out facts.json
@@ -71,10 +71,10 @@ user-owned instances; a run-owned disposable candidate records it
 instead. Renders land next to
 `capture-manifest.json` (source hash, page images, file hashes).
 Without Bridge viewport metadata, captures bind render identity for
-whole-page review with geometry calibration blocked — no coordinate
+whole-page review with geometry calibration blocked, no coordinate
 transform is claimed.
 `request-review` re-verifies the binding and emits an **unapproved**
-observation template — it never approves anything itself.
+observation template, it never approves anything itself.
 
 The reviewer (a human or an image-capable agent looking at real
 pixels) then completes the template: one verdict + reason (≥32 chars)
@@ -91,7 +91,7 @@ capability/calibration, self-review, or stale images block or fail.
 Without `--report` (or a transport bundle) coverage is unbound and
 blocked. Static adjudication never passes at all: the ceiling is
 `static_conformance: pass` with verdict `blocked` and rule
-`image_review_required` — release needs a capable image review of
+`image_review_required`, release needs a capable image review of
 fresh full-canvas renders.
 
 ## Workflow 3: remote handoff (fixer → independent reviewer)
@@ -191,7 +191,7 @@ candidate pixels: affected pages still need current rendering and
 review. No extra vision provider is required.
 
 When supplied historical pixels show a single supported edge-contact
-signal, the design route can also propose a bounded 4–8 PBIR-pixel
+signal, the design route can also propose a bounded 4 to 8 PBIR-pixel
 enlargement trial on an otherwise untouched page. It preserves the
 opposite edge, refuses overlaps, source-layout regressions, unknown
 geometry and ambiguous sparse/error/occlusion signals, and retains the
@@ -235,7 +235,7 @@ From a terminal:
 vqs run "C:/Reports/Sales.Report" --mode repair --scope static --run-root "C:/private/vqs-runs" --run-id "sales-autofix-001"
 ```
 
-Use your actual `*.Report` folder inside the PBIP project. This command asks VQS to **find and apply supported fixes to a disposable candidate**—not to edit the original. Use a **fresh run ID and private run root** every attempt. An agent should inspect the structured output, including `summary.candidate_status`, `summary.repair_triage.decisions`, `summary.resolved_findings`, `summary.new_regressions` and blocked stages, rather than equating a completed process with a successful report.
+Use your actual `*.Report` folder inside the PBIP project. This command asks VQS to **find and apply supported fixes to a disposable candidate**, not to edit the original. Use a **fresh run ID and private run root** every attempt. An agent should inspect the structured output, including `summary.candidate_status`, `summary.repair_triage.decisions`, `summary.resolved_findings`, `summary.new_regressions` and blocked stages, rather than equating a completed process with a successful report.
 
 `--scope static` verifies source/candidate checks only. For native proof the agent must set up the supported Windows Desktop/Bridge/model/reviewer path separately and run the `desktop` scope with explicit permissions. It cannot silently treat a static result as native acceptance.
 
@@ -255,7 +255,7 @@ This is the default for **sealed candidate repair** (formatting-only work is che
 3. **Prove the result:** verify original integrity and declared diffs, run the Microsoft Report Author structural checks where required, rerun VQS quality inspection, and optionally perform native Desktop page captures and live DAX/accessible filter comparisons. The built-in coordinator never promotes.
 4. **Return a decision-ready result:** identify completed repairs, remaining blockers and evidence gaps, not just severity labels. A candidate can be source-verified while the report remains **not accepted** because native evidence or an inherited property is unresolved.
 
-The exact module and tool responsibilities—and **why** multiple components are needed—are in the [auto-fix architecture and workflow](AGENT_AUTOFIX_ARCHITECTURE.md). In particular, **agent reasoning** and **deterministic validation** are different jobs: the agent decides what to improve, VQS verifies only what the evidence supports.
+The exact module and tool responsibilities, and **why** multiple components are needed, are in the [auto-fix architecture and workflow](AGENT_AUTOFIX_ARCHITECTURE.md). In particular, **agent reasoning** and **deterministic validation** are different jobs: the agent decides what to improve, VQS verifies only what the evidence supports.
 
 ### Prompts for a specific improvement
 
@@ -271,7 +271,7 @@ The exact module and tool responsibilities—and **why** multiple components are
 - **`pass`** means the requested evidence-backed gate passed; **`fail`** means a demonstrated violation; **`blocked`** means the evidence or capability was unavailable. A sealed stage saying `repair: pass` can coexist with overall `blocked`: **the repaired report is not necessarily accepted**.
 - **Do not bypass validation** by replacing the Microsoft authoring CLI with a looser static backend for a production claim. The portable `direct` backend is useful for source-only test fixtures but isn't equivalent to Microsoft authoring or real Desktop.
 - **Don't send confidential PBIPs, screenshots, model caches, credentials or tenant data to cloud agents without explicit authorization.** Use a private evidence folder and follow your client's data policies; never commit them to public GitHub.
-- Wrong Desktop PID, unsaved state, stale source, inaccessible native controls or unsupported map sign-in must stop the affected check—not silently turn it green.
+- Wrong Desktop PID, unsaved state, stale source, inaccessible native controls or unsupported map sign-in must stop the affected check, not silently turn it green.
 - `AGENTS.md` is for **developing VQS itself**, not end-user setup. The [CLI guide](CLI.md), [native user guide](USER_GUIDE.md) and [release acceptance matrix](ACCEPTANCE_MATRIX.md) give implementation and testing details.
 
 **Bottom line:** one user request → agent-led `mode=repair` → safe isolated edits → measured verification → concise result; independent promotion remains controlled.

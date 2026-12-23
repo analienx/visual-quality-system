@@ -8,7 +8,7 @@ supports explicit `release_scope=powerbi-core|word-docx|combined`;
 this field is **not** a documented CLI flag. See
 [architecture](ARCHITECTURE.md) and [acceptance](ACCEPTANCE_MATRIX.md).
 
-Install the [v0.9.1 release wheel](https://github.com/analienx/visual-quality-system/releases/tag/v0.9.1) with `pip install <wheel-file>` (use `pip install -e .` only for development) to expose the `vqs`
+Install the [v0.9.2 release wheel](https://github.com/analienx/visual-quality-system/releases/tag/v0.9.2) with `pip install <wheel-file>` (use `pip install -e .` only for development) to expose the `vqs`
 entry point. Every command below was executed against synthetic fixtures
 during development; see `tests/test_pipeline.py` and
 `tests/test_validate_commands.py` for runnable shapes.
@@ -50,7 +50,7 @@ vqs fleet "C:/Reports" --style "Best.pbip"                  # the same for every
 - **Colour scales (maps, charts coloured by value):** if the page says "darker" or "lighter", the scale keeps its direction so the text stays true. Any other scale that ends up reversed is printed as `CHECK in Desktop`.
 - **Conditional formatting:** rules are kept. Text colours in a rule keep their hue but are made lighter or darker when they would be hard to read, and each change is printed. If a rule colours the cell background and the new text is hard to read on it, VQS prints `CHECK in Desktop` instead of guessing.
 - **Left unchanged:** colours VQS cannot classify safely. The output counts them per page.
-- **Exit codes:** `0` no new Microsoft validation errors; `1` the validator could not run, so the copy is not validated; `2` blocked, new errors or a failed integrity check.
+- **Exit codes:** `0` no new Microsoft validation errors or warnings; `1` new ones in the copy; `2` refused, the validator could not run (the copy is not validated) or a failed integrity check. Up to v0.9.1, `1` and `2` were swapped for new errors and a missing validator.
 
 `vqs theme` ([engine reference](THEME_ENGINE.md)) exposes the same engine step by step. Neither command shows how a page renders: open the copy in Power BI Desktop.
 
@@ -106,7 +106,7 @@ on the copy you name. Apply, rerun `vqs xray`, then `vqs gate` against the origi
 ```console
 vqs xray REPORT --brief                       # every visual + current formatting + findings (AUTO = fixable)
 vqs set REPORT --apply all --dry-run          # the exact edits VQS would make
-vqs set REPORT --apply all --pages 01,02      # apply, limited to page-name prefixes
+vqs set REPORT --apply all --pages 01,02      # only these page-name prefixes; an unknown one is refused
 vqs set REPORT "p1_kpi1 labels.labelPrecision=1" "p3_kpi1 border.radius=8"
 vqs set REPORT --undo DIR                     # restore what one earlier run changed
 vqs agents-md FOLDER                          # teach agents: AGENTS.md plus a skill in .claude/skills and .agents/skills
@@ -121,7 +121,8 @@ style and KPI label weight, plus the exact `fix` operations of xray findings
 all-or-nothing and prints its proof: old -> new per edit (more than 40 edits are grouped with a count), the changed files,
 that every other report/model file is byte-identical, xray review findings
 before -> after, Microsoft validation and an undo command (exit `0` valid,
-`1` new validation problems or unexpected changes, `2` refused, nothing written). Validator messages that the
+`1` new validation problems or unexpected changes, `2` refused or not validated). If Microsoft's validator
+gives no answer before the edit, nothing is written; `--no-validate` edits without that check. Validator messages that the
 report already had are counted separately and do not fail the edit.
 Display-unit differences between KPI cards are advisory, and unit/precision
 peers are compared only between measures of the same kind (count, percent,
@@ -408,10 +409,10 @@ The runner image and package index remain external inputs; a locked mirror or
 verified release wheel is needed if your environment requires stronger supply
 chain reproducibility.
 
-The gate and composite GitHub Action ship in v0.3.0 and continue in v0.9.1. VQS is not currently published
+The gate and composite GitHub Action ship in v0.3.0 and continue in v0.9.2. VQS is not currently published
 as a PyPI distribution. Select and review the source commit yourself, or use a
-[published release artifact](https://github.com/analienx/visual-quality-system/releases/tag/v0.9.1)
-after verifying its [SHA-256 digest](https://github.com/analienx/visual-quality-system/releases/download/v0.9.1/SHA256SUMS)
+[published release artifact](https://github.com/analienx/visual-quality-system/releases/tag/v0.9.2)
+after verifying its [SHA-256 digest](https://github.com/analienx/visual-quality-system/releases/download/v0.9.2/SHA256SUMS)
 and supported capabilities.
 
 The job deliberately uses `pull_request`, read-only repository permissions,

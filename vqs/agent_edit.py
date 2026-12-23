@@ -95,9 +95,9 @@ def _visuals(report_dir: Path) -> list[dict]:
 def _cli(*args: str) -> dict:
     out = mscli._run([mscli.TOOL_NAME, *args], 60)
     try:
-        return json.loads(out["stdout"] or "{}")
+        return json.loads(out["stdout"])
     except ValueError:
-        return {"error": {"message": (out["stderr"] or out["stdout"] or str(out["note"]))[-300:]}}
+        return {"error": {"message": (out["stderr"] or out["stdout"] or str(out["note"])).strip()[-300:]}}
 
 
 def _kind(prop_type: str | None, value: str) -> str:
@@ -301,25 +301,36 @@ def _on_page(page: str | None, pages: list[str] | None) -> bool:
     return not pages or any(str(page or "").startswith(prefix) for prefix in pages)
 
 
-def _validation_lines(before: dict, after: dict) -> tuple[list[str], bool]:
-    """(lines, ok): only problems the edit added count against it; the same files keep the same messages."""
+def _check_pages(pages: list[str] | None, names: list[str]) -> list[str] | None:
+    """The page prefixes, stripped; a blank or unknown one is refused, it would silently mean all or none."""
+    if not pages:
+        return None
+    pages = [p.strip() for p in pages]
+    unknown = [p for p in pages if not p or not any(n.startswith(p) for n in names)]
+    if unknown:
+        raise ValueError(f"no such page: {', '.join(repr(p) for p in unknown)}; pages are: {', '.join(sorted(names))}")
+    return pages
+
+
+def _validation_lines(before: dict, after: dict) -> tuple[list[str], int]:
+    """(lines, exit code): only problems the edit added count against it; the same files keep the same messages."""
     def problems(result: dict) -> list[str]:
         return [str(p) for p in [*(result.get("errors") or []), *(result.get("warnings") or [])]]
 
     # An outage is "not checked", also when it was there before the edit.
     unchecked = mscli.not_checked(before) or mscli.not_checked(after)
-    # The listed problems are capped, so the status and the totals count as well.
-    worse = (after.get("status") == "invalid" and before.get("status") != "invalid") or any(
-        (after.get(k) or 0) > (before.get(k) or 0) for k in ("errorCount", "warningCount"))
-    new = list((Counter(problems(after)) - Counter(problems(before))).elements())
-    old = len(problems(after)) - len(new)
-    lines = [f"Microsoft validate: {after.get('status')}, {len(after.get('errors') or [])} errors, "
-             f"{len(after.get('warnings') or [])} warnings" + (f" ({old} were there before the edit)" if old else "")]
+    errors, warnings = (after.get(f"{k}Count", len(after.get(f"{k}s") or [])) for k in ("error", "warning"))
+    line = f"Microsoft validate: {after.get('status')}, {errors} errors, {warnings} warnings"
     if unchecked:
-        lines.append(f"  not validated: {unchecked}. This is not a pass.")
-    elif worse and not new:
-        lines.append("  the edit added problems that the validator does not list: run it on the original and the copy")
-    return [*lines, *(f"  {p}"[:240] for p in new[:10])], not (unchecked or worse or new)
+        return [line, f"  not validated: {unchecked}. This is not a pass."], 2
+    rows = mscli.introduced(before, after, same_folder=True)
+    old = errors + warnings - sum(r["new"] for r in rows)
+    # The listed messages are capped; a code without a listed message is named by its row.
+    listed = list((Counter(problems(after)) - Counter(problems(before))).elements())
+    unlisted = [f"new {r['severity']}: {r['new']} x {r['code']}" for r in rows
+                if not any(p.startswith(r["code"]) for p in listed)]
+    return [line + (f" ({old} were there before the edit)" if old > 0 else ""),
+            *(f"  {p}"[:240] for p in [*unlisted, *listed][:10])], int(bool(rows))
 
 
 def set_properties(report: str | Path, lines: list[str], *, validate: bool = True, apply: list[str] | None = None,
@@ -330,6 +341,7 @@ def set_properties(report: str | Path, lines: list[str], *, validate: bool = Tru
     try:
         report_dir = _report_dir(report)
         visuals = _visuals(report_dir)
+        pages = _check_pages(pages, _page_folders(report_dir, visuals))
     except ValueError as exc:
         return [f"error: {exc}", "nothing was written"], 2
     before = xray_report(report_dir, style_rows=True)
@@ -346,6 +358,8 @@ def set_properties(report: str | Path, lines: list[str], *, validate: bool = Tru
         item, error = _resolve(line, visuals)
         if error:
             errors.append(error)
+        elif not _on_page(item[0]["page"], pages):
+            errors.append(f"{line}: {item[0]['page']} is not one of the pages {', '.join(pages)}")
         else:
             plan.append(item)
     seen = {}
@@ -379,6 +393,9 @@ def set_properties(report: str | Path, lines: list[str], *, validate: bool = Tru
         return [*_edit_lines(out), f"dry run: {len(out)} edits in {len(touched)} files; nothing was written"], 0
 
     checked_before = mscli.validate(report_dir) if validate else {}
+    if validate and (reason := mscli.not_checked(checked_before)):
+        return [f"error: not validated: {reason}",
+                "nothing was written; see vqs doctor, or vqs set --no-validate to edit without the check"], 2
     out = _edit_lines(out)
     new_bytes = {p: (json.dumps(doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
                  for p, doc in touched.items()}
@@ -418,8 +435,8 @@ def set_properties(report: str | Path, lines: list[str], *, validate: bool = Tru
     out.append(f'undo: vqs set "{report}" --undo "{undo}"')
     if not validate:
         return [*out, "not validated (--no-validate)"], 1 if unexpected else 0
-    checked, ok = _validation_lines(checked_before, mscli.validate(report_dir))
-    return out + checked, 0 if ok and not unexpected else 1
+    checked, code = _validation_lines(checked_before, mscli.validate(report_dir))
+    return out + checked, max(code, int(bool(unexpected)))
 
 
 def undo(report: str | Path, undo_dir: str | Path) -> tuple[list[str], int]:
@@ -463,8 +480,12 @@ Validate: powerbi-report-author validate REPORT (0 errors, 0 warnings).
 
 def write_guide(folder: str | Path) -> Path:
     """Put GUIDE in folder/AGENTS.md (agents read it before their first step); idempotent."""
+    if not Path(folder).is_dir():
+        raise ValueError(f"not a folder: {folder}")
     path = Path(folder) / "AGENTS.md"
     text = path.read_text(encoding="utf-8") if path.exists() else ""
+    if "<!-- vqs:start -->" in text and "<!-- vqs:end -->" not in text.split("<!-- vqs:start -->", 1)[1]:
+        raise ValueError(f"{path} has a vqs:start marker without vqs:end; remove that marker first")
     block = f"<!-- vqs:start -->\n## VQS\n{GUIDE}\n{PBIR_NOTES}<!-- vqs:end -->\n"
     text = re.sub(r"<!-- vqs:start -->.*?<!-- vqs:end -->\n?", lambda _: block, text, flags=re.DOTALL) \
         if "<!-- vqs:start -->" in text else (text + ("\n" if text and not text.endswith("\n") else "") + block)
@@ -544,8 +565,18 @@ def _current(doc: dict, vtype: str) -> str:
 _BRIEF_PAGES = 15  # above this, brief shows one line per page until pages are named
 
 
+def _page_folders(report_dir: Path, visuals: list[dict]) -> list[str]:
+    """Every page, also one without visuals."""
+    return sorted({p.parent.name for p in (report_dir / "definition" / "pages").glob("*/page.json")}
+                  | {v["page"] for v in visuals})
+
+
 def brief(report: str | Path, limit: int = 30, pages: list[str] | None = None) -> str:
-    """One short read: every visual (id, type, box, title, fields, formatting) and the findings.
+    return brief_result(report, limit, pages)[0]
+
+
+def brief_result(report: str | Path, limit: int = 30, pages: list[str] | None = None) -> tuple[str, str]:
+    """(text, xray verdict of the whole report). One short read: every visual (id, type, box, title, fields, formatting) and the findings.
 
     A large report gets one line per page instead; `pages` (folder-name prefixes) then shows their visuals.
     """
@@ -561,18 +592,19 @@ def brief(report: str | Path, limit: int = 30, pages: list[str] | None = None) -
     fixes = auto_fixes(payload)
     review = [f for f in findings if f.get("severity") == "review"]
     edits = sum(len(f["lines"]) + len(f["ops"]) for f in fixes.values() if _in_all(f))
-    lines = [(f"{report_dir.name}: {len({v['page'] for v in visuals})} pages; "
+    names = _page_names(report_dir)
+    folders = _page_folders(report_dir, visuals)
+    pages = _check_pages(pages, folders)
+    count = Counter(v["page"] for v in visuals)
+    lines = [(f"{report_dir.name}: {len(folders)} pages; xray {payload.get('verdict')}; "
               f"{len(review)} review + {len(findings) - len(review)} advisory findings; "
               f"{sum(_in_all(f) for f in fixes.values())} AUTO-fixable ({edits} edits): "
               "vqs set REPORT --apply all --dry-run")]
-    names = _page_names(report_dir)
-    if pages and not any(_on_page(p, pages) for p in names):
-        raise ValueError("no such page; pages are: " + ", ".join(sorted(names)))
-    page, large = None, not pages and len({v["page"] for v in visuals}) > _BRIEF_PAGES
+    page, large = None, not pages and len(folders) > _BRIEF_PAGES
     if large:
-        shown, found = Counter(v["page"] for v in visuals), Counter(f.get("page") for f in findings)
-        lines += [f"[{p}] {json.dumps(names.get(p, p), ensure_ascii=False)} {n} visuals, {found[p]} findings"
-                  for p, n in shown.items()]
+        found = Counter(f.get("page") for f in findings)
+        lines += [f"[{p}] {json.dumps(names.get(p, p), ensure_ascii=False)} {count[p]} visuals, {found[p]} findings"
+                  for p in folders]
         lines.append("Large report: vqs xray REPORT --brief --pages PAGE[,PAGE] shows the visuals and findings of "
                      "those pages (name prefixes). vqs set --apply all needs no page list.")
     if pages:
@@ -591,6 +623,8 @@ def brief(report: str | Path, limit: int = 30, pages: list[str] | None = None) -
         lines.append(f"  {v['name']} {v['type']} {box}" + (f' "{title}"' if title else "")
                      + (f" | {', '.join(_fields(v['doc']))}" if _fields(v["doc"]) else "")
                      + (f" | {current}" if current else ""))
+    if not large:
+        lines += [f"[{p}] no visuals" for p in folders if not count[p] and _on_page(p, pages)]
     lines.append("Findings ([r]eview/[a]dvisory; AUTO = vqs set --apply RULE makes the edit):")
     for f in findings[:limit]:
         where = "/".join(x for x in (f.get("page"), f.get("visual")) if x)
@@ -605,4 +639,4 @@ def brief(report: str | Path, limit: int = 30, pages: list[str] | None = None) -
         lines.append(f"  ... {len(findings) - limit} more: vqs xray REPORT --format json")
     lines.append("Values after '|' are current explicit settings as vqs set takes them (absent = theme default); "
                  "padding=top,right,bottom,left. How to edit: vqs set --help.")
-    return "\n".join(lines) + "\n"
+    return "\n".join(lines) + "\n", str(payload.get("verdict"))

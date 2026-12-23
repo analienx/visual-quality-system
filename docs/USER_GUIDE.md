@@ -26,8 +26,8 @@ Your report must be saved as a Power BI project (`.pbip`) in the enhanced report
 3. In that folder, check the download, then install it and Microsoft's report validator:
 
 ```bash
-python -c "import hashlib; from pathlib import Path; print(hashlib.sha256(Path('visual_quality_system-0.9.1-py3-none-any.whl').read_bytes()).hexdigest())"
-python -m pip install ./visual_quality_system-0.9.1-py3-none-any.whl
+python -c "import hashlib; from pathlib import Path; print(hashlib.sha256(Path('visual_quality_system-0.9.2-py3-none-any.whl').read_bytes()).hexdigest())"
+python -m pip install ./visual_quality_system-0.9.2-py3-none-any.whl
 npm install --global @microsoft/powerbi-report-authoring-cli@0.5.0
 vqs doctor
 ```
@@ -51,7 +51,7 @@ You get a **copy**. The original is never changed. Read three lines of the outpu
 
 - `Custom colours left unchanged`: `0` means everything was covered.
 - `CHECK in Desktop`: places a person should look at, for example a reversed colour scale.
-- `Microsoft validation`: must say "no new errors". "not validated" is not a pass.
+- `Microsoft validation`: must say "no new errors". "NEW ERRORS" or "NEW WARNINGS" names what the copy added. "not validated" is not a pass.
 
 Red, amber and green keep their meaning, and unreadable text colours are corrected. `--style` copies colours and theme fonts, not sizes, borders or layout.
 
@@ -128,7 +128,7 @@ A pass is not an approval. VQS compares files and rules; whether the report is g
 | Message or problem | Reason and fix |
 |---|---|
 | `report must be an existing .pbip ...` | Wrong path, or a `.pbix`. Save as a Power BI project first |
-| `not validated` | Microsoft's validator is missing or offline. Run `vqs doctor`, then repeat |
+| `not validated` | Microsoft's validator is missing or offline, so `vqs set` writes nothing. Run `vqs doctor`, then repeat |
 | `no loaded data` from `vqs look` | Open the original in Power BI Desktop, refresh, save, then repeat |
 | Colours left unchanged | They come from a measure, an image or a custom visual. Change them there |
 | "No style of its own" from `--style` or `learn` | That report uses Power BI's defaults. Pick another one, or use `--brand` |

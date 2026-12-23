@@ -55,10 +55,10 @@ def test_restyle_text_output_and_original_untouched(tmp_path, capsys, fake_ms):
     assert audit_candidate(tmp_path / "out")["integrityStatus"] == "pass"
 
 
-def test_new_microsoft_error_exits_2(tmp_path, capsys, fake_ms):
+def test_new_microsoft_error_exits_1(tmp_path, capsys, fake_ms):
     fake_ms["source"] = _ok(["PBIR_A: old"])
     fake_ms["copy"] = _ok(["PBIR_A: old", "PBIR_A: more", "PBIR_B: new"])
-    assert _run(build_report(tmp_path), tmp_path / "out") == 2
+    assert _run(build_report(tmp_path), tmp_path / "out") == 1
     text = capsys.readouterr().out
     assert "NEW ERRORS" in text and "PBIR_A 1 -> 2" in text and "PBIR_B 0 -> 1" in text
 
@@ -71,7 +71,7 @@ def test_preexisting_errors_are_not_new(tmp_path, fake_ms):
 @pytest.mark.parametrize("status", ["missing", "timeout", "error"])
 def test_validator_unavailable_is_never_a_pass(tmp_path, capsys, fake_ms, status):
     fake_ms["copy"] = {"status": status, "note": "not on PATH", "errors": [], "warnings": []}
-    assert _run(build_report(tmp_path), tmp_path / "out") == 1
+    assert _run(build_report(tmp_path), tmp_path / "out") == 2
     text = capsys.readouterr().out
     assert "not validated" in text and "This is not a pass" in text and "no new errors" not in text
 

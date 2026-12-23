@@ -161,7 +161,7 @@ def test_fleet_lists_only_exceptions_and_leaves_originals(project, tmp_path, cap
 def test_fleet_failed_validation_is_never_done(project, tmp_path):
     def bad(report, out, **_):
         return {"validation": {"state": "new_errors"}, "warnings": [], "integrity": "pass", "originalUnmodified": True,
-                "coloursLeft": 0, "coloursChanged": 1, "open": "x", "exit": 2}
+                "coloursLeft": 0, "coloursChanged": 1, "open": "x", "exit": 1}
     result = fleet.fleet(project, tmp_path / "out", restyle=bad)
     assert result["counts"] == {"done": 0, "check": 0, "failed": 1, "refused": 0} and result["exit"] == 2
 

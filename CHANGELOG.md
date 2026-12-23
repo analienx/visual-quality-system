@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.9.2 - 2026-12-23 - validation that cannot be fooled by long lists
+
+- **Fixed:** `vqs set` and `vqs restyle` compared only the first 50 problems Microsoft's validator reported. On a report with more, a new error or an unreachable schema server could go unnoticed. Every problem now counts.
+- **Fixed:** `vqs restyle` now reports new validator warnings, and a report that became invalid without a listed error.
+- **Changed exit codes of `vqs restyle`:** `1` means new validation problems in the copy, `2` means not validated or refused. They were swapped.
+- **Changed:** `vqs set` writes nothing when Microsoft's validator gives no answer before the edit (exit `2`). `--no-validate` edits without the check.
+- **Fixed:** `vqs_xray` with `brief` always answered `pass` over MCP. It now gives the real result, and the text shows it too.
+- **Fixed:** blank or unknown names in `--pages` are refused, `vqs set` refuses an edit outside the named pages, and the overview lists pages without visuals.
+- **Fixed:** `vqs xray --brief --out FILE` writes the file; option combinations that were silently ignored are refused; `vqs agents-md` refuses a missing folder or a broken marker instead of crashing or doing nothing.
+
 ## v0.9.1 - 2026-12-22 - large reports, and docs that show how to use it
 
 - **Short answers for large reports.** `vqs xray --brief` prints one line per page above 15 pages; `--pages` (MCP `pages`) shows the visuals of the pages you name. `vqs set` groups more than 40 edits by kind, and `vqs restyle` shortens its list of kept meanings. A complete job on a 150-page report now returns about 4,300 tokens instead of 78,000.

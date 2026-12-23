@@ -27,15 +27,16 @@ def _one(report: Path, root: Path, out: Path, restyle: Callable[..., dict[str, A
     except Exception as exc:  # noqa: BLE001 - one bad report must not stop the other 199
         return {**row, "status": "refused", "why": [str(exc)[:300] or type(exc).__name__]}
     check, why = result["validation"], list(result["warnings"])
-    if check["state"] == "new_errors":
-        why.append("Microsoft validation: new errors in the copy")
+    if check["state"] in ("new_errors", "new_warnings"):
+        why.append(f"Microsoft validation: {check['state'].replace('_', ' ')} in the copy")
     elif check["state"] != "ok":
         why.append(f"not validated: {check['reason']}")
-    if result["integrity"] != "pass" or not result["originalUnmodified"]:
+    broken = result["integrity"] != "pass" or not result["originalUnmodified"]
+    if broken:
         why.append("integrity check failed, discard this copy")
     if result["coloursLeft"]:
         why.append(f"{result['coloursLeft']} custom colours left unchanged")
-    status = "failed" if result["exit"] == 2 else "check" if why else "done"
+    status = "failed" if broken or check["state"] == "new_errors" else "check" if why else "done"
     return {**row, "status": status, "why": why, "open": result["open"], "coloursChanged": result["coloursChanged"]}
 
 
