@@ -6,7 +6,13 @@
 
 ## Published versions
 
-### v0.9.1 — latest
+### v0.9.2 — latest
+
+**Published 23 December 2026.** Correction release: Microsoft validator problems beyond the first 50 now count, `vqs set` writes nothing when the validator gives no answer, `vqs restyle` exit codes 1 and 2 match the other commands, and MCP agents get the real `vqs_xray` result. Found by an independent review of v0.9.1; the fixes have author-side review only. Static CI only; no report-level G2/G4/G6 acceptance.
+
+[Download v0.9.2](https://github.com/analienx/visual-quality-system/releases/tag/v0.9.2) · [SHA-256 checksums](https://github.com/analienx/visual-quality-system/releases/download/v0.9.2/SHA256SUMS) · [Release notes and limits](RELEASE_NOTES_v0.9.2.md)
+
+### v0.9.1
 
 **Published 22 December 2026.** Short answers for large reports, a fix for reports that already had validator warnings, and documentation rewritten around what you want to do. Static CI only; the owner accepted author-side review alone; no report-level G2/G4/G6 acceptance.
 

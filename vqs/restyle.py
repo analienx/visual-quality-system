@@ -246,26 +246,18 @@ def _keep_meaning(cand_report: Path, changes: list[dict[str, Any]], palette: dic
     return edits, warnings
 
 
-def _codes(result: dict[str, Any]) -> Counter:
-    full = (result.get("diagnostics_full") or {}).get("errors") or []
-    return Counter(str(line).split(":", 1)[0] for line in full)
-
-
 def compare_validation(source: dict[str, Any], copy: dict[str, Any]) -> dict[str, Any]:
-    """Per-diagnostic-code error comparison; anything not run is 'not validated', never a pass."""
+    """Per-diagnostic-code comparison; anything not run is 'not validated', never a pass."""
     why = [f"{name}: {reason}" for name, r in (("original", source), ("copy", copy))
            if (reason := mscli.not_checked(r))]
     if why:
-        return {"state": "not_validated", "reason": "; ".join(why), "new_errors": []}
-    before, after = _codes(source), _codes(copy)
-    new = [{"code": code, "before": before.get(code, 0), "after": count}
-           for code, count in sorted(after.items()) if count > before.get(code, 0)]
-    # Diagnostics lists are capped, so the totals are compared as well.
-    total_before, total_after = source.get("errorCount", 0), copy.get("errorCount", 0)
-    if total_after > total_before and not new:
-        new = [{"code": "(total)", "before": total_before, "after": total_after}]
-    return {"state": "new_errors" if new else "ok", "new_errors": new,
-            "original_errors": total_before, "copy_errors": total_after, "reason": None}
+        return {"state": "not_validated", "reason": "; ".join(why), "new_errors": [], "new_warnings": []}
+    new: dict[str, list[dict[str, Any]]] = {"error": [], "warning": []}
+    for row in mscli.introduced(source, copy, same_folder=False):
+        new[row["severity"]].append({k: row[k] for k in ("code", "before", "after")})
+    return {"state": "new_errors" if new["error"] else "new_warnings" if new["warning"] else "ok",
+            "new_errors": new["error"], "new_warnings": new["warning"],
+            "original_errors": source.get("errorCount", 0), "copy_errors": copy.get("errorCount", 0), "reason": None}
 
 
 def _page_names(report_dir: Path) -> dict[str, str]:
@@ -308,8 +300,8 @@ def restyle(report: str | Path, palette: dict[str, Any], mode: str, out: Path,
     validate = validate or mscli.validate
     check = compare_validation(validate(report_dir), validate(cand_report))
     unmodified = source_digest(report_dir) == before
-    if check["new_errors"] or not unmodified or audit["integrityStatus"] != "pass":
-        exit_code = 2
+    if check["state"] == "not_validated" or not unmodified or audit["integrityStatus"] != "pass":
+        exit_code = 2  # not checked, or not to be trusted
     else:
         exit_code = 0 if check["state"] == "ok" else 1
     wrapper = manifest.get("wrapper")
@@ -350,9 +342,10 @@ def render_text(result: dict[str, Any]) -> str:
     if check["state"] == "ok":
         lines.append(f"Microsoft validation: no new errors (original {check['original_errors']}, "
                      f"copy {check['copy_errors']})")
-    elif check["state"] == "new_errors":
-        lines.append("Microsoft validation: NEW ERRORS in the copy: " + "; ".join(
-            f"{e['code']} {e['before']} -> {e['after']}" for e in check["new_errors"]))
+    elif check["state"] in ("new_errors", "new_warnings"):
+        lines += [f"Microsoft validation: NEW {kind.upper()} in the copy: " + "; ".join(
+            f"{e['code']} {e['before']} -> {e['after']}" for e in check[f"new_{kind}"])
+            for kind in ("errors", "warnings") if check[f"new_{kind}"]]
     else:
         lines.append(f"Microsoft validation: not validated ({check['reason']}). This is not a pass.")
     if result["integrity"] != "pass":

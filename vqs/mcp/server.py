@@ -241,15 +241,20 @@ def _dispatch_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             return pipeline.blocked_envelope(name.replace("_", "."), [str(exc)])
         return {"verdict": {**_VERDICTS, 1: "needs_review"}[result["exit"]], **fleet.exceptions(result)}
     if name == "vqs_xray" and arguments.get("brief"):
-        from vqs.agent_edit import brief
+        from vqs.agent_edit import brief_result
 
+        if arguments.get("baseline"):
+            return pipeline.blocked_envelope("vqs.xray", ["baseline does not work with brief"])
         try:
-            return {"tool": "vqs.xray", "verdict": "pass", "brief": brief(arguments["report_dir"], pages=arguments.get("pages"))}
+            text, verdict = brief_result(arguments["report_dir"], pages=arguments.get("pages"))
         except ValueError as exc:
             return pipeline.blocked_envelope("vqs.xray", [str(exc)])
+        return {"tool": "vqs.xray", "verdict": verdict, "brief": text}
     if name == "vqs_xray":
         from vqs.xray import xray_report
 
+        if arguments.get("pages"):
+            return pipeline.blocked_envelope("vqs.xray", ["pages only works with brief"])
         return xray_report(arguments["report_dir"], baseline=arguments.get("baseline"))
     if name == "vqs_design":
         from vqs.design import run_design

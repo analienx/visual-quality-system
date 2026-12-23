@@ -13,6 +13,11 @@ from .install import package_version
 from .pbir import report_context
 
 
+def _page_list(text: str | None) -> list[str] | None:
+    """`--pages a,b` as a list; an empty value stays a blank entry, which is refused later."""
+    return None if text is None else [p for p in text.split(",") if p.strip()] or [""]
+
+
 def _private_run_root() -> Path:
     """User-private state directory; never write default runs into a checkout."""
     if os.name == "nt":
@@ -1490,7 +1495,7 @@ def _main(argv: list[str] | None = None) -> int:
                          help='e.g. "p1_kpi1 labels.labelDisplayUnits=1000000" or "PAGE/VISUAL title.fontSize=14"')
     set_cmd.add_argument("--apply", nargs="+", metavar="FINDING",
                          help="all, a rule (drift.kpi_label_weight, table_fit_to_content) or a finding id")
-    set_cmd.add_argument("--pages", help="Comma-separated page-name prefixes the auto-fixes may touch")
+    set_cmd.add_argument("--pages", help="Comma-separated page-name prefixes; edits on other pages are refused, auto-fixes there are skipped")
     set_cmd.add_argument("--dry-run", action="store_true", help="Print the edits; write nothing")
     set_cmd.add_argument("--undo", metavar="DIR", help="Restore the files one earlier vqs set changed")
     set_cmd.add_argument("--no-validate", action="store_true")
@@ -1947,23 +1952,36 @@ def _main(argv: list[str] | None = None) -> int:
         else:
             lines, rc = set_properties(args.report, args.assignments, validate=not args.no_validate,
                                        apply=args.apply, dry_run=args.dry_run,
-                                       pages=[p.strip() for p in args.pages.split(",") if p.strip()]
-                                       if args.pages else None)
+                                       pages=_page_list(args.pages))
         print("\n".join(lines))
         return rc
     if args.command == "agents-md":
         from vqs.agent_edit import write_guide, write_skill
 
-        print("\n".join([f"wrote {write_guide(args.folder)}", *write_skill(args.folder)]))
+        try:
+            print("\n".join([f"wrote {write_guide(args.folder)}", *write_skill(args.folder)]))
+        except (OSError, ValueError) as exc:
+            print(f"blocked: {exc}")
+            return 2
         return 0
+    if args.command == "xray" and ((args.brief and (args.baseline or args.format != "markdown"))
+                                   or (args.pages is not None and not args.brief)):
+        print("blocked: --brief does not work with --baseline or --format json" if args.brief
+              else "blocked: --pages only works with --brief")
+        return 2
     if args.command == "xray" and args.brief:
         from vqs.agent_edit import brief
 
         try:
-            print(brief(args.report, pages=[p.strip() for p in (args.pages or "").split(",") if p.strip()]), end="")
+            text = brief(args.report, pages=_page_list(args.pages))
         except ValueError as exc:  # malformed visual.json blocks, never crashes
             print(f"blocked: {exc}")
             return 2
+        if args.out is not None:
+            args.out.parent.mkdir(parents=True, exist_ok=True)
+            args.out.write_text(text, encoding="utf-8")
+        else:
+            print(text, end="")
         return 0
     if args.command == "xray":
         from vqs.xray import main_xray

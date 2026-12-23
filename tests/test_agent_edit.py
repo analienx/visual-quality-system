@@ -317,11 +317,11 @@ def test_problems_that_were_there_before_an_edit_do_not_fail_it(tmp_path, monkey
     out, rc = agent_edit.set_properties(report, [f"{name} labels.fontSize=13"])
     assert rc == 1 and "bad value" in out[-1]
     monkeypatch.setattr(agent_edit.mscli, "validate", lambda d: {"status": "unavailable"})
-    assert agent_edit.set_properties(report, [f"{name} labels.fontSize=14"])[1] == 1  # not checked is never a pass
+    assert agent_edit.set_properties(report, [f"{name} labels.fontSize=14"])[1] == 2  # not checked is never a pass
     offline = {**old, "warnings": [f"{agent_edit.mscli.SCHEMA_UNREACHABLE}: could not fetch"]}
     monkeypatch.setattr(agent_edit.mscli, "validate", lambda d: offline)  # the same outage before and after
     out, rc = agent_edit.set_properties(report, [f"{name} labels.fontSize=15"])
-    assert rc == 1 and any("This is not a pass" in line for line in out)
+    assert rc == 2 and "nothing was written" in out[-1]
     answers = iter([{**old, "warnings": []}, {"status": "invalid", "errors": [], "warnings": []}])
     monkeypatch.setattr(agent_edit.mscli, "validate", lambda d: next(answers))
     assert agent_edit.set_properties(report, [f"{name} labels.fontSize=16"])[1] == 1  # invalid without a listed problem
@@ -337,3 +337,140 @@ def test_restyle_does_not_call_an_outage_validated():
     fine = {"status": "valid", "errors": [], "warnings": []}
     assert compare_validation(outage, outage)["state"] == "not_validated"
     assert compare_validation(fine, fine)["state"] == "ok"
+
+
+def _parsed(**groups):
+    """A real validator envelope through the real parser: _parsed(error={"CODE": ["message", ...]})."""
+    diagnostics = {code: {"severity": severity, "items": [{"message": m} for m in messages]}
+                   for severity, codes in groups.items() for code, messages in codes.items()}
+    errors, warnings = (sum(map(len, groups.get(s, {}).values())) for s in ("error", "warning"))
+    result = "failed" if errors else "succeededWithWarnings" if warnings else "succeeded"
+    return agent_edit.mscli._structured(json.dumps({"data": {
+        "result": result, "errorCount": errors, "warningCount": warnings, "diagnostics": diagnostics}}), int(bool(errors)))
+
+
+def test_an_outage_beyond_the_listed_warnings_is_still_not_validated():
+    from vqs.restyle import compare_validation
+
+    outage = _parsed(warning={"PBIR_OLD": [f"w{i}" for i in range(55)], agent_edit.mscli.SCHEMA_UNREACHABLE: ["x"]})
+    assert len(outage["warnings"]) == 50 and not any("UNREACHABLE" in w for w in outage["warnings"])
+    assert agent_edit.mscli.not_checked(outage)
+    assert compare_validation(outage, outage)["state"] == "not_validated"
+    lines, code = agent_edit._validation_lines(outage, outage)
+    assert code == 2 and "56 warnings" in lines[0]
+
+
+def test_the_outage_retry_sees_beyond_the_listed_warnings(monkeypatch):
+    items = {"PBIR_OLD": {"severity": "warning", "items": [{"message": f"w{i}"} for i in range(55)]},
+             agent_edit.mscli.SCHEMA_UNREACHABLE: {"severity": "warning", "items": [{"message": "x"}]}}
+    out = json.dumps({"data": {"result": "succeededWithWarnings", "errorCount": 0, "warningCount": 56, "diagnostics": items}})
+    calls = []
+    monkeypatch.setattr(agent_edit.mscli.shutil, "which", lambda t: "tool")
+    monkeypatch.setattr(agent_edit.mscli.time, "sleep", lambda s: None)
+    monkeypatch.setattr(agent_edit.mscli, "_run", lambda *a: calls.append(a) or
+                        {"returncode": 0, "stdout": out, "stderr": "", "note": None})
+    assert agent_edit.mscli.not_checked(agent_edit.mscli.validate("r")) and len(calls) == 3
+
+
+@pytest.mark.parametrize("fixed", [1, 2])
+def test_a_new_error_beyond_the_listed_ones_fails_even_when_others_were_fixed(fixed):
+    from vqs.restyle import compare_validation
+
+    before = _parsed(error={"PBIR_OLD": [f"e{i}" for i in range(55)]})
+    after = _parsed(error={"PBIR_OLD": [f"e{i}" for i in range(55 - fixed)], "PBIR_ZZ_NEW": ["broken"]})
+    result = compare_validation(before, after)
+    assert result["state"] == "new_errors" and result["new_errors"] == [{"code": "PBIR_ZZ_NEW", "before": 0, "after": 1}]
+    lines, code = agent_edit._validation_lines(before, after)
+    assert code == 1 and f"{56 - fixed} errors" in lines[0] and "1 x PBIR_ZZ_NEW" in lines[1]
+    # Same code, same total, another place: only an in-place edit can compare messages one by one.
+    moved = _parsed(error={"PBIR_OLD": [f"e{i}" for i in range(1, 55)] + ["elsewhere"]})
+    assert agent_edit._validation_lines(before, moved)[1] == 1
+    assert agent_edit._validation_lines(before, before)[1] == 0
+    json.dumps(before)  # stored in receipts
+
+
+def test_restyle_reports_new_warnings_and_a_report_that_became_invalid():
+    from vqs.restyle import compare_validation
+
+    fine = _parsed()
+    assert compare_validation(fine, _parsed(warning={"PBIR_W": ["a"]}))["state"] == "new_warnings"
+    empty = {"errors": [], "warnings": [], "errorCount": 0}
+    assert compare_validation({**empty, "status": "valid"}, {**empty, "status": "invalid"})["state"] == "new_errors"
+
+
+def test_set_without_a_validator_writes_nothing_and_asks_only_once(tmp_path, monkeypatch):
+    report = _offline(tmp_path, monkeypatch)
+    path = _visual(report, "*")
+    before, calls = path.read_bytes(), []
+    monkeypatch.setattr(agent_edit.mscli, "validate", lambda d: calls.append(d) or {"status": "missing"})
+    out, rc = agent_edit.set_properties(report, [f"{path.parent.name} labels.fontSize=14"])
+    assert rc == 2 and "--no-validate" in out[-1] and path.read_bytes() == before and len(calls) == 1
+    assert agent_edit.set_properties(report, [f"{path.parent.name} labels.fontSize=14"], validate=False)[1] == 0
+    answers = iter([{"status": "valid", "errors": [], "warnings": []}, {"status": "timeout"}])  # lost after the write
+    monkeypatch.setattr(agent_edit.mscli, "validate", lambda d: next(answers))
+    out, rc = agent_edit.set_properties(report, [f"{path.parent.name} labels.fontSize=15"])
+    assert rc == 2 and any(line.startswith("undo: ") for line in out) and "not a pass" in out[-1]
+
+
+@pytest.mark.parametrize("pages", [[""], ["big000", "typo"], ["  "]])
+def test_blank_or_unknown_pages_are_refused(tmp_path, monkeypatch, pages):
+    from vqs.mcp.server import _dispatch
+
+    report = _large(tmp_path, monkeypatch)
+    with pytest.raises(ValueError, match="no such page"):
+        agent_edit.brief(report, pages=pages)
+    assert _dispatch("vqs_xray", {"report_dir": str(report), "brief": True, "pages": pages})["verdict"] == "blocked"
+    out, rc = agent_edit.set_properties(report, [], apply=["all"], pages=pages)
+    assert rc == 2 and "no such page" in out[0]
+
+
+def test_set_refuses_an_edit_outside_the_named_pages(tmp_path, monkeypatch):
+    report = _large(tmp_path, monkeypatch)
+    path = next(report.glob("definition/pages/big001/visuals/*/visual.json"))
+    before = path.read_bytes()
+    out, rc = agent_edit.set_properties(report, [f"big001/{path.parent.name} labels.fontSize=14"], pages=["big000"])
+    assert rc == 2 and "not one of the pages" in out[0] and path.read_bytes() == before
+
+
+def test_brief_lists_empty_pages_and_mcp_gives_the_real_verdict(tmp_path, monkeypatch):
+    from vqs.mcp.server import _dispatch
+
+    report = _large(tmp_path, monkeypatch)
+    shutil.rmtree(report / "definition/pages/big019/visuals")
+    first, second = sorted(report.glob("definition/pages/big000/visuals/*/visual.json"))[:2]
+    doc = json.loads(second.read_text(encoding="utf-8"))
+    doc["position"] = json.loads(first.read_text(encoding="utf-8"))["position"]
+    second.write_text(json.dumps(doc), encoding="utf-8")
+    full = _dispatch("vqs_xray", {"report_dir": str(report)})
+    short = _dispatch("vqs_xray", {"report_dir": str(report), "brief": True})
+    assert short["verdict"] == full["verdict"] == "fail" and "xray fail" in short["brief"]
+    assert "[big019]" in short["brief"] and "[big019] no visuals" in agent_edit.brief(report, pages=["big019"])
+    assert _dispatch("vqs_xray", {"report_dir": str(report), "pages": ["big000"]})["verdict"] == "blocked"
+
+
+def test_xray_options_are_honoured_or_refused(tmp_path, capsys):
+    from vqs.cli import main
+
+    report, out = tmp_path / "R.Report", tmp_path / "new" / "brief.txt"
+    shutil.copytree(FIXTURE, report)
+    assert main(["xray", str(report), "--brief", "--out", str(out)]) == 0
+    assert "Findings (" in out.read_text(encoding="utf-8") and not capsys.readouterr().out
+    for extra in (["--brief", "--baseline", str(report)], ["--brief", "--format", "json"], ["--pages", "x"],
+                  ["--brief", "--pages", ","]):
+        assert main(["xray", str(report), *extra]) == 2 and "blocked: " in capsys.readouterr().out
+
+
+def test_agents_md_refuses_a_missing_folder_and_a_broken_marker(tmp_path, capsys):
+    from vqs.cli import main
+
+    assert main(["agents-md", str(tmp_path / "missing")]) == 2 and "not a folder" in capsys.readouterr().out
+    notes = tmp_path / "AGENTS.md"
+    notes.write_text("<!-- vqs:start -->\nmy notes\n", encoding="utf-8")
+    assert main(["agents-md", str(tmp_path)]) == 2 and notes.read_text(encoding="utf-8").endswith("my notes\n")
+
+
+def test_a_missing_microsoft_tool_is_named_in_the_error(monkeypatch):
+    agent_edit._cli.cache_clear()
+    monkeypatch.setattr(agent_edit.mscli, "_run", lambda *a: {"returncode": 1, "stdout": "", "stderr": "tool not found\n", "note": None})
+    assert agent_edit._cli("expr", "encode") == {"error": {"message": "tool not found"}}
+    agent_edit._cli.cache_clear()

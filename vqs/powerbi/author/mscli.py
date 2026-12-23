@@ -6,11 +6,13 @@ malformed/mismatched response blocks; only candidate files are validated.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shutil
 import subprocess
 import time
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -115,6 +117,7 @@ def _structured(stdout: str, returncode: int) -> dict[str, Any]:
     warnings: list[str] = []
     full_errors: list[str] = []
     full_warnings: list[str] = []
+    ids: Counter[str] = Counter()
     seen_errors = 0
     seen_warnings = 0
     for code, group in diagnostics.items():
@@ -134,6 +137,8 @@ def _structured(stdout: str, returncode: int) -> dict[str, Any]:
                 return {"status": "error", "note": "oversized untrusted CLI diagnostic",
                         "errors": [], "warnings": [], "result": result}
             target.append(f"{code}: {item['message']}"[:300])
+            digest = hashlib.sha256(item["message"].encode("utf-8", "replace")).hexdigest()[:12]
+            ids[f"{group['severity']} {code}#{digest}"] += 1
             (full_errors if group["severity"] == "error"
              else full_warnings).append(f"{code}: {item['message']}")
             if group["severity"] == "error":
@@ -152,18 +157,62 @@ def _structured(stdout: str, returncode: int) -> dict[str, Any]:
             "note": None, "errors": errors[:DIAGNOSTIC_LINE_LIMIT],
             "warnings": warnings[:DIAGNOSTIC_LINE_LIMIT], "result": result,
             "errorCount": errors_count, "warningCount": warnings_count,
+            # Every problem, also those beyond the capped lists: "severity CODE#message digest" -> count.
+            "problemIds": dict(ids),
             "diagnostics_full": {"errors": full_errors[:DIAGNOSTIC_LINE_LIMIT],
                                  "warnings": full_warnings[:DIAGNOSTIC_LINE_LIMIT]}}
+
+
+def _problem_ids(result: dict[str, Any]) -> Counter[str]:
+    ids = result.get("problemIds")
+    if isinstance(ids, dict):
+        return Counter(ids)
+    return Counter(f"{severity} {line}" for severity in ("error", "warning")
+                   for line in result.get(f"{severity}s") or [])
+
+
+def _schema_unreachable(result: dict[str, Any]) -> bool:
+    return any(key.split(" ", 1)[1].startswith(SCHEMA_UNREACHABLE) for key in _problem_ids(result))
 
 
 def not_checked(result: dict[str, Any]) -> str | None:
     """Why this result proves nothing (the validator did not run, or a schema was unreachable), else None."""
     if result.get("status") not in ("valid", "invalid"):
         return str(result.get("status")) + (f" ({result['note']})" if result.get("note") else "")
-    if any(str(p).startswith(SCHEMA_UNREACHABLE)
-           for p in [*(result.get("errors") or []), *(result.get("warnings") or [])]):
+    if _schema_unreachable(result):
         return "Microsoft's schemas were unreachable; repeat when online"
     return None
+
+
+def introduced(before: dict[str, Any], after: dict[str, Any], *, same_folder: bool) -> list[dict[str, Any]]:
+    """Problems `after` has and `before` had not, one row per code: severity, code, before, after, new.
+
+    Messages contain file paths, so they are compared one by one only within the same folder.
+    shortcut: a copy elsewhere is compared per code, so one fixed plus one new problem of the same
+    code cancel out; compare paths relative to the report if a restyle ever fixes errors.
+    """
+    def code(key: str) -> str:
+        return re.split(r"[#:]", key, maxsplit=1)[0]
+
+    def by_code(ids: Counter[str]) -> Counter[str]:
+        out: Counter[str] = Counter()
+        for key, count in ids.items():
+            out[code(key)] += count
+        return out
+
+    old, now = _problem_ids(before), _problem_ids(after)
+    old_codes, now_codes = by_code(old), by_code(now)
+    new = by_code(now - old) if same_folder else now_codes - old_codes
+    rows = [{"severity": key.split(" ", 1)[0], "code": key.split(" ", 1)[1],
+             "before": old_codes[key], "after": now_codes[key], "new": count} for key, count in sorted(new.items())]
+    for severity in ("error", "warning"):
+        total_before, total_after = (r.get(f"{severity}Count") or 0 for r in (before, after))
+        if total_after > total_before and not any(r["severity"] == severity for r in rows):
+            rows.append({"severity": severity, "code": "(total)", "before": total_before, "after": total_after,
+                         "new": total_after - total_before})
+    if after.get("status") == "invalid" != before.get("status") and not any(r["severity"] == "error" for r in rows):
+        rows.append({"severity": "error", "code": "(report became invalid)", "before": 0, "after": 1, "new": 1})
+    return rows
 
 
 def validate(report_dir: str | Path, timeout: int = 300,
@@ -185,10 +234,9 @@ def validate(report_dir: str | Path, timeout: int = 300,
         if delay:
             time.sleep(delay)
         result = _run([path, "validate", str(report_dir)], timeout)
-        warnings = (_structured(result["stdout"], result["returncode"]).get("warnings")
-                    if result["returncode"] is not None else None)
         # Retry while any schema fetch failed: a real warning beside it must not hide the outage.
-        if not (warnings and any(w.startswith(SCHEMA_UNREACHABLE) for w in warnings)):
+        if result["returncode"] is None or not _schema_unreachable(
+                _structured(result["stdout"], result["returncode"])):
             break
     record["schema_retries"] = attempt
     record["returncode"] = result["returncode"]
