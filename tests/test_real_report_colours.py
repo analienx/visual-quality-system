@@ -264,11 +264,17 @@ def test_a_scale_never_becomes_one_colour(report, tmp_path, fake_ms, brand):  # 
 
 
 @pytest.mark.parametrize("brand", ["#7A1FA2", "#FFB300", "#0B5FFF"])
-def test_a_map_on_the_themes_own_scale_keeps_its_shades(report, tmp_path, fake_ms, brand):  # noqa: F811
-    _theme(report, minimum="#B1BFD5", center="#6A7A98", maximum="#1E2F4B")
+@pytest.mark.parametrize("ends", [("#B1BFD5", "#1E2F4B"), ("#D64550", "#118DFF")])
+def test_a_map_on_the_themes_own_scale_keeps_its_shades(report, tmp_path, fake_ms, brand, ends):  # noqa: F811
+    _theme(report, minimum=ends[0], center="#6A7A98", maximum=ends[1])
     stops = {k: {"color": {"expr": {"Literal": {"Value": f"'{k}Color'"}}}} for k in ("min", "max")}
     _put(report, "map", "shapeMap", {"dataPoint": [{"properties": {"fillRule": {"linearGradient2": stops}}}]})
     out, theme = _dark(report, tmp_path, "--brand", brand)
+    written = json.loads((out / "definition/pages/T1/visuals/map/visual.json").read_text(encoding="utf-8"))
+    rule = written["visual"]["objects"]["dataPoint"][0]["properties"]["fillRule"]["linearGradient2"]
+    assert all(set(rule[k]["color"]) == {"expr"} for k in stops)  # Power BI draws nothing without the wrapper
+    if ends[0] == "#D64550":
+        return
     assert contrast_ratio(theme["minimum"], theme["maximum"]) >= 1.4
     assert contrast_ratio(theme["maximum"], DARK["foreground"]) >= 4.4  # also a data bar behind numbers
     doc = json.loads((out / "definition/pages/T1/visuals/map/visual.json").read_text(encoding="utf-8"))
