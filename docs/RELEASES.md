@@ -6,7 +6,13 @@
 
 ## Published versions
 
-### v0.9.2 — latest
+### v0.10.0 — latest
+
+**Published 23 December 2026.** `vqs restyle` keeps text, backgrounds and colour scales readable and meaningful on real reports, in light and dark mode, and `vqs gate` fails when they are not. Rendered on Microsoft's eight public sample reports. The owner accepted author-side review alone; no report-level G2/G4/G6 acceptance.
+
+[Download v0.10.0](https://github.com/analienx/visual-quality-system/releases/tag/v0.10.0) · [SHA-256 checksums](https://github.com/analienx/visual-quality-system/releases/download/v0.10.0/SHA256SUMS) · [Release notes and limits](RELEASE_NOTES_v0.10.0.md)
+
+### v0.9.2
 
 **Published 23 December 2026.** Correction release: Microsoft validator problems beyond the first 50 now count, `vqs set` writes nothing when the validator gives no answer, `vqs restyle` exit codes 1 and 2 match the other commands, and MCP agents get the real `vqs_xray` result. Found by an independent review of v0.9.1; the fixes have author-side review only. Static CI only; no report-level G2/G4/G6 acceptance.
 

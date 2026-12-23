@@ -99,9 +99,9 @@ def test_gate_reviews_baseline_with_the_head_config(tmp_path: Path,
     seen = []
     original = gate.evaluate
 
-    def spy(report, model=None, config=None):
+    def spy(report, model=None, config=None, **options):
         seen.append(config)
-        return original(report, model, config)
+        return original(report, model, config, **options)
 
     monkeypatch.setattr(gate, "evaluate", spy)
     config = {"rules": {}, "marker": "strict"}

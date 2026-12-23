@@ -1,0 +1,493 @@
+"""What colour does a report really show? Theme references resolved to hex, shared by restyle and the gate.
+
+Real reports use theme colours for structure, not only for charts: a white panel can be "theme colour 8".
+Everything here reads PBIR and theme JSON only; a theme a report does not carry falls back to Power BI's defaults.
+"""
+from __future__ import annotations
+
+import colorsys
+import copy
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+# Power BI's default chart colours, for reports that name a built-in theme without including the file.
+_DEFAULT_SERIES = ["#118DFF", "#12239E", "#E66C37", "#6B007B", "#E044A7", "#744EC2", "#D9B300", "#D64550"]
+# (minimum, center, maximum) of the default themes, for colour scales that name no colours of their own.
+_DEFAULT_SCALE = {"Fluent2": ("#FCE4D6", "#FAFAFA", "#D4EDFC"), "": ("#DEEFFF", "#D9B300", "#118DFF")}
+_HEX = re.compile(r"#[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?")
+_SEE_THROUGH = {"textbox", "shape", "basicShape", "image", "actionButton", "group", "pageNavigator", "bookmarkNavigator"}
+# Text that sits on the visual's own background: (group, text colour, colour behind it).
+_LABELS = (("referenceLabelTitle", "titleFontColor", None), ("referenceLabelValue", "valueFontColor", None),
+           ("referenceLabelDetail", "detailFontColor", None), ("cardTitle", "color", None),
+           *((g, "dataLabelColor", None) for g in ("referenceLine", "y1AxisReferenceLine", "xAxisReferenceLine")),
+           ("categoryAxis", "titleColor", None), ("valueAxis", "titleColor", None),
+           ("header", "fontColor", "background"), ("items", "fontColor", "background"), ("date", "fontColor", "background"),
+           ("categoryLabels", "categoryLabelFontColor", None), ("dataLabels", "dataLabelFontColor", None),
+           ("levelHeader", "levelTitleFontColor", None), ("levelHeader", "levelSubtitleFontColor", None),
+           ("keyInfluencersVisual", "primaryFontColor", None), ("keyInfluencersVisual", "secondaryFontColor", None))
+_TABLE_GROUPS = {"columnHeaders": ("fontColor", "backColor"), "rowHeaders": ("fontColor", "backColor"),
+                 "total": ("fontColor", "backColor"), "rowTotal": ("fontColor", "backColor"),
+                 "columnTotal": ("fontColor", "backColor"), "subTotals": ("fontColor", "backColor")}
+
+
+def rgb(color: str) -> tuple[float, float, float]:
+    return tuple(int(color[i:i + 2], 16) / 255 for i in (1, 3, 5))
+
+
+def to_hex(value: tuple[float, float, float]) -> str:
+    return "#" + "".join(f"{round(max(0.0, min(1.0, v)) * 255):02X}" for v in value)
+
+
+def mix(color: str, other: str, amount: float) -> str:
+    return to_hex(tuple(a + (b - a) * amount for a, b in zip(rgb(color), rgb(other))))
+
+
+def _luminance(color: str) -> float:
+    r, g, b = (v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4 for v in rgb(color))
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def contrast(first: str, second: str) -> float:
+    low, high = sorted((_luminance(first), _luminance(second)))
+    return (high + 0.05) / (low + 0.05)
+
+
+def readable_on(color: str, backgrounds: list[str], mode: str, minimum: float = 3.0) -> str:
+    """`color`, or the same hue moved darker (light) / lighter (dark) until it is visible on every background."""
+    step = -0.01 if mode == "light" else 0.01
+    h, light, s = colorsys.rgb_to_hls(*rgb(color))
+    while min(contrast(color, bg) for bg in backgrounds) < minimum and 0.0 < light < 1.0:
+        light = max(0.0, min(1.0, light + step))
+        color = to_hex(colorsys.hls_to_rgb(h, light, s))
+    return color
+
+
+def lightness(color: str) -> float:
+    """Perceived lightness, 0 to 1 (CIE L*)."""
+    y = _luminance(color)
+    return (116 * y ** (1 / 3) - 16) / 100 if y > 0.008856 else 9.033 * y
+
+
+def is_neutral(color: str, tint: float = 0.16) -> bool:
+    """White, grey, black or a barely tinted version of them: used for structure, not as a chart colour."""
+    values = rgb(color)
+    return max(values) - min(values) < tint
+
+
+def is_status(color: str) -> bool:
+    """A clearly red, amber or green colour: on a single KPI it usually means bad, warning or good."""
+    r, g, b = rgb(color)
+    hue, _, sat = colorsys.rgb_to_hls(r, g, b)
+    degrees = hue * 360
+    return sat > 0.4 and max(r, g, b) - min(r, g, b) > 0.25 and (
+        degrees <= 50 or degrees >= 340 or 90 <= degrees <= 165)
+
+
+def signal(color: str) -> str | None:
+    if not is_status(color):
+        return None
+    hue = colorsys.rgb_to_hls(*rgb(color))[0] * 360
+    return "green" if 90 <= hue <= 165 else "amber" if 15 < hue <= 50 else "red"
+
+
+def same_hue(first: str, second: str) -> bool:
+    """Same colour family, however pale or dark; grey only matches grey."""
+    if is_neutral(first, 0.06) or is_neutral(second, 0.06):
+        return is_neutral(first) and is_neutral(second)  # a dark theme's greys are slightly blue
+    apart = abs(colorsys.rgb_to_hls(*rgb(first))[0] - colorsys.rgb_to_hls(*rgb(second))[0])
+    return min(apart, 1 - apart) <= 1 / 9
+
+
+def is_diverging(low: str, high: str) -> bool:
+    """Two ends with different meanings (red to blue), or an end in a status colour; not a light-to-dark ramp."""
+    if signal(low) != signal(high):
+        return True
+    return not (is_neutral(low, 0.06) or is_neutral(high, 0.06) or same_hue(low, high))
+
+
+def _load(path: Path) -> dict[str, Any]:
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return {}
+    return doc if isinstance(doc, dict) else {}
+
+
+def custom_theme(report: Path) -> dict[str, Any]:
+    """The report's own theme (registered file or a built-in one it carries); {} without one."""
+    collection = _load(report / "definition" / "report.json").get("themeCollection")
+    entry = collection.get("customTheme") if isinstance(collection, dict) else None
+    name = entry.get("name") if isinstance(entry, dict) else None
+    if not isinstance(name, str) or not name or Path(name).name != name:
+        return {}
+    resources = report / "StaticResources"
+    return (_load(resources / "RegisteredResources" / name)
+            or _load(resources / "SharedResources" / "BuiltInThemes" / f"{name.removesuffix('.json')}.json"))
+
+
+def tokens(report: str | Path) -> dict[str, Any]:
+    """background, foreground, secondary text and chart colours in effect for a report."""
+    report = Path(report)
+    collection = _load(report / "definition" / "report.json").get("themeCollection")
+    base = collection.get("baseTheme") if isinstance(collection, dict) else None
+    fluent = isinstance(base, dict) and str(base.get("name")).startswith("Fluent2")
+    out = {
+        "fluent": fluent, "backgroundLight": "#C8C6C4" if fluent else "#F3F2F1", "backgroundNeutral": "#C8C6C4",
+        "foregroundNeutralTertiary": "#B3B0AD", "secondaryBackground": "#F5F5F5", "shapeStroke": "#D1D1D1",
+        **dict(zip(("minimum", "center", "maximum"), _DEFAULT_SCALE["Fluent2" if fluent else ""])),
+        "background": "#FFFFFF", "foreground": "#252423", "foregroundNeutralSecondary": "#605E5C",
+        "dataColors": list(_DEFAULT_SERIES)}
+    bases = sorted((report / "StaticResources" / "SharedResources" / "BaseThemes").glob("*.json"))
+    for doc in (*(_load(b) for b in bases[:1]), custom_theme(report)):
+        for key in [k for k in out if k not in ("dataColors", "fluent")]:
+            if isinstance(doc.get(key), str) and _HEX.fullmatch(doc[key]):
+                out[key] = doc[key][:7].upper()
+        series = doc.get("dataColors")
+        if isinstance(series, list) and series and all(isinstance(c, str) and _HEX.fullmatch(c) for c in series):
+            out["dataColors"] = [c[:7].upper() for c in series]
+    return out
+
+
+def shade(color: str, percent: Any) -> str:
+    """Power BI's tint (towards white) or shade (towards black) of a theme colour."""
+    if isinstance(percent, bool) or not isinstance(percent, (int, float)):
+        return color
+    return mix(color, "#FFFFFF" if percent > 0 else "#000000", min(abs(percent), 1.0))
+
+
+def reference(node: Any) -> tuple[int, Any] | None:
+    """(ColorId, Percent) of a theme reference."""
+    ref = node.get("ThemeDataColor") if isinstance(node, dict) else None
+    slot = ref.get("ColorId") if isinstance(ref, dict) else None
+    return (slot, ref.get("Percent", 0)) if isinstance(slot, int) and not isinstance(slot, bool) and slot >= 0 else None
+
+
+def slot_colour(slot: int, theme: dict[str, Any]) -> str:
+    if slot < 2:  # always pure white and black in Power BI, whatever the theme's background and text colours are
+        return "#FFFFFF" if slot == 0 else "#000000"
+    return theme["dataColors"][(slot - 2) % len(theme["dataColors"])]
+
+
+def resolve(node: Any, theme: dict[str, Any]) -> str | None:
+    """Hex of a colour value: literal, theme reference, or None for a rule, a measure or a transparent colour."""
+    while isinstance(node, dict) and "ThemeDataColor" not in node and "Literal" not in node:
+        node = next((node[k] for k in ("solid", "color", "expr") if k in node), None)
+    ref = reference(node)
+    if ref:
+        return shade(slot_colour(ref[0], theme), ref[1])
+    value = node.get("Literal") if isinstance(node, dict) else node
+    text = value.get("Value") if isinstance(value, dict) else value
+    text = text.strip().strip("'") if isinstance(text, str) else ""
+    if text != "dataColors" and isinstance(theme.get(text), str):
+        return theme[text]  # a named theme colour, such as 'backgroundLight'
+    return text[:7].upper() if _HEX.fullmatch(text) and not text.upper().endswith("00", 7) else None
+
+
+def walk_references(node: Any, path: tuple = ()):
+    """(path, slot, percent) of every theme reference under `node`; the path leads to the holding expression."""
+    if isinstance(node, dict):
+        ref = reference(node)
+        if ref:
+            yield path, *ref
+            return
+        for key, child in node.items():
+            yield from walk_references(child, (*path, key))
+    elif isinstance(node, list):
+        for i, child in enumerate(node):
+            yield from walk_references(child, (*path, i))
+
+
+def documents(report: Path):
+    """(file, document) of every page and visual."""
+    pages = report / "definition" / "pages"
+    for file in sorted([*pages.glob("*/page.json"), *pages.glob("*/visuals/*/visual.json")]):
+        doc = _load(file)
+        if doc:
+            yield file, doc
+
+
+def neutral_map(theme: dict[str, Any], palette: dict[str, Any]):
+    """Moves a grey from the old background-to-text range onto the new one, so light and dark both keep the order."""
+    if (theme["background"], theme["foreground"]) == (palette["surface"], palette["foreground"]):
+        return lambda color: color  # already in these colours
+    paper, ink = lightness(theme["background"]), lightness(theme["foreground"])
+    span = (paper - ink) or 1.0
+
+    def move(color: str) -> str:
+        return mix(palette["surface"], palette["foreground"], max(0.0, min(1.0, (paper - lightness(color)) / span)))
+    return move
+
+
+def series_for(report: Path, palette: dict[str, Any], readable) -> list[str]:
+    """New chart colours, slot by slot. Outside chart data, a white or grey slot is structure and stays neutral, and
+    a red or green one keeps its meaning, as does a red, amber or green set for a named measure. Every other slot, and one only used for data, takes the palette in order."""
+    theme, chosen = tokens(report), list(palette["dataColors"])
+    move, used, status = neutral_map(theme, palette), set(), set()
+    for _, doc in documents(report):
+        used |= {slot - 2 for path, slot, _ in walk_references(doc) if slot >= 2 and "dataPoint" not in path}
+        status |= {slot - 2 for _, slot, _ in measure_colours(doc) if slot >= 2 and signal(slot_colour(slot, theme))}
+    out, free = [], 0
+    for i in range(max([len(chosen), *(s + 1 for s in used | status if s < 1000)])):
+        old = slot_colour(i + 2, theme)
+        if i in used and is_neutral(old):
+            out.append(move(old))
+        elif i in status or (i in used and signal(old) in ("red", "green")):
+            out.append(readable(old))
+        else:
+            out.append(chosen[free % len(chosen)])
+            free += 1
+    return out
+
+
+def recolour_theme(node: Any, move, series: dict[str, str], readable) -> Any:
+    """A theme's own style settings with new colours; sizes, fonts and switches stay."""
+    if isinstance(node, dict):
+        ref = reference(node.get("expr"))
+        if ref and ref[0] < 2:
+            return move(shade("#FFFFFF" if ref[0] == 0 else "#000000", ref[1]))
+        return {k: recolour_theme(v, move, series, readable) for k, v in node.items()}
+    if isinstance(node, list):
+        return [recolour_theme(v, move, series, readable) for v in node]
+    if isinstance(node, str) and _HEX.fullmatch(node):
+        old, alpha = node[:7].upper(), node[7:]
+        return (move(old) if is_neutral(old) else series.get(old) or readable(old)) + alpha
+    return node
+
+
+def merge_styles(base: Any, over: Any) -> Any:
+    """`over` laid on `base`; style entries are matched by their $id."""
+    if isinstance(base, dict) and isinstance(over, dict):
+        return {**base, **{k: merge_styles(base[k], v) if k in base else v for k, v in over.items()}}
+    if isinstance(base, list) and isinstance(over, list):
+        out = copy.deepcopy(base)
+        for entry in over:
+            at = next((i for i, e in enumerate(out) if isinstance(e, dict) and e.get("$id") == entry.get("$id")), None)
+            if at is None:
+                out.append(entry)
+            else:
+                out[at] = merge_styles(out[at], entry)
+        return out
+    return over
+
+
+def _placeholder(node: Any) -> str | None:
+    literal = node.get("Literal") if isinstance(node, dict) else None
+    value = literal.get("Value") if isinstance(literal, dict) else None
+    return value.strip("'") if isinstance(value, str) else None
+
+
+def names_a_measure(entry: Any) -> bool:
+    """A chart colour set for one named measure ("Actual overspent"), not for a category value."""
+    selector = entry.get("selector") if isinstance(entry, dict) else None
+    return isinstance(selector, dict) and isinstance(selector.get("metadata"), str) and "data" not in selector
+
+
+def measure_colours(doc: dict[str, Any]):
+    """(path, slot, percent) of theme colours set for a named measure."""
+    visual = doc.get("visual")
+    objects = visual.get("objects") if isinstance(visual, dict) else None
+    entries = objects.get("dataPoint") if isinstance(objects, dict) else None
+    for i, entry in enumerate(entries if isinstance(entries, list) else []):
+        if names_a_measure(entry):
+            yield from walk_references(entry, ("visual", "objects", "dataPoint", i))
+
+
+def scales(doc: dict[str, Any], theme: dict[str, Any]) -> dict[tuple, dict[str, str]]:
+    """{path of a colour scale: {min, mid, max}} with resolved colours."""
+    out: dict[tuple, dict[str, str]] = {}
+
+    def walk(node: Any, path: tuple) -> None:
+        if isinstance(node, dict):
+            for kind in ("linearGradient2", "linearGradient3"):
+                if isinstance(node.get(kind), dict):
+                    stops = {}
+                    for stop, own in (("min", "minimum"), ("mid", "center"), ("max", "maximum")):
+                        if isinstance(node[kind].get(stop), dict):
+                            value = node[kind][stop].get("color")
+                            value = value.get("expr", value) if isinstance(value, dict) else value
+                            # "minColor" and the like, or no colour at all: the theme's own scale.
+                            unset = value is None or _placeholder(value) == f"{stop}Color"
+                            stops[stop] = theme[own] if unset else resolve(value, theme)
+                    stops = {k: v for k, v in stops.items() if v}
+                    if {"min", "max"} <= stops.keys():
+                        out[(*path, kind)] = stops
+            for key, child in node.items():
+                walk(child, (*path, key))
+        elif isinstance(node, list):
+            for i, child in enumerate(node):
+                walk(child, (*path, i))
+
+    visual = doc.get("visual")
+    for root in ("objects", "visualContainerObjects"):
+        walk(visual.get(root) if isinstance(visual, dict) else None, ("visual", root))
+    return out
+
+
+def flattened(before: dict[str, str], after: dict[str, str]) -> bool:
+    """A colour scale whose two ends could be told apart and now look the same."""
+    was, now = (contrast(s["min"], s["max"]) for s in (before, after))
+    return was >= 1.6 and now < 1.4 and (same_hue(after["min"], after["max"]) or is_neutral(after["min"], 0.06)
+                                         or is_neutral(after["max"], 0.06))
+
+
+def painted_by_measure(node: Any, colour: bool = False) -> bool:
+    """A colour property whose value a measure or column returns, not a scale or a rule with colours in the file."""
+    if isinstance(node, dict):
+        if colour and node.keys() & {"Measure", "Aggregation", "Column"}:
+            return True
+        return any(painted_by_measure(child, colour or str(key).casefold().endswith("color"))
+                   for key, child in node.items() if key not in ("FillRule", "Conditional"))
+    return isinstance(node, list) and any(painted_by_measure(child, colour) for child in node)
+
+
+# ---- which text sits on which background
+
+def _entry(holder: Any, group: str) -> dict[str, Any]:
+    """A group's properties in its normal state. Power BI keeps the on/off switch apart from the default state."""
+    entries, out = holder.get(group) if isinstance(holder, dict) else None, {}
+    for wanted in (None, {"id": "default"}):
+        for entry in entries if isinstance(entries, list) else []:
+            if isinstance(entry, dict) and entry.get("selector") == wanted and isinstance(entry.get("properties"), dict):
+                out.update(entry["properties"])
+    return out
+
+
+def _literal(props: dict[str, Any], name: str) -> str | None:
+    node = props.get(name)
+    for key in ("expr", "Literal", "Value"):
+        node = node.get(key) if isinstance(node, dict) else None
+    return node if isinstance(node, str) else None
+
+
+def _covers(props: dict[str, Any], default: bool, *names: str) -> bool:
+    """Is this fill drawn, and solid enough to be the background of the text on it?"""
+    show = _literal(props, "show")
+    if not (default if show is None else show == "true"):
+        return False
+    value = next((v for n in names if (v := _literal(props, n))), "0").rstrip("DLdl")
+    try:
+        return float(value) < 50
+    except ValueError:
+        return True
+
+
+def _box(doc: dict[str, Any], docs: dict[str, dict[str, Any]]) -> tuple[float, float, float, float, float] | None:
+    x = y = 0.0
+    here, seen = doc, 0
+    own = doc.get("position")
+    if not isinstance(own, dict):
+        return None
+    try:
+        while isinstance(here, dict) and seen < 20:
+            x, y = x + float(here["position"]["x"]), y + float(here["position"]["y"])
+            here, seen = docs.get(here.get("parentGroupName")), seen + 1
+        return x, y, float(own["width"]), float(own["height"]), float(own.get("z", 0))
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _surface(doc: dict[str, Any], theme: dict[str, Any]) -> tuple[bool, str | None]:
+    """(something opaque is drawn, its colour or None when unknown) for one visual."""
+    visual = doc.get("visual")
+    if not isinstance(visual, dict):
+        return False, None
+    kind = str(visual.get("visualType", ""))
+    if kind == "image":
+        return True, None
+    if kind in ("shape", "basicShape", "actionButton"):
+        fill = _entry(visual.get("objects"), "fill")
+        if "fillColor" in fill and _covers(fill, True, "transparency"):
+            return True, resolve(fill["fillColor"], theme)
+    chrome = _entry(visual.get("visualContainerObjects"), "background")
+    if not _covers(chrome, kind not in _SEE_THROUGH, "transparency"):
+        return False, None
+    return True, resolve(chrome["color"], theme) if "color" in chrome else theme["background"]
+
+
+def page_text(page: dict[str, Any], docs: dict[str, dict[str, Any]], theme: dict[str, Any]):
+    """(visual, path to the colour, text colour, background colour) where both are known and one was chosen by hand."""
+    props = _entry(page.get("objects"), "background")
+    paper = resolve(props["color"], theme) if "color" in props else None
+    boxes = {name: _box(doc, docs) for name, doc in docs.items()}
+    for name, doc in docs.items():
+        visual, box = doc.get("visual"), boxes[name]
+        if not isinstance(visual, dict) or box is None:
+            continue
+        drawn, behind = _surface(doc, theme)
+        if not drawn:
+            cx, cy, behind = box[0] + box[2] / 2, box[1] + box[3] / 2, paper
+            for _, other in sorted((b[4], n) for n, b in boxes.items() if b and n != name and b[4] < box[4]
+                                   and b[0] <= cx <= b[0] + b[2] and b[1] <= cy <= b[1] + b[3]):
+                covered, colour = _surface(docs[other], theme)
+                if covered:
+                    behind = colour
+        objects, chrome = visual.get("objects"), visual.get("visualContainerObjects")
+
+        def pairs(holder: Any, root: str, group: str, text: str, back: str | None = None,
+                  default: str = "foreground", back_group: str | None = None, name=name, behind=behind):
+            """One row per state or measure of a text group that has a colour of its own, or a fill behind it."""
+            groups = holder if isinstance(holder, dict) else {}
+            entries, fills = ([e if isinstance(e, dict) and isinstance(e.get("properties"), dict) else {"properties": {}}
+                               for e in found] if isinstance(found := groups.get(g), list) else []
+                              for g in (group, back_group or group))
+            if any(_literal(e["properties"], "show") == "false" and not e.get("selector") for e in entries):
+                return
+            for i, entry in enumerate(entries):
+                selector = entry.get("selector")
+                if isinstance(selector, dict) and "scopeId" in str(selector.get("data")):  # one category's own label
+                    continue
+                own = next((f["properties"][back] for f in fills if back in f["properties"]
+                            and f.get("selector") == selector), None)
+                if text not in entry["properties"] and (own is None or back_group):
+                    continue
+                if own is None:
+                    own = next((f["properties"][back] for f in fills if back in f["properties"]
+                                and f.get("selector") in (None, {"id": "default"})), None)
+                ink = resolve(entry["properties"][text], theme) if text in entry["properties"] else theme[default]
+                ground = (resolve(own, theme) if own is not None else None) or behind
+                if ink and ground:
+                    yield name, ("visual", root, group, i, "properties", text), ink, ground
+
+        kind = str(visual.get("visualType", ""))
+        rows = [*pairs(chrome, "visualContainerObjects", "title", "fontColor", "background"),
+                *pairs(chrome, "visualContainerObjects", "subTitle", "fontColor")]
+        if kind in ("tableEx", "pivotTable"):
+            rows += [r for g, names in _TABLE_GROUPS.items() for r in pairs(objects, "objects", g, *names)]
+            rows += [r for n in ("Primary", "Secondary")
+                     for r in pairs(objects, "objects", "values", f"fontColor{n}", f"backColor{n}")]
+        elif kind in ("shape", "basicShape", "actionButton", "pageNavigator", "bookmarkNavigator"):
+            rows += pairs(objects, "objects", "text", "fontColor", "fillColor", "foreground", "fill")
+        elif kind == "textbox":
+            pass
+        else:
+            rows += [r for g in ("categoryAxis", "valueAxis", "legend") for r in pairs(objects, "objects", g, "labelColor")]
+            rows += [r for g, p, back in _LABELS for r in pairs(objects, "objects", g, p, back)]
+            if kind in ("lineChart", "areaChart", "stackedAreaChart"):  # elsewhere labels can sit inside a bar
+                rows += pairs(objects, "objects", "labels", "color")
+            if "card" in kind.casefold():
+                rows += [r for g, p in (("labels", "color"), ("categoryLabels", "color"), ("value", "fontColor"),
+                                        ("label", "fontColor")) for r in pairs(objects, "objects", g, p)]
+        yield from rows
+        if kind == "textbox" and behind:
+            for i, entry in enumerate(objects.get("general") or [] if isinstance(objects, dict) else []):
+                paragraphs = ((entry.get("properties") or {}).get("paragraphs") if isinstance(entry, dict) else None) or []
+                for j, paragraph in enumerate(paragraphs if isinstance(paragraphs, list) else []):
+                    runs = paragraph.get("textRuns") if isinstance(paragraph, dict) else None
+                    for k, run in enumerate(runs if isinstance(runs, list) else []):
+                        style = run.get("textStyle") if isinstance(run, dict) else None
+                        ink = resolve(style.get("color"), theme) if isinstance(style, dict) and "color" in style else None
+                        if ink:
+                            yield name, ("visual", "objects", "general", i, "properties", "paragraphs", j, "textRuns", k,
+                                         "textStyle", "color"), ink, behind
+
+
+def report_text(report: Path) -> dict[tuple, tuple[str, str]]:
+    """{(page, visual, path): (text colour, background colour)} for a whole report."""
+    theme, out = tokens(report), {}
+    for folder in sorted((report / "definition" / "pages").glob("*")):
+        docs = {f.parent.name: _load(f) for f in sorted(folder.glob("visuals/*/visual.json"))}
+        for name, path, ink, ground in page_text(_load(folder / "page.json"), docs, theme):
+            out[(folder.name, name, path)] = (ink, ground)
+    return out

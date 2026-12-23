@@ -18,6 +18,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from . import colours
 from .series_readability import categorical_series_findings
 
 SCHEMA_VERSION = "vqs.theme/1"
@@ -1109,6 +1110,11 @@ def _walk_doc(node: Any, path: list[Any], ctx: dict[str, Any],
         return
     if role == "dataColors":
         target_hex = str(palette["dataColors"][0])
+    elif (role in ("accent", "outline") and visual_type != "shapeMap" and ctx.get("_theme")
+            and colours.is_neutral(hex_value)
+            and (role == "accent" or colours.contrast(hex_value, ctx["_theme"]["background"]) < 2)):
+        # A white or grey panel, line or border is structure: it stays neutral instead of taking the brand colour.
+        target_hex = colours.neutral_map(ctx["_theme"], palette)(hex_value)
     else:
         target_hex = str(palette.get(role, palette["foreground"]))
     out.append({**{k: v for k, v in ctx.items() if not k.startswith("_")},
@@ -1123,6 +1129,7 @@ def inventory(report_dir: Path, palette: dict[str, Any] | None = None,
     """Every hex/enum occurrence in the report, path-classified."""
     report_dir = Path(report_dir)
     source_colors = _source_data_colors(report_dir)
+    before = colours.tokens(report_dir) if palette is not None else None
     out: list[dict[str, Any]] = []
     pages_root = report_dir / "definition" / "pages"
     docs: list[tuple[str, Path, dict[str, Any]]] = []
@@ -1178,7 +1185,7 @@ def inventory(report_dir: Path, palette: dict[str, Any] | None = None,
             doc = _read_json(file_path)
         except (OSError, ValueError):
             continue
-        local_ctx = dict(ctx)
+        local_ctx = {**ctx, "_theme": before}
         if local_ctx["kind"] == "visual" and isinstance(doc, dict):
             visual = doc.get("visual") or {}
             if isinstance(visual, dict):
@@ -1505,12 +1512,19 @@ def build_plan(report: str | Path, mode: str,
     existing_doc, existing_file = _registered_theme(report_dir)
     existing_name = existing_file.name if existing_file is not None else ""
     if (existing_name.startswith(f"VQSAdaptive-{mode}-")
-            and existing_doc == compile_theme(palette, mode, existing_name)):
+            and existing_doc is not None and existing_doc.get("dataColors")
+            and all(c in palette["dataColors"] or colours.is_neutral(c) or colours.signal(c)
+                    for c in existing_doc["dataColors"])
+            and existing_doc == compile_theme(palette, mode, existing_name, existing_doc, existing_doc["dataColors"],
+                                              tuple(existing_doc.get(k) for k in ("minimum", "center", "maximum")))):
         theme_name = existing_name
+        theme_doc = existing_doc
+    else:
+        theme_doc = _report_theme(report_dir, palette, mode, theme_name)
     return {"schema": SCHEMA_VERSION, "mode": mode,
             "sourceDigest": digest,
             "paletteHash": palette_hash(palette),
-            "themeFileName": theme_name,
+            "themeFileName": theme_name, "theme": theme_doc,
             "counts": _counts(occurrences),
             "occurrences": occurrences, "changes": changes,
             "reportDir": report_dir}
@@ -1535,76 +1549,126 @@ def _solid(hex_color: str) -> dict[str, Any]:
     return {"solid": {"color": hex_color}}
 
 
-def compile_theme(palette: dict[str, Any], mode: str,
-                  theme_name: str) -> dict[str, Any]:
-    """Compile the native registered theme for ``mode``."""
+def _text_classes(palette: dict[str, Any]) -> dict[str, Any]:
+    """Text colours only: a restyle must not resize text, or numbers no longer fit their cards."""
+    colours = {"title": "foreground", "header": "foreground", "label": "mutedForeground", "callout": "foreground"}
+    fonts = palette.get("fonts") or {}
+    return {name: {"color": str(palette[role]), **({"fontFace": fonts[name]} if name in fonts else {})}
+            for name, role in colours.items()}
+
+
+def compile_theme(palette: dict[str, Any], mode: str, theme_name: str, source: dict[str, Any] | None = None,
+                  series: list[str] | None = None, scale: tuple[str, str, str] | None = None) -> dict[str, Any]:
+    """The registered theme: the report's own (already recoloured) theme ``source`` with this palette on top."""
     p = palette
-    fonts = {"title": "Segoe UI", "header": "Segoe UI Semibold", "label": "Segoe UI",
-             "callout": "Segoe UI Semibold", **p.get("fonts", {})}
-    slicer_style = {
-        "items": [{"background": _solid(str(p["slicerBackground"])),
-                   "fontColor": _solid(str(p["slicerForeground"]))}],
-        "header": [{"background": _solid(str(p["slicerBackground"])),
-                    "fontColor": _solid(str(p["slicerForeground"]))}],
+
+    def c(role: str) -> dict[str, Any]:
+        return _solid(str(p[role]))
+
+    slicer = {"items": [{"background": c("slicerBackground"), "fontColor": c("slicerForeground")}],
+              "header": [{"background": c("slicerBackground"), "fontColor": c("slicerForeground")}]}
+    total = [{"backColor": c("surfaceElevated"), "fontColor": c("foreground")}]
+    table = {"columnHeaders": [{"backColor": c("tableHeader"), "fontColor": c("tableHeaderForeground")}],
+             "values": [{"backColorPrimary": c("surface"), "backColorSecondary": c("rowAlternate"),
+                         "fontColorPrimary": c("foreground"), "fontColorSecondary": c("foreground")}],
+             "total": total, "grid": [{"gridHorizontalColor": c("gridline")}]}
+    axis = [{"gridlineColor": c("gridline"), "labelColor": c("mutedForeground")}]
+    tabs = {"*": {"fill": [{"$id": "press", "fillColor": c("gridline")}, {"$id": "selected", "fillColor": c("accent")}],
+                  "text": [{"$id": "selected", "fontColor": c("accentForeground")}]},
+            "Tab": {"text": [{"$id": "selected", "fontColor": c("foreground")}]}}
+    slices = {"dataPoint": [{"borderColor": c("surface")}]}
+    tile = {"fillCustom": [{"$id": "default", "fillColor": c("surface")}, {"$id": "interaction:press", "fillColor": c("gridline")}]}
+    # Fixed light colours of Power BI's default themes; the rest follows the named colours below.
+    styles = {
+        "*": {"*": {"background": [{"color": c("surface"), "transparency": 0}],
+                    "border": [{"color": c("gridline")}], "categoryAxis": axis, "valueAxis": axis,
+                    "visualHeader": [{"foreground": c("foreground"), "background": c("surface"),
+                                      "border": c("gridline")}]}},
+        "slicer": {"*": slicer}, "filterSlicer": {"*": slicer},
+        "tableEx": {"*": table}, "pivotTable": {"*": {**table, "rowHeaders": total}},
+        "card": {"*": {"labels": [{"color": c("foreground")}], "categoryLabels": [{"color": c("mutedForeground")}]}},
+        "cardVisual": {"*": {
+            "referenceLabelDetail": [{"$id": "default", "detailBackgroundColor": c("surfaceElevated")}],
+            "outline": [{"$id": "default", "lineColor": c("gridline")}],
+            "divider": [{"$id": "default", "dividerColor": c("gridline")}]}},
+        "advancedSlicerVisual": {"*": tile}, "pieChart": {"*": slices}, "donutChart": {"*": slices},
+        "pageNavigator": tabs, "bookmarkNavigator": tabs,
+        "keyDriversVisual": {"*": {"keyInfluencersVisual": [{
+            "canvasColor": c("surface"), "fontColor": c("foreground"), "primaryColor": c("accent"),
+            "primaryFontColor": c("accentForeground")}]}},
     }
-    table_style = {
-        "columnHeaders": [{"backColor": _solid(str(p["tableHeader"])),
-                           "fontColor": _solid(
-                               str(p["tableHeaderForeground"]))}],
-        "values": [{"backColorPrimary": _solid(str(p["surface"])),
-                    "backColorSecondary": _solid(str(p["rowAlternate"])),
-                    "fontColorPrimary": _solid(str(p["foreground"])),
-                    "fontColorSecondary": _solid(str(p["foreground"]))}],
-        "rowHeaders": [{"backColor": _solid(str(p["surfaceElevated"])),
-                        "fontColor": _solid(str(p["foreground"]))}],
-        "total": [{"backColor": _solid(str(p["surfaceElevated"])),
-                   "fontColor": _solid(str(p["foreground"]))}],
-    }
-    card_style = {
-        "labels": [{"color": _solid(str(p["foreground"]))}],
-        "categoryLabels": [{"color": _solid(str(p["mutedForeground"]))}],
-    }
-    return {
-        "$schema": THEME_SCHEMA,
-        "name": theme_name,
-        "dataColors": list(p["dataColors"]),
-        "background": str(p["canvas"]),
-        "foreground": str(p["foreground"]),
-        "tableAccent": str(p["accent"]),
-        "good": str(p["good"]), "neutral": str(p["neutral"]),
-        "bad": str(p["bad"]),
-        "maximum": str(p["gradientMax"]), "center": str(p["gradientCenter"]),
-        "minimum": str(p["gradientMin"]),
-        "textClasses": {
-            "title": {"fontFace": fonts["title"], "fontSize": 16,
-                      "color": str(p["foreground"]), "fontWeight": "bold"},
-            "header": {"fontFace": fonts["header"], "fontSize": 12,
-                       "color": str(p["foreground"]), "fontWeight": "bold"},
-            "label": {"fontFace": fonts["label"], "fontSize": 10,
-                      "color": str(p["mutedForeground"])},
-            "callout": {"fontFace": fonts["callout"], "fontSize": 28,
-                        "color": str(p["foreground"]), "fontWeight": "bold"},
-        },
-        "visualStyles": {
-            "*": {"*": {
-                "background": [{"color": _solid(str(p["surface"])),
-                                "transparency": 0}],
-                # Note: the official Oct-2026 theme schema admits outspace,
-                # outspacePane and filterCard, but Microsoft authoring CLI
-                # 0.5.0 rejects these report-level groups. Canvas/outspace
-                # are explicitly rewritten in page objects. The filter pane
-                # remains a documented Desktop-only coverage limitation.
-            }},
-            "slicer": {"*": slicer_style},
-            "filterSlicer": {"*": slicer_style},
-            # New card and advanced slicer objects differ from legacy
-            # styling; pinned Microsoft authoring rejects these defaults.
-            "tableEx": {"*": {k: v for k, v in table_style.items()
-                               if k != "rowHeaders"}},
-            "pivotTable": {"*": table_style},
-            "card": {"*": card_style},
-        },
-    }
+    named = {"background": "surface", "foreground": "foreground", "foregroundNeutralSecondary": "mutedForeground",
+             "foregroundNeutralTertiary": "subtleText", "foregroundNeutralLight": "subtleText",
+             "backgroundLight": "gridline", "backgroundNeutral": "gridline", "backgroundDark": "canvas",
+             "secondaryBackground": "surfaceElevated", "shapeStroke": "gridline", "disabledText": "subtleText",
+             "accent": "accent", "hyperlink": "accent", "visitedHyperlink": "accent", "tableAccent": "accent",
+             "good": "good", "neutral": "neutral", "bad": "bad"}
+    low, middle, high = scale or (p["gradientMin"], p["gradientCenter"], p["gradientMax"])
+    return {**colours.merge_styles(source or {}, {
+        "textClasses": _text_classes(p), "visualStyles": styles}),
+        "$schema": THEME_SCHEMA, "name": theme_name, "dataColors": list(series or p["dataColors"]),
+        **{key: str(p[role]) for key, role in named.items()},
+        "minimum": str(low), "center": str(middle), "maximum": str(high)}
+
+
+def _fluent_buttons(p: dict[str, Any]) -> dict[str, Any]:
+    """Button and slicer states that Power BI's Fluent default theme draws with fixed light or series colours."""
+    def c(role: str) -> dict[str, Any]:
+        return _solid(str(p[role]))
+
+    def button(fill: str | None, text: str) -> dict[str, Any]:
+        return {"text": [{"$id": "default", "fontColor": c(text)}], "icon": [{"$id": "default", "lineColor": c(text)}],
+                "fill": [*([{"$id": "default", "fillColor": c(fill)}] if fill else []),
+                         {"$id": "disabled", "fillColor": c("surfaceElevated")}]}
+
+    def slicer(fill: str, text: str) -> dict[str, Any]:
+        return {"fillCustom": [{"$id": "selection:selected", "fillColor": c(fill)}],
+                "value": [{"$id": "default", "fontColor": c("foreground")},
+                          {"$id": "selection:selected", "fontColor": c(text)}],
+                "label": [{"$id": "selection:selected", "fontColor": c(text)}]}
+
+    return {"actionButton": {"*": button("accent", "accentForeground"), "Icon & Text": button("accent", "accentForeground"),
+                             "Outline": button("surface", "foreground"), "Transparent": button(None, "foreground")},
+            "advancedSlicerVisual": {"*": slicer("accent", "accentForeground"), "Tab": slicer("surface", "foreground")}}
+
+
+def _report_theme(report_dir: Path, palette: dict[str, Any], mode: str, theme_name: str) -> dict[str, Any]:
+    """This report's theme in the new colours; its fonts, sizes and switches are kept."""
+    grounds = [str(palette["surface"]), str(palette["canvas"])]
+
+    def readable(color: str) -> str:
+        return colours.readable_on(color, grounds, mode)
+
+    before = colours.tokens(report_dir)
+    series = colours.series_for(report_dir, palette, readable)
+    own = {k: v for k, v in colours.custom_theme(report_dir).items() if k in ("textClasses", "visualStyles", "icons")}
+    if _registered_theme(report_dir)[0] is None and own:
+        # Two settings of Microsoft's built-in themes that its own validator rejects in a registered theme.
+        own = json.loads(json.dumps(own))
+        for kind, group, prop in (("cardVisual", "borderCustom", None), ("slicer", "items", "backgroundTransparency")):
+            for style in (own.get("visualStyles") or {}).get(kind, {}).values():
+                if prop is None:
+                    style.pop(group, None)
+                for entry in style.get(group, []):
+                    entry.pop(prop, None)
+    source = colours.recolour_theme(
+        own,
+        colours.neutral_map(before, palette), dict(zip(reversed(before["dataColors"][:len(series)]), reversed(
+            series[:len(before["dataColors"])]))), readable)
+    if before["fluent"]:
+        source = colours.merge_styles(source, {"visualStyles": _fluent_buttons(palette)})
+    # The theme's own scale also colours data bars and table cells, so text must stay readable on it.
+    low, high = before["minimum"], before["maximum"]
+    keep = colours.is_diverging(low, high)
+    middle = colours.neutral_map(before, palette)(before["center"]) if keep and colours.is_neutral(
+        before["center"]) else str(palette["gradientCenter"])
+    ink, away = str(palette["foreground"]), "dark" if mode == "light" else "light"
+    scale = tuple(colours.readable_on(c, [ink], away, 4.5) for c in (
+        low if keep else str(palette["gradientMin"]), middle, high if keep else str(palette["gradientMax"])))
+    if colours.flattened({"min": low, "max": high}, {"min": scale[0], "max": scale[2]}):
+        # Bounded by the text on it, the strong end cannot get stronger: the faint end moves to the background.
+        scale = tuple(colours.mix(scale[2], str(palette["surface"]), away_by) for away_by in (0.7, 0.35, 0))
+    return compile_theme(palette, mode, theme_name, source, series, scale)
 
 
 def _get_path(doc: Any, path: list[Any]) -> Any:
@@ -1829,15 +1893,14 @@ def apply_theme(report: str | Path, mode: str, palette: dict[str, Any],
         old_name = old_file.name if old_file is not None else None
         already = bool(
             old_name and old_name == plan["themeFileName"]
-            and old_doc == compile_theme(palette, mode, str(old_name)))
+            and old_doc == plan["theme"])
         theme_name = str(plan["themeFileName"])
         if not already:
             resources = (cand_report / "StaticResources"
                          / "RegisteredResources")
             resources.mkdir(parents=True, exist_ok=True)
-            theme_doc = compile_theme(palette, mode, theme_name)
             (resources / theme_name).write_text(
-                json.dumps(theme_doc, indent=2, ensure_ascii=False) + "\n",
+                json.dumps(plan["theme"], indent=2, ensure_ascii=False) + "\n",
                 encoding="utf-8")
             _update_report_json(cand_report, theme_name, old_name)
         # Sibling semantic model, byte-identical, when byPath is in-project.
@@ -1856,6 +1919,7 @@ def apply_theme(report: str | Path, mode: str, palette: dict[str, Any],
             "schema": SCHEMA_VERSION, "command": "apply", "status": "pass",
             "mode": mode, "paletteHash": plan["paletteHash"],
             "palette": palette, "themeFileName": theme_name,
+            "themeDataColors": plan["theme"]["dataColors"],
             "sourceReport": str(report_dir),
             "sourceDigest": plan["sourceDigest"],
             "candidateDigest": cand_digest,
@@ -2045,7 +2109,7 @@ def audit_candidate(candidate: str | Path) -> dict[str, Any]:
     if isinstance(palette, dict):
         theme_doc, _tf = _registered_theme(cand_report)
         actual_colors = (theme_doc or {}).get("dataColors")
-        expected_colors = palette.get("dataColors")
+        expected_colors = (manifest or {}).get("themeDataColors") or palette.get("dataColors")
         theme_match = actual_colors == expected_colors
         checks.append({"pair": "registered theme dataColors vs manifest",
                        "status": "pass" if theme_match else "fail"})

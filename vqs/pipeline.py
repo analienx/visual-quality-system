@@ -689,8 +689,11 @@ def _require_report_or_facts(report_dir: Any, facts: Any) -> str | None:
 
 
 def inspect_report(report_dir: str, model_dir: str | None = None,
-                   config: dict[str, Any] | None = None) -> dict[str, Any]:
+                   config: dict[str, Any] | None = None, *, remote_model_ok: bool = False) -> dict[str, Any]:
     """Measure check-ready facts for a report; envelope with ``facts``.
+
+    ``remote_model_ok``: the caller proved both reports it compares name the same online model,
+    and says in its result that the model itself was not checked.
 
     ``config`` supplies provenance context only (no rule thresholds in
     this lane). Never raises on bad input.
@@ -723,6 +726,8 @@ def inspect_report(report_dir: str, model_dir: str | None = None,
     raw_issues = (coverage.get("issues", [])
                   if isinstance(coverage, dict) else [])
     blockers = _blocking_coverage(raw_issues)
+    if remote_model_ok:
+        blockers = [b for b in blockers if b.get("rule") != "model_reference_remote"]
     if blockers:
         parsed = (coverage.get("parsed_pages", "?"),
                   coverage.get("parsed_visuals", "?"))

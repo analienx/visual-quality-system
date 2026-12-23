@@ -8,7 +8,7 @@ supports explicit `release_scope=powerbi-core|word-docx|combined`;
 this field is **not** a documented CLI flag. See
 [architecture](ARCHITECTURE.md) and [acceptance](ACCEPTANCE_MATRIX.md).
 
-Install the [v0.9.2 release wheel](https://github.com/analienx/visual-quality-system/releases/tag/v0.9.2) with `pip install <wheel-file>` (use `pip install -e .` only for development) to expose the `vqs`
+Install the [v0.10.0 release wheel](https://github.com/analienx/visual-quality-system/releases/tag/v0.10.0) with `pip install <wheel-file>` (use `pip install -e .` only for development) to expose the `vqs`
 entry point. Every command below was executed against synthetic fixtures
 during development; see `tests/test_pipeline.py` and
 `tests/test_validate_commands.py` for runnable shapes.
@@ -48,7 +48,9 @@ vqs fleet "C:/Reports" --style "Best.pbip"                  # the same for every
 - **Status colours:** a KPI value that stands out in red, amber or green keeps that hue. If most KPI values share the colour, it counts as the old styling and is replaced.
 - **Target lines and subtitles:** a red, amber or green reference line keeps its hue; grey text-box text that is weaker than the page's titles stays muted.
 - **Colour scales (maps, charts coloured by value):** if the page says "darker" or "lighter", the scale keeps its direction so the text stays true. Any other scale that ends up reversed is printed as `CHECK in Desktop`.
-- **Conditional formatting:** rules are kept. Text colours in a rule keep their hue but are made lighter or darker when they would be hard to read, and each change is printed. If a rule colours the cell background and the new text is hard to read on it, VQS prints `CHECK in Desktop` instead of guessing.
+- **Conditional formatting:** rules are kept. Text colours in a rule keep their hue but are made lighter or darker when they would be hard to read, and each change is printed. Cell colours in a rule are treated the same way. If one rule colours the cell and another its text, VQS prints `CHECK in Desktop` instead of guessing.
+- **The report's own theme:** its sizes, fonts and switches are kept; only colours change. White and grey theme colours stay white and grey areas. A scale from one colour to another (red to blue) and a red, amber or green set for a named measure keep their colours.
+- **Readable text:** VQS works out what is behind each text (banner, shape, panel, row) and adjusts text that became harder to read. The output counts these as `Kept readable or meaningful`. Labels of columns and bars can sit inside the bar, so VQS does not judge them. Colours that a measure returns cannot be adapted; when light becomes dark or the reverse, those visuals are printed as `CHECK in Desktop`.
 - **Left unchanged:** colours VQS cannot classify safely. The output counts them per page.
 - **Exit codes:** `0` no new Microsoft validation errors or warnings; `1` new ones in the copy; `2` refused, the validator could not run (the copy is not validated) or a failed integrity check. Up to v0.9.1, `1` and `2` were swapped for new errors and a missing validator.
 
@@ -367,12 +369,18 @@ something else. These fail like any new finding and can be excused with the same
 
 - a red, amber or green KPI value, target line or conditional colour that is gone or changed sides (red to green);
 - a conditional text colour that is below 3:1 on the table's own row colour;
-- a colour scale that was reversed while the page still says "darker" or "lighter" (English only).
+- a colour scale that was reversed while the page still says "darker" or "lighter" (English only);
+- text that had at least 3:1 contrast with its background and has clearly less now;
+- a scale from one colour to another (red to blue) that lost its colours, or a scale whose two ends look the same now;
+- a white or grey area that turned into a strong colour.
+
+Two reports that name the same online model can be compared; `model` in the result then says that the model was not
+checked. If the online models differ or cannot be read, the gate blocks.
 
 Changed fields, filters, sorting, interactions, units and decimals, visuals or model files are listed under
 `meaning.notes`, because they are often the purpose of the change. For work that should only change styling,
 `--style-only` fails on them too, except units and decimals. `--style REPORT_OR_FILE` also fails on colours
-outside a house style (with a baseline, only new ones); shades of a house colour and red, amber and green pass. Only colours written in the visual files are compared, not colours that come from the theme or a measure;
+outside a house style (with a baseline, only new ones); shades of a house colour and red, amber and green pass. Colours from the report's theme are resolved, but colours that a measure returns are not compared;
 bookmarks are not compared. A stored JSON baseline cannot be checked for meaning, and the result says so.
 
 Exit codes: `0` nothing new, `1` new findings, `2` blocked (unreadable head or
@@ -409,10 +417,10 @@ The runner image and package index remain external inputs; a locked mirror or
 verified release wheel is needed if your environment requires stronger supply
 chain reproducibility.
 
-The gate and composite GitHub Action ship in v0.3.0 and continue in v0.9.2. VQS is not currently published
+The gate and composite GitHub Action ship in v0.3.0 and continue in v0.10.0. VQS is not currently published
 as a PyPI distribution. Select and review the source commit yourself, or use a
-[published release artifact](https://github.com/analienx/visual-quality-system/releases/tag/v0.9.2)
-after verifying its [SHA-256 digest](https://github.com/analienx/visual-quality-system/releases/download/v0.9.2/SHA256SUMS)
+[published release artifact](https://github.com/analienx/visual-quality-system/releases/tag/v0.10.0)
+after verifying its [SHA-256 digest](https://github.com/analienx/visual-quality-system/releases/download/v0.10.0/SHA256SUMS)
 and supported capabilities.
 
 The job deliberately uses `pull_request`, read-only repository permissions,
