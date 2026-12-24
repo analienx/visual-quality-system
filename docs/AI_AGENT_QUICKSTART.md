@@ -107,7 +107,7 @@ Tried with the skill on Microsoft's public sample reports, one or two runs each,
 
 | Task | Haiku | Sonnet |
 |---|---|---|
-| One report | $0.01, half a minute | $0.12 to $0.18, up to a minute |
+| One report | $0.01, half a minute | $0.07 to $0.18, up to a minute |
 | Eight small samples | $0.02, 2 minutes | $0.25, 1.5 minutes |
 | Five reports, three of them large with many formulas | $0.03 to $0.07, 2 minutes | not tried |
 | 21 reports in one session | $0.17, but it put one report's findings under another | about $1.10, 3 minutes |
