@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.12.1 - 2026-12-24 - who checks what
+
+- The skill now says who answers what: `vqs check` for facts, any model with `--ask` for meaning, a strong model for calculations, the person for intent. Agents prove each finding against the sheet, finish one report before the next and no longer open Power BI Desktop for this question. Tried with Claude Haiku, Sonnet and Opus on Microsoft's public samples.
+
 ## v0.12.0 - 2026-12-24 - what would readers misunderstand?
 
 - **VQS in the browser** (`web/`): choose a `.pbix`, read what readers may trip over, pick a look, download a new `.pbix`. The same Python code runs inside the page; nothing is uploaded.

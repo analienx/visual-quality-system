@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/analienx/visual-quality-system/actions/workflows/ci.yml/badge.svg)](https://github.com/analienx/visual-quality-system/actions/workflows/ci.yml) [![Latest Release](https://img.shields.io/github/v/release/analienx/visual-quality-system?label=release)](https://github.com/analienx/visual-quality-system/releases/latest) [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB)](pyproject.toml) [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-18977A)](LICENSE)
 
-**Start here:** [What do you want to do?](#what-do-you-want-to-do) · [Quickstart](#quickstart) · [Large reports](#built-for-large-reports) · [How it works](#how-vqs-works) · [Documentation](#documentation)<br>**Direct links:** [Download v0.12.0](https://github.com/analienx/visual-quality-system/releases/latest) · [User guide](docs/USER_GUIDE.md) · [AI agent setup](docs/AI_AGENT_QUICKSTART.md) · [Release notes](docs/RELEASE_NOTES_v0.12.0.md) · [Issues](https://github.com/analienx/visual-quality-system/issues)
+**Start here:** [What do you want to do?](#what-do-you-want-to-do) · [Quickstart](#quickstart) · [Large reports](#built-for-large-reports) · [How it works](#how-vqs-works) · [Documentation](#documentation)<br>**Direct links:** [Download v0.12.1](https://github.com/analienx/visual-quality-system/releases/latest) · [User guide](docs/USER_GUIDE.md) · [AI agent setup](docs/AI_AGENT_QUICKSTART.md) · [Release notes](docs/RELEASE_NOTES_v0.12.1.md) · [Issues](https://github.com/analienx/visual-quality-system/issues)
 
 [![Visual Quality System (VQS) Power BI Desktop report with Organic Dark theme](docs/images/adaptive-showcase/organic-palette-dark/executive-overview.webp)](docs/REAL_THEME_SHOWCASE.md#organic-palette)
 
@@ -25,10 +25,10 @@
 
 ## Quickstart
 
-In the browser you need nothing. For the command line you need Python 3.11+ and Node.js. [Download v0.12.0 and verify its SHA-256 checksum](https://github.com/analienx/visual-quality-system/releases/latest), then:
+In the browser you need nothing. For the command line you need Python 3.11+ and Node.js. [Download v0.12.1 and verify its SHA-256 checksum](https://github.com/analienx/visual-quality-system/releases/latest), then:
 
 ```bash
-python -m pip install ./visual_quality_system-0.12.0-py3-none-any.whl
+python -m pip install ./visual_quality_system-0.12.1-py3-none-any.whl
 npm install --global @microsoft/powerbi-report-authoring-cli@0.5.0
 vqs check "Sales.pbix"                                              # what readers may misunderstand
 vqs restyle "Sales.pbix" --palette petrol-gold --out "C:/Work/new"  # a new, validated .pbix with its data
@@ -45,7 +45,7 @@ Restyling, fixing and checking a **150-page report with 1,620 visuals** takes ab
 `Copy` -> `Restyle or fix` -> `Check with Microsoft's validator and vqs gate` -> `Look at the pages` -> `You decide`
 
 `vqs restyle` writes a copy, so the original stays as it is until you replace it yourself. Missing evidence is reported, not treated as a pass. VQS does not judge taste, does not move visuals and does not approve reports. [Capabilities and limits](docs/CAPABILITIES.md) · [Guard pull requests](docs/OWNER_DECISIONS_AND_PR_GATE.md).<br>
-**New in v0.12.0:** a web page that needs no installation, ordinary `.pbix` files in and out, and `vqs check` with `--ask`.
+**New in v0.12.1:** the agent skill says what VQS, a small model, a strong model and you should each check. v0.12.0 brought the web page, ordinary `.pbix` files and `vqs check --ask`.
 
 ## Real Power BI showcase
 

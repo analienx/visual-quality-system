@@ -6,7 +6,13 @@
 
 ## Published versions
 
-### v0.12.0 — latest
+### v0.12.1 — latest
+
+**Published 24 December 2026.** The agent skill now says who checks what in a report: VQS rules, a small model, a strong model or the person. Text only, no code changes. The owner accepted author-side review alone.
+
+[Download v0.12.1](https://github.com/analienx/visual-quality-system/releases/tag/v0.12.1) · [SHA-256 checksums](https://github.com/analienx/visual-quality-system/releases/download/v0.12.1/SHA256SUMS) · [Release notes and limits](RELEASE_NOTES_v0.12.1.md)
+
+### v0.12.0
 
 **Published 24 December 2026.** `vqs check` and `vqs check --ask` find what readers of a report may misunderstand, alone or with any AI. Ordinary `.pbix` files work, on the command line and in the browser. The owner accepted author-side review alone.
 
