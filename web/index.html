@@ -17,8 +17,8 @@
 <main>
   <section id="start">
     <div>
-      <h1>Your Power BI report in your colours. Same numbers.</h1>
-      <p>Choose a .pbix file. See what readers may misunderstand, pick a new look, and download a new .pbix with all its data.</p>
+      <h1>What will readers of your Power BI report misunderstand?</h1>
+      <p>Choose a .pbix file and find out. You can also give it your colours or dark mode and download a new .pbix with all its data.</p>
       <label id="drop" for="file"><b>Choose a .pbix file</b><span>or drop it here</span></label>
       <input id="file" type="file" accept=".pbix">
       <p class="small">Nothing is uploaded: the work happens in this browser, and your original file is not changed. <button id="sample" class="link">Try it with a sample report</button></p>
@@ -34,6 +34,9 @@
       <h3 id="found"></h3>
       <ol id="list"></ol>
       <p class="small" id="note"></p>
+      <p><button id="ask" class="main">Copy a question for your AI assistant</button> <span id="copied" role="status"></span></p>
+      <p class="small">Rules find only part of it. Paste this into ChatGPT, Copilot, Claude or another assistant for a full reading. It holds page texts, field names and filter values, not your data tables. Check that you may share those. <button id="peek" class="link">See what is copied</button></p>
+      <pre id="question" tabindex="0" hidden></pre>
     </section>
     <section id="look">
       <form id="options">

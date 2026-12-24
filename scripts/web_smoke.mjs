@@ -31,6 +31,11 @@ assert.match(await page.textContent("#error"), /not a readable \.pbix/);
 // The sample as a visitor's own file, so that a download is offered.
 await page.setInputFiles("#file", { name: "mine.pbix", mimeType: "application/octet-stream", buffer: fs.readFileSync(path.join(root, "sample.pbix")) });
 await page.waitForSelector("#sketch img", { timeout: 60000 });
+assert.match(await page.textContent("#question"), /misunderstand\?[\s\S]*PAGE /);
+await page.click("#peek");
+assert.ok(await page.isVisible("#question"));
+await page.click("#ask");
+await page.waitForFunction(() => document.getElementById("copied").textContent !== "");
 await page.check("#dark");
 await page.click("#make");
 await page.waitForSelector("#result:not([hidden])", { timeout: 60000 });

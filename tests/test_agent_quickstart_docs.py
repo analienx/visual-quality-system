@@ -36,7 +36,7 @@ def test_both_documented_mcp_config_shapes_launch_real_server():
 def test_documented_mcp_tools_exist_and_links_resolve():
     guide = GUIDE.read_text(encoding="utf-8")
     actual = {spec["name"] for spec in TOOL_SPECS}
-    assert len(actual) == 6 and all(f"`{name}`" in guide for name in actual)
+    assert len(actual) == 7 and all(f"`{name}`" in guide for name in actual)
     for target in re.findall(r"\]\(([^)]+\.md)(?:#[^)]*)?\)", guide):
         assert (GUIDE.parent / target).exists(), target
     assert "blocked" in guide and "owner" in guide.lower()

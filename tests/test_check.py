@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from vqs.check import RULES, check, render_text
+from vqs.check import RULES, check, question, render_text, sheet
 
 
 def lit(value: str) -> dict:
@@ -111,3 +111,68 @@ def test_the_text_is_for_people_and_ranked(tmp_path):
     assert "and 8 more" in text and "\nAlso: " in text and not any(rule in text for rule in RULES if "_" in rule)
     (tmp_path / "R.Report" / "definition" / "pages").mkdir(parents=True)
     assert check(tmp_path / "R.Report")["verdict"] == "blocked" and check(Path("nowhere"))["verdict"] == "blocked"
+
+
+def _project(tmp_path: Path, pages: dict[str, dict], visuals: dict[str, list[dict]]) -> Path:
+    folder = tmp_path / "S.Report"
+    for page, doc in pages.items():
+        (folder / "definition" / "pages" / page).mkdir(parents=True)
+        (folder / "definition" / "pages" / page / "page.json").write_text(json.dumps({"name": page, "displayName": page, **doc}), encoding="utf-8")
+        for n, one in enumerate(visuals.get(page, [])):
+            place = folder / "definition" / "pages" / page / "visuals" / f"v{n}"
+            place.mkdir(parents=True)
+            (place / "visual.json").write_text(json.dumps({"name": f"v{n}", **one}), encoding="utf-8")
+    (folder / "definition" / "report.json").write_text("{}", encoding="utf-8")
+    return folder
+
+
+def test_the_sheet_tells_what_readers_cannot_see(tmp_path):
+    renamed = {**column("Pipeline"), "displayName": "Won last year"}
+    chart = visual("lineChart", [renamed, column("Discount", 0, "Discount %")], title="Trend", valueAxis={"logAxisScale": lit("true"), "titleText": lit("'Revenue'")})
+    chart["visual"]["query"]["sortDefinition"] = {"sort": [{"field": renamed["field"], "direction": "Descending"}]}
+    text = sheet(_project(tmp_path, {"Overview": hidden("Year", "2014L")}, {"Overview": [chart]}))
+    for part in ("READERS CANNOT SEE: shows only Year = 2014", "Pipeline SHOWN AS “Won last year”", "sum of Discount SHOWN AS “Discount %”",
+                 "LOGARITHMIC", "is labelled Revenue", "sorted by Pipeline descending", "title “Trend”"):
+        assert part in text, text
+
+
+def test_the_sheet_tells_a_saved_slicer_choice(tmp_path):
+    chosen = hidden("Region", "'Europe'")["filterConfig"]["filters"][0]["filter"]
+    slicer = visual("slicer", [column("Region")], general={"filter": {"filter": chosen}})
+    assert "OPENS WITH A CHOICE ALREADY MADE: shows only Region = Europe" in sheet(_project(tmp_path, {"Overview": {}}, {"Overview": [slicer]}))
+
+
+def test_the_question_says_when_it_is_cut(tmp_path):
+    folder = _project(tmp_path, {"Overview": {}}, {"Overview": [visual("barChart", [SALES])] * 9})
+    assert "CUT HERE" in question(folder, limit=200) and "CUT HERE" not in question(folder)
+
+
+def test_hidden_pages_count_only_when_a_button_leads_there(tmp_path):
+    button = {"visual": {"visualType": "actionButton", "visualContainerObjects": {"visualLink": [{"properties": {
+        "show": lit("true"), "type": lit("'PageNavigation'"), "navigationSection": lit("'Detail'")}}]}}}
+    pages = {"Overview": {}, "Detail": {"visibility": "HiddenInViewMode"}, "Draft": {"visibility": "HiddenInViewMode"}}
+    folder = _project(tmp_path, pages, {"Overview": [button], "Detail": [visual("barChart", [SALES])], "Draft": [visual("barChart", [SALES])]})
+    text = sheet(folder)
+    assert "PAGE Detail" in text and "PAGE Draft" not in text
+    assert check(folder)["pages"] == 2
+
+
+def test_the_sheet_quotes_formulas_and_admits_when_it_cannot(tmp_path):
+    measure = {"field": {"Measure": {"Expression": {"SourceRef": {"Entity": "T"}}, "Property": "Goal"}}, "queryRef": "T.Goal"}
+    folder = _project(tmp_path, {"Overview": {}}, {"Overview": [visual("card", [measure])]})
+    assert "not readable here" in sheet(folder)
+    model = tmp_path / "S.SemanticModel" / "definition" / "tables"
+    model.mkdir(parents=True)
+    (model / "T.tmdl").write_text("table T\n\tmeasure Goal = [Won] * 0.6\n\tmeasure Won = SUM(T[Sales])\n\tmeasure Unused = 1\n", encoding="utf-8")
+    (folder / "definition.pbir").write_text(json.dumps({"version": "4.0", "datasetReference": {"byPath": {"path": "../S.SemanticModel"}}}), encoding="utf-8")
+    text = sheet(folder)
+    assert "Goal = [Won] * 0.6" in text and "Won = SUM(T[Sales])" in text and "Unused" not in text
+
+
+@pytest.mark.parametrize("broken", ["[]", '{"visual": {"visualType": "pageNavigator", "objects": {"pages": [7, {"selector": 3}]}}}',
+                                    '{"visual": {"objects": {"valueAxis": 5}}, "filterConfig": {"filters": [{"filter": {"Where": 3, "From": 2}, "type": "TopN"}, 4]}}'])
+def test_malformed_input_never_crashes(tmp_path, broken):
+    folder = _project(tmp_path, {"Overview": {}}, {"Overview": [visual("card", [SALES])]})
+    (folder / "definition" / "pages" / "Overview" / "visuals" / "v0" / "visual.json").write_text(broken, encoding="utf-8")
+    if check(folder)["verdict"] != "blocked":
+        sheet(folder)

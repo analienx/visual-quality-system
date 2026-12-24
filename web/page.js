@@ -32,7 +32,7 @@ async function open(file, sample = false) {
   $("name").focus();
 }
 
-function findings({ findings: rows, note }) {
+function findings({ findings: rows, note, question }) {
   $("found").textContent = rows.length
     ? `${rows.length} thing${rows.length > 1 ? "s" : ""} readers may trip over`
     : "Nothing found that would confuse readers";
@@ -43,6 +43,9 @@ function findings({ findings: rows, note }) {
       el("span", `Fix: ${f.fix}`));
   }));
   $("note").textContent = note;
+  $("question").textContent = question;
+  $("question").hidden = true;
+  $("copied").textContent = "";
 }
 
 const mode = () => (document.querySelector("[name=mode]:checked").value);
@@ -80,6 +83,18 @@ async function draw() {
   $("sketch").replaceChildren(picture);
   $("hints").replaceChildren(...got.notes.map((n) => el("li", n)));
 }
+
+$("peek").onclick = () => { $("question").hidden = !$("question").hidden; };
+$("ask").onclick = async () => {
+  try {
+    await navigator.clipboard.writeText($("question").textContent);
+    $("copied").textContent = "Copied";
+  } catch { // no clipboard permission: show the text so it can be copied by hand
+    $("question").hidden = false;
+    $("question").focus();
+    $("copied").textContent = "Copy the text below by hand";
+  }
+};
 
 $("make").onclick = async () => {
   if (busy) return;

@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from vqs import gate
-from vqs.check import check
+from vqs.check import check, question
 from vqs.meaning import _visuals
 from vqs.pbix import unpack
 from vqs.restyle import request, resolve_palette
@@ -56,7 +56,8 @@ def open_report(pbix: str) -> dict[str, Any]:
             colours, _, _, _, notes = resolve_palette(palette=name, mode=mode)
             if not notes:  # some palettes exist in one mode only
                 looks.append({"palette": name, "mode": mode, "colours": [colours["canvas"], *colours["dataColors"][:4]]})
-    return {"name": Path(pbix).name, "pages": pages, "findings": found["findings"], "note": found["note"], "looks": looks}
+    return {"name": Path(pbix).name, "pages": pages, "findings": found["findings"], "note": found["note"], "looks": looks,
+            "question": question(report)}
 
 
 def sketch(pbix: str, page: str, options: dict[str, Any]) -> dict[str, Any]:

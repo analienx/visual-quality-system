@@ -12,7 +12,7 @@ VQS gives Power BI reports (`.pbix`, or `.pbip` with PBIR files) a new look, fin
 | Every report in a folder | `vqs fleet FOLDER --style BEST` |
 | Save a report's look for reuse | `vqs learn BEST --out style.json` |
 | Palette work step by step | `vqs theme inspect`, `preview`, `apply`, `audit` |
-| What may readers misunderstand | `vqs check REPORT` |
+| What may readers misunderstand | `vqs check REPORT --ask`, then answer the question it prints; `vqs check REPORT` gives the certain rule hits only |
 | Overview of a report and what is inconsistent | `vqs xray REPORT --brief` |
 | Exact formatting edits, with undo | `vqs set COPY --apply all --dry-run`, or `vqs set COPY "VISUAL object.property=value"` |
 | Did a change do harm | `vqs gate COPY --baseline REPORT --style-only` |

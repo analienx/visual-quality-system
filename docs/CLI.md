@@ -52,6 +52,7 @@ vqs fleet "C:/Reports" --style "Best.pbip"                  # the same for every
 ```bash
 vqs check "Sales.pbix"
 vqs check "Sales.pbix" --format json
+vqs check "Sales.pbix" --ask            # a question for any AI, with a sheet of what each page shows and hides
 ```
 
 Read-only. Prints the five worst kinds of findings with places and the fix, and names the rest. JSON has all.
@@ -68,7 +69,9 @@ Read-only. Prints the five worst kinds of findings with places and the fix, and 
 | Readers see names from the database | `cust_nm` or "Sum of Qty" shown in a table, a card or an automatic title |
 | Page tabs still have their default name | "Page 1", in reports with more than one page |
 
-Hidden pages and hidden visuals are skipped. VQS reads the set-up, not the numbers. We read samples of every rule's hits in 241 public reports and removed the rules that were often wrong, so silence is not proof that a report is clear. Exit `0` nothing found, `1` findings, `2` could not be read. Up to v0.10.0 another command had this name.
+**`--ask`** prints a question and, for every page readers can reach: page texts, filters (and whether readers can see them), and for each visual its title, fields, how they are added up, labels that differ from the field's name, axis starts, log scales, sorting, top-N limits and what drives the colours. For projects the DAX of the measures follows; a `.pbix` keeps them closed. Exit `0`, or `2` when the report cannot be read. The MCP tool `vqs_check` returns the same text as `judge`, cut at 60,000 characters with a note.
+
+Hidden visuals are skipped, and so are hidden pages unless a button leads there. VQS reads the set-up, not the numbers. We read samples of every rule's hits in 241 public reports and removed the rules that were often wrong, so silence is not proof that a report is clear. Exit `0` nothing found, `1` findings, `2` could not be read. Up to v0.10.0 another command had this name.
 
 <a id="see-the-pages"></a>
 ## See the pages (`vqs look`, `vqs reader`)

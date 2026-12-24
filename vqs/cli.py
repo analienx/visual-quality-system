@@ -241,6 +241,8 @@ def _main(argv: list[str] | None = None) -> int:
         "check", help="Will readers understand this report? Hidden filters, wrong titles, meaningless sums")
     check_cmd.add_argument("report", type=Path, help=".pbix, .pbip, project root or *.Report")
     check_cmd.add_argument("--format", choices=("text", "json"), default="text")
+    check_cmd.add_argument("--ask", action="store_true",
+                           help="Print a ready question for any AI: what each page shows, how it is made and what it hides")
     learn_cmd = commands.add_parser(
         "learn", help="Write down a good report's colours and fonts as a house style")
     learn_cmd.add_argument("report", type=Path, help="The report whose look others should follow")
@@ -360,10 +362,13 @@ def _main(argv: list[str] | None = None) -> int:
 
         return restyle_cli(args)
     if args.command == "check":
-        from vqs.check import check
+        from vqs.check import check, question
         from vqs.check import render_text as check_text
 
         result = check(args.report)
+        if args.ask and result["verdict"] != "blocked":
+            print(question(args.report))
+            return 0
         print(json.dumps(result, indent=2, ensure_ascii=False) if args.format == "json" else check_text(result))
         return {"pass": 0, "needs_review": 1, "blocked": 2}[result["verdict"]]
     if args.command == "theme":

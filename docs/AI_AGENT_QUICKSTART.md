@@ -63,7 +63,7 @@ Name the report, the result you want and where to put it. You do not have to men
 | You want | Say, for example |
 |---|---|
 | Brand colours | "Put `Sales.pbix` in our brand colours #0B5FFF and #FF7A00. Save the result as `Sales-brand.pbix`." |
-| A clear report | "Read `Sales.pbix` like someone who sees it for the first time. What could they misunderstand?" |
+| A clear report | "What would people who read `Sales.pbix` misunderstand?" |
 | Dark mode | "Make a dark version of `Sales.pbip`. Warning colours must stay recognisable." |
 | One look for all | "Make every report in this folder look like `Best.pbip`. Show me only the ones that need my attention." |
 | A choice first | "Show me `Sales.pbip` in all palettes and wait for my choice." |
