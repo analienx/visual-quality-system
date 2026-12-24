@@ -222,21 +222,23 @@ def main() -> int:
                  "report_dir": str(original), "palette": "petrol-gold", "out": str(private / "mcp copy")}}),
              ("tools/call", {"name": "vqs_gate", "arguments": {
                  "report_dir": str(private / "mcp copy" / original.name), "baseline": str(original),
-                 "style_only": True}})]
+                 "style_only": True}}),
+             ("tools/call", {"name": "vqs_check", "arguments": {"report_dir": str(original)}})]
     modern = mcp_exchange(mcp, [{"jsonrpc": "2.0", "id": n, "method": method, "params": {"_meta": meta, **params}}
                                 for n, (method, params) in enumerate(calls)], private, env)
     names = {tool["name"] for tool in modern[0]["result"]["tools"]}
-    require(names == {"vqs_set", "vqs_xray", "vqs_restyle", "vqs_gate", "vqs_look", "vqs_fleet"},
+    require(names == {"vqs_check", "vqs_set", "vqs_xray", "vqs_restyle", "vqs_gate", "vqs_look", "vqs_fleet"},
             f"unexpected MCP tools: {names}")
-    for answer in modern[1:]:
+    for answer in modern[1:3]:
         require(answer["result"]["structuredContent"]["verdict"] == "pass", f"MCP call failed: {answer}")
+    require("PAGE " in modern[3]["result"]["structuredContent"]["judge"], "vqs_check returned no sheet")
     legacy = mcp_exchange(mcp, [
         {"jsonrpc": "2.0", "id": 1, "method": "initialize",
          "params": {"protocolVersion": "2024-11-05", "capabilities": {},
                     "clientInfo": {"name": "legacy-e2e", "version": "1"}}},
         {"jsonrpc": "2.0", "method": "notifications/initialized"},
         {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}], private, env)
-    require(len(legacy[1]["result"]["tools"]) == 6, "legacy tool listing regressed")
+    require(len(legacy[1]["result"]["tools"]) == 7, "legacy tool listing regressed")
     require(fingerprint(clean) == clean_digest, "the original project was modified")
 
     report = {

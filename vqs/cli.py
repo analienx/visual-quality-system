@@ -208,6 +208,7 @@ def _main(argv: list[str] | None = None) -> int:
                      "  vqs restyle REPORT --brand \"#0B5FFF\"  the same, from your brand colours\n"
                      "  vqs restyle REPORT --style BEST       the same, copying the look of another report\n"
                      "  vqs fleet FOLDER --style BEST         every report in a folder; lists the exceptions\n"
+                     "  vqs check REPORT                      will readers understand it, in plain words\n"
                      "  vqs xray REPORT                       what is inconsistent (--brief for agents)\n"
                      "  vqs set COPY --apply all --dry-run    exact fixes on a working copy, with undo\n"
                      "  vqs gate HEAD --baseline BASE         did a change make the report worse\n"
@@ -219,7 +220,7 @@ def _main(argv: list[str] | None = None) -> int:
                                      title="All commands")
     restyle_cmd = commands.add_parser(
         "restyle", help="Themed, validated COPY of a report in one command (original untouched)")
-    restyle_cmd.add_argument("report", type=Path, help="*.Report folder or .pbip")
+    restyle_cmd.add_argument("report", type=Path, help=".pbix, .pbip or *.Report folder; a .pbix gives a new .pbix")
     restyle_palette = restyle_cmd.add_mutually_exclusive_group()
     restyle_palette.add_argument("--palette", choices=palette_presets(), default=None,
                                  help="Packaged palette (default executive-blue; see `vqs theme presets`)")
@@ -234,8 +235,14 @@ def _main(argv: list[str] | None = None) -> int:
     restyle_cmd.add_argument("--page", metavar="NAME", default=None,
                              help="Page to sketch with --gallery (default: the one with the most visuals)")
     restyle_cmd.add_argument("--out", type=Path, default=None,
-                             help="New folder for the copy (default: a new folder in the user state directory)")
+                             help="New folder for the copy, or a new .pbix name (default: a new folder in the user state directory)")
     restyle_cmd.add_argument("--format", choices=("text", "json"), default="text")
+    check_cmd = commands.add_parser(
+        "check", help="Will readers understand this report? Hidden filters, wrong titles, meaningless sums")
+    check_cmd.add_argument("report", type=Path, help=".pbix, .pbip, project root or *.Report")
+    check_cmd.add_argument("--format", choices=("text", "json"), default="text")
+    check_cmd.add_argument("--ask", action="store_true",
+                           help="Print a ready question for any AI: what each page shows, how it is made and what it hides")
     learn_cmd = commands.add_parser(
         "learn", help="Write down a good report's colours and fonts as a house style")
     learn_cmd.add_argument("report", type=Path, help="The report whose look others should follow")
@@ -354,6 +361,16 @@ def _main(argv: list[str] | None = None) -> int:
         from vqs.restyle import cli as restyle_cli
 
         return restyle_cli(args)
+    if args.command == "check":
+        from vqs.check import check, question
+        from vqs.check import render_text as check_text
+
+        result = check(args.report)
+        if args.ask and result["verdict"] != "blocked":
+            print(question(args.report))
+            return 0
+        print(json.dumps(result, indent=2, ensure_ascii=False) if args.format == "json" else check_text(result))
+        return {"pass": 0, "needs_review": 1, "blocked": 2}[result["verdict"]]
     if args.command == "theme":
         return _theme(args)
     if args.command == "set":

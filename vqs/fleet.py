@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
+from vqs.pbix import is_pbix
 from vqs.theme import ThemeError
 
 _WORKERS = 4  # each report runs Microsoft's validator twice
@@ -16,8 +17,8 @@ def find_reports(folder: str | Path) -> list[Path]:
     root = Path(folder).resolve()
     if not root.is_dir():
         raise ValueError(f"not a folder: {folder}")
-    return sorted(p.parent for p in root.rglob("definition.pbir")
-                  if not any(part.startswith(".") for part in p.relative_to(root).parts))
+    found = [*(p.parent for p in root.rglob("definition.pbir")), *(p for p in root.rglob("*") if is_pbix(p) and p.is_file())]
+    return sorted(p for p in found if not any(part.startswith((".", "~$")) for part in p.relative_to(root).parts))
 
 
 def _one(report: Path, root: Path, out: Path, restyle: Callable[..., dict[str, Any]], options: dict[str, Any]) -> dict[str, Any]:
@@ -47,7 +48,7 @@ def fleet(folder: str | Path, out: Path | None = None, restyle: Callable[..., di
 
     root, reports = Path(folder).resolve(), find_reports(folder)
     if not reports:
-        raise ValueError(f"no Power BI report folders (definition.pbir) under {folder}")
+        raise ValueError(f"no Power BI reports (.pbix, or project folders with a definition.pbir) under {folder}")
     out = Path(out).resolve() if out is not None else engine.default_out()
     if out == root or root in out.parents or out in root.parents:
         raise ThemeError("--out must be outside the folder with the reports")

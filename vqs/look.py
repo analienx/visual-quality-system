@@ -19,6 +19,7 @@ from typing import Any
 
 from vqs.evidence import _decode_png, _unfilter_scanlines
 from vqs.meaning import _model_digest
+from vqs.pbix import is_pbix, unpack
 from vqs.reader import write_prompts
 from vqs.repair.runtime import BridgeUnavailable, LocalBridgePort, _same_path
 from vqs.source_paths import resolve_project_input
@@ -54,9 +55,11 @@ def _changed(report: Path, baseline: Path) -> set[str]:
     return set(diff["recommended_recapture_pages"])
 
 
-def _stage(report: Path, model: str | None, cache: Path | None, root: Path) -> Path:
-    """Disposable project copy with data; returns its .pbip."""
+def _stage(source: str | Path, report: Path, model: str | None, cache: Path | None, root: Path) -> Path:
+    """Disposable copy with data; returns the file to open."""
     root.mkdir(parents=True)
+    if is_pbix(source):
+        return Path(shutil.copyfile(source, root / f"{report.stem}.pbix"))
     shutil.copytree(report, root / report.name, ignore=shutil.ignore_patterns(".pbi"))
     if model is not None:
         folder = Path(model).parent
@@ -113,7 +116,8 @@ def _wait_loaded(port: LocalBridgePort, pid: int, pbip: Path) -> None:
                     return
                 state = str((item.get("error") or {}).get("message") or item.get("bridgeStatus"))
         time.sleep(_PAUSE)
-    raise BridgeUnavailable(f"Power BI Desktop opened but the report did not load: {state[:300]}")
+    raise BridgeUnavailable(f"Power BI Desktop opened but the report did not load: {state[:300]}. If it is not signed in, "
+                            "it waits at its sign-in window: sign in once, or close that window while look is running")
 
 
 def _capture(port: LocalBridgePort, pbip: Path, pages: dict[str, dict[str, Any]], out: Path) -> list[str]:
@@ -171,13 +175,20 @@ def _write_html(out: Path, title: str, rows: list[dict[str, Any]]) -> Path:
 def look(report: str | Path, baseline: str | Path | None = None, out: Path | None = None,
          pages: list[str] | None = None, port: LocalBridgePort | None = None) -> dict[str, Any]:
     """Render `report` (and `baseline`); with a baseline only changed pages, unless `pages` names them."""
-    from vqs.cli import _private_run_root
-
     if port is None and os.name != "nt":
         raise ValueError("look needs Windows with Power BI Desktop")
-    sides = {"after": resolve_project_input(str(report))}
-    if baseline is not None:
-        sides = {"before": resolve_project_input(str(baseline)), **sides}
+    files = {**({"before": baseline} if baseline is not None else {}), "after": report}
+    with tempfile.TemporaryDirectory(prefix="vqs-", ignore_cleanup_errors=True) as tmp:
+        sides = {side: (str(unpack(path, Path(tmp).resolve() / side)), None) if is_pbix(path)
+                 else resolve_project_input(str(path)) for side, path in files.items()}
+        return _look(files, sides, out, pages, port)
+
+
+def _look(files: dict[str, str | Path], sides: dict[str, tuple[str, str | None]], out: Path | None,
+          pages: list[str] | None, port: LocalBridgePort | None) -> dict[str, Any]:
+    from vqs.cli import _private_run_root
+
+    baseline = files.get("before")
     reports = {side: Path(path) for side, (path, _) in sides.items()}
     listed = {side: _pages(path) for side, path in reports.items()}
     wanted, notes = listed["after"], []
@@ -215,7 +226,7 @@ def look(report: str | Path, baseline: str | Path | None = None, out: Path | Non
             if not shown:
                 continue
             (out / side).mkdir(parents=True, exist_ok=True)
-            pbip = _stage(reports[side], model, caches.get(side), Path(tmp).resolve() / side)
+            pbip = _stage(files[side], reports[side], model, caches.get(side), Path(tmp).resolve() / side)
             notes += [f"{side}: {n}" for n in _capture(port, pbip, shown, out / side)]
             for n, page in enumerate(shown, 1):
                 rows[page][side] = str(out / side / f"{n:02d}.png")

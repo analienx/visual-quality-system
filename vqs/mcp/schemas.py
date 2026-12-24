@@ -20,7 +20,7 @@ TOOL_SPECS: tuple[dict[str, Any], ...] = (
          "Recolour a whole report in one call: a themed, validated COPY from a palette name (e.g. petrol-gold; a "
          "wrong name lists them all), 1-3 brand colours ('#0B5FFF,#FF7A00') or style = the path of a report whose look to copy "
          "(or a file from `vqs learn`). The original is never changed. "
-         "gallery=true instead writes an HTML sketch of the report's layout in every palette for the person to "
+         "report_dir may be a .pbix: the result is a new .pbix with its data. gallery=true instead writes an HTML sketch of the report's layout in every palette for the person to "
          "choose from. Result: copy, open, coloursLeft, warnings to check in Power BI Desktop."),
      "inputSchema": {"type": "object", "additionalProperties": False, "required": ["report_dir"],
                      "properties": {"report_dir": {"type": "string"}, "palette": {"type": "string"},
@@ -53,6 +53,14 @@ TOOL_SPECS: tuple[dict[str, Any], ...] = (
      "inputSchema": {"type": "object", "additionalProperties": False, "required": ["report_dir", "baseline"],
                      "properties": {"report_dir": {"type": "string"}, "baseline": {"type": "string"},
                                     "style_only": {"type": "boolean"}, "style": {"type": "string"}}}},
+    {"name": "vqs_check", "tool": "vqs.check",
+     "description": (
+         "What would readers of this report misunderstand? Read-only. `findings` are certain rule hits (hidden filters, "
+         "titles that name another field, cut bar axes, ...). `judge` is a short sheet of what every page shows, how it is "
+         "made and what it hides: answer the question at its top yourself, because rules miss most misunderstandings. "
+         "Use it instead of reading the report's JSON. Reads the set-up, not the numbers."),
+     "inputSchema": {"type": "object", "additionalProperties": False, "required": ["report_dir"],
+                     "properties": {"report_dir": {"type": "string"}}}},
     {"name": "vqs_xray", "tool": "vqs.xray",
      "description": (
          "Read-only static PBIR whole-report map: page layout overview, cross-page style/gridline "

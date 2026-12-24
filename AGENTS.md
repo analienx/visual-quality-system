@@ -1,6 +1,6 @@
 # VQS for agents
 
-VQS gives Power BI reports (`.pbip` with PBIR files) a new look and checks whether a change did harm.
+VQS gives Power BI reports (`.pbix`, or `.pbip` with PBIR files) a new look, finds what readers may misunderstand and checks whether a change did harm. A `.pbix` in gives a new `.pbix` out; only `set` and `theme` need a `.pbip`.
 
 ## Commands
 
@@ -12,6 +12,7 @@ VQS gives Power BI reports (`.pbip` with PBIR files) a new look and checks wheth
 | Every report in a folder | `vqs fleet FOLDER --style BEST` |
 | Save a report's look for reuse | `vqs learn BEST --out style.json` |
 | Palette work step by step | `vqs theme inspect`, `preview`, `apply`, `audit` |
+| What may readers misunderstand | `vqs check REPORT --ask`, then answer the question it prints; `vqs check REPORT` gives the certain rule hits only |
 | Overview of a report and what is inconsistent | `vqs xray REPORT --brief` |
 | Exact formatting edits, with undo | `vqs set COPY --apply all --dry-run`, or `vqs set COPY "VISUAL object.property=value"` |
 | Did a change do harm | `vqs gate COPY --baseline REPORT --style-only` |
@@ -41,6 +42,7 @@ Details: [agent skill](vqs/agent_skill/SKILL.md) · [every option](docs/CLI.md) 
 - Work on a branch, never on `main`. Test with `python -m pytest` and `python -m ruff check .`; the full suite runs on GitHub. How the code is built: [architecture](docs/ARCHITECTURE.md).
 - Never commit customer reports or pictures, credentials, personal paths or `.abf` files. Test with small made-up reports.
 - Unreadable, missing or wrongly shaped input must block, never pass and never crash. Add a test that proves it.
+- People use the same engine in the browser: `web/` is the page, `vqs/web.py` its Python side, `python scripts/build_web.py SITE` builds it. Nothing may leave that page.
 - Text-mode subprocesses set `encoding=`. No runtime dependencies.
 - After a change to `restyle` or `gate`, look at real pages with `vqs look`.
 - Before editing report content by hand, run `python scripts/report_skill.py --check-cli` and read [Microsoft's report skill](.agents/skills/powerbi-report-cli/SKILL.md). Do not edit that pinned copy.

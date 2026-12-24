@@ -1,11 +1,12 @@
 # VQS command reference
 
-Install the [v0.11.0 release wheel](https://github.com/analienx/visual-quality-system/releases/tag/v0.11.0) with `pip install <wheel-file>` (use `pip install -e .` only for development). `vqs --version` prints the version; `python -m vqs` works too.
+Install the [v0.12.0 release wheel](https://github.com/analienx/visual-quality-system/releases/tag/v0.12.0) with `pip install <wheel-file>` (use `pip install -e .` only for development). `vqs --version` prints the version; `python -m vqs` works too.
 
 | Command | What it does | Changes files |
 |---|---|---|
 | [`restyle`](#restyle-a-report) | Themed, checked copy of a report | writes a copy |
 | [`fleet`](#restyle-a-report), [`learn`](#restyle-a-report) | The same for a folder; save a report's look as a style | writes copies |
+| [`check`](#check-what-readers-may-misunderstand-vqs-check) | What may readers misunderstand? | no |
 | [`gate`](#pull-request-gate-vqs-gate) | Did a change make the report worse? | no |
 | [`look`, `reader`](#see-the-pages) | Pictures before and after (Windows) | no |
 | [`xray`](#x-ray-read-only-whole-report-map) | Overview and differences between pages | no |
@@ -15,7 +16,7 @@ Install the [v0.11.0 release wheel](https://github.com/analienx/visual-quality-s
 | [`doctor`](#vqs-doctor) | Which outside tools are installed | no |
 
 Exit codes: `0` fine, `1` needs attention, `2` could not be done or checked. `2` is never a pass. No command approves a report.
-The [user guide](USER_GUIDE.md) shows how the commands work together.
+The [user guide](USER_GUIDE.md) shows how the commands work together. All commands except `set` and `theme` also take an ordinary `.pbix`.
 
 <a id="restyle-a-report"></a>
 ## Restyle a report (`vqs restyle`)
@@ -28,7 +29,8 @@ vqs restyle "Sales.pbip" --style "Best.pbip"                # make it look like 
 vqs fleet "C:/Reports" --style "Best.pbip"                  # the same for every report in a folder
 ```
 
-- **What it writes:** a new folder with the themed report, its model and `.pbip`. `--out DIR` chooses the folder; the default is a new one in the user state directory. The original is never changed.
+- **From a `.pbix`:** a new `.pbix` named `NAME light.pbix` or `NAME dark.pbix` in `--out DIR`, or exactly `--out NEW.pbix`; an existing file is never overwritten. Only the report inside is replaced. The data model is copied byte for byte and never opened, so VQS sees that a model changed, not how. Power BI's signature over its settings (`SecurityBindings`) belongs to one file and is left out; Power BI writes a new one when you save.
+- **What it writes for a project:** a new folder with the themed report, its model and `.pbip`. `--out DIR` chooses the folder; the default is a new one in the user state directory. The original is never changed.
 - **`--palette NAME`** takes any name from `vqs theme presets` (default `executive-blue`); `--mode light|dark` (default light). Three palettes have no light version, and VQS says so when it falls back.
 - **`--brand`** takes 1-3 `#RRGGBB` colours. The first leads the charts, table headers and accents. A colour stays exact unless it would be hard to see on the background; then it is made darker or lighter and the change is printed.
 - **`--style`** takes the report whose look to copy, or a file that `vqs learn REPORT --out house-style.json` wrote (review it, commit it, reuse it). VQS takes the colours by role, the chart colours and the theme's fonts; light or dark follows from the report. Sizes, borders, corners and layout are not copied. Text that would be hard to read is adjusted and printed. A report without a style of its own is refused.
@@ -45,6 +47,36 @@ vqs fleet "C:/Reports" --style "Best.pbip"                  # the same for every
 
 `vqs theme` ([engine reference](THEME_ENGINE.md)) exposes the same engine step by step. Neither command shows how a page renders: open the copy in Power BI Desktop.
 
+## Check what readers may misunderstand (`vqs check`)
+
+```bash
+vqs check "Sales.pbix"
+vqs check "Sales.pbix" --format json
+vqs check "Sales.pbix" --ask            # a question for any AI, with a sheet of what each page shows and hides
+```
+
+Read-only. Prints the five worst kinds of findings with places and the fix, and names the rest. JSON has all.
+
+| Finding | When it is reported |
+|---|---|
+| Readers see only part of the data and are not told | A page or the whole report is filtered, the filter is hidden from readers (or set in a slicer nobody can see), and no text on the page mentions its value. Switches (true, false, small numbers, "not blank") are ignored |
+| A visual adds up IDs, years or codes | The field's name says so and it is summed |
+| A title promises something the chart does not show | The title says "by X", the report has a field X, and nothing like it is in the chart. English titles only |
+| Bars do not start at zero | The axis start is fixed above zero |
+| Only the first or last few are shown and nothing says so | A Top N filter, without "top", "largest" or the number in the title or on the page |
+| An axis is logarithmic and nothing says so | The value axis has the setting, and no text mentions it |
+| Months or weekdays are not in calendar order | A text column such as "Weekday Name" without a sort-by column. Needs a project (`.pbip`): a `.pbix` does not show it |
+| Slices or stacked bars are averages or percentages | One such value split into parts. Shares and average sizes are left alone, because those do add up |
+| A big number is a sum of percentages or averages | Cards, KPIs and gauges only |
+| Visuals with the same title show different things | On one page, with different fields, not on top of each other |
+| A chart has no title | And no text near it either |
+| Readers see names from the database | `cust_nm` or "Sum of Qty" shown in a table, a card or an automatic title |
+| Page tabs still have their default name | "Page 1", in reports with more than one page |
+
+**`--ask`** prints a question and, for every page readers can reach: page texts, filters (and whether readers can see them), and for each visual its title, fields, how they are added up, labels that differ from the field's name, axis starts, log scales, sorting, top-N limits and what drives the colours. For projects the DAX of the measures follows. A `.pbix` shows formulas only when someone left a model script (TMDL view) in it, and the sheet says that they may be out of date. Queries and data sources are never included. Exit `0`, or `2` when the report cannot be read. The MCP tool `vqs_check` returns the same text as `judge`, cut at 60,000 characters with a note.
+
+Hidden visuals are skipped, and so are hidden pages unless a button leads there. VQS reads the set-up, not the numbers. We read samples of every rule's hits in 241 public reports and removed the rules that were often wrong, so silence is not proof that a report is clear. Exit `0` nothing found, `1` findings, `2` could not be read. Up to v0.10.0 another command had this name.
+
 <a id="see-the-pages"></a>
 ## See the pages (`vqs look`, `vqs reader`)
 
@@ -55,7 +87,7 @@ vqs look "Sales.pbip" --page "Overview"              # one page of one report
 
 Needs Windows, Power BI Desktop with the Bridge, and Microsoft's `powerbi-desktop` command. VQS opens temporary
 copies, waits until a page stops changing, crops the picture to the page, closes only the windows it opened and
-deletes the copies. About 12 seconds per picture. A restyled copy has no data of its own, so it borrows the
+deletes the copies. About 12 seconds per picture. A `.pbix` brings its own data. A restyled project copy has none, so it borrows the
 original's when the model is identical; without any loaded data the command is `blocked` instead of showing blank
 pages. **The pictures show your report's data:** they stay in a local folder until you share them. Hidden pages
 are not rendered. VQS does not judge the pictures.
@@ -192,10 +224,10 @@ The runner image and package index remain external inputs; a locked mirror or
 verified release wheel is needed if your environment requires stronger supply
 chain reproducibility.
 
-The gate and composite GitHub Action ship in v0.3.0 and continue in v0.11.0. VQS is not currently published
+The gate and composite GitHub Action ship in v0.3.0 and continue in v0.12.0. VQS is not currently published
 as a PyPI distribution. Select and review the source commit yourself, or use a
-[published release artifact](https://github.com/analienx/visual-quality-system/releases/tag/v0.11.0)
-after verifying its [SHA-256 digest](https://github.com/analienx/visual-quality-system/releases/download/v0.11.0/SHA256SUMS)
+[published release artifact](https://github.com/analienx/visual-quality-system/releases/tag/v0.12.0)
+after verifying its [SHA-256 digest](https://github.com/analienx/visual-quality-system/releases/download/v0.12.0/SHA256SUMS)
 and supported capabilities.
 
 The job deliberately uses `pull_request`, read-only repository permissions,

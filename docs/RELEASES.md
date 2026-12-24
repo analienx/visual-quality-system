@@ -6,7 +6,13 @@
 
 ## Published versions
 
-### v0.11.0 — latest
+### v0.12.0 — latest
+
+**Published 24 December 2026.** `vqs check` and `vqs check --ask` find what readers of a report may misunderstand, alone or with any AI. Ordinary `.pbix` files work, on the command line and in the browser. The owner accepted author-side review alone.
+
+[Download v0.12.0](https://github.com/analienx/visual-quality-system/releases/tag/v0.12.0) · [SHA-256 checksums](https://github.com/analienx/visual-quality-system/releases/download/v0.12.0/SHA256SUMS) · [Release notes and limits](RELEASE_NOTES_v0.12.0.md)
+
+### v0.11.0
 
 **Published 24 December 2026.** VQS is reduced to what proved useful: restyling reports and checking changes. The repair, evidence and review commands are gone; v0.10.0 is the last version that has them. Built-in palettes keep "darker = higher" visible, and `vqs gate --style-only` accepts a normal switch to dark mode. The owner accepted author-side review alone; no report-level G2/G4/G6 acceptance.
 

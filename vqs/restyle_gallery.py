@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import html
 import math
+import re
 from pathlib import Path
 from typing import Any
 
 from vqs.pbir import read_report_files
+from vqs.pbix import accepts_pbix
 from vqs.restyle import _page_names
 from vqs.theme import ThemeError, _validate_report, load_palette, palette_presets, resolve_report_dir
 from vqs.visual.composition import composition_facts
@@ -101,10 +103,16 @@ def _plain(kind: str) -> bool:
     return any(s in kind.casefold() for s in ("textbox", "shape", "image", "button"))
 
 
+def _kind_name(kind: str) -> str:
+    """clusteredBarChart -> Clustered bar chart; an add-on visual's generated id says nothing."""
+    words = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", kind.removesuffix("Ex")).lower()
+    return "" if re.search(r"\d{3}", kind) else words[:1].upper() + words[1:]
+
+
 def _svg(page: dict[str, Any], p: dict[str, Any]) -> str:
     pw, ph = float(page["width"]), float(page["height"])
     parts = [(f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {pw:g} {ph:g}" role="img" '
-             f'aria-label="Layout sketch, not a Power BI render">'
+             f'font-family="Segoe UI, system-ui, sans-serif" aria-label="Layout sketch, not a Power BI render">'
              f'<rect width="{pw:g}" height="{ph:g}" fill="{p["canvas"]}"/>')]
     boxes = []
     for v in page["visuals"]:
@@ -116,7 +124,7 @@ def _svg(page: dict[str, Any], p: dict[str, Any]) -> str:
     for _z, v, x, y, w, h in sorted(boxes, key=lambda b: b[0]):
         kind = str(v.get("type") or "unknown")
         title = v.get("title_text") if v.get("title_shown") is not False and isinstance(v.get("title_text"), str) \
-            and v.get("title_text") else ("" if _plain(kind) else kind)
+            and v.get("title_text") else ("" if _plain(kind) else _kind_name(kind))
         size = max(9.0, min(16.0, h * 0.11))
         room = max(3, int(w * 0.9 / (size * 0.55)))
         shown = title if len(title) <= room else title[:room - 1] + "…"
@@ -158,6 +166,7 @@ def build_gallery(report: Path, report_dir: Path, wanted: str | None) -> str:
             'to judge it.</p><div class="grid">' + "".join(tiles) + '</div></body></html>\n')
 
 
+@accepts_pbix("report")
 def write_gallery(report: str | Path, out: Path, wanted: str | None) -> Path:
     report_dir = resolve_report_dir(report)
     _validate_report(report_dir)

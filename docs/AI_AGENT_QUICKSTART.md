@@ -54,7 +54,7 @@ VS Code (`.vscode/mcp.json`):
 }
 ```
 
-Use the full path to `python` if VQS is installed in a virtual environment, then restart the client. The agent sees six tools: `vqs_xray`, `vqs_set`, `vqs_restyle`, `vqs_fleet`, `vqs_gate` and `vqs_look`. The server runs on your computer; a cloud chat cannot reach it.
+Use the full path to `python` if VQS is installed in a virtual environment, then restart the client. The agent sees seven tools: `vqs_check`, `vqs_xray`, `vqs_set`, `vqs_restyle`, `vqs_fleet`, `vqs_gate` and `vqs_look`. The server runs on your computer; a cloud chat cannot reach it.
 
 ## 2. What to ask
 
@@ -62,7 +62,8 @@ Name the report, the result you want and where to put it. You do not have to men
 
 | You want | Say, for example |
 |---|---|
-| Brand colours | "Put `Sales.pbip` in our brand colours #0B5FFF and #FF7A00. Save the result in a new folder `Sales-brand`." |
+| Brand colours | "Put `Sales.pbix` in our brand colours #0B5FFF and #FF7A00. Save the result as `Sales-brand.pbix`." |
+| A clear report | "What would people who read `Sales.pbix` misunderstand?" |
 | Dark mode | "Make a dark version of `Sales.pbip`. Warning colours must stay recognisable." |
 | One look for all | "Make every report in this folder look like `Best.pbip`. Show me only the ones that need my attention." |
 | A choice first | "Show me `Sales.pbip` in all palettes and wait for my choice." |
@@ -75,6 +76,8 @@ Three sentences that improve every request:
 - "Only styling may change; numbers, filters and the message stay the same."
 - "Open the picture of every changed page before you finish."
 - "Tell me what you could not check."
+
+Ordinary `.pbix` files work for a new look, `vqs check`, comparisons and pictures. For exact edits (consistent pages, titles, measures) save the report as a Power BI project first: File > Save as > `.pbip`.
 
 For work beyond styling (new measures, other charts, a new layout) the agent edits the report itself. Ask it to run `vqs gate` and `vqs look` afterwards.
 

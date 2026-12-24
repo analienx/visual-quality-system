@@ -36,7 +36,7 @@ def test_both_documented_mcp_config_shapes_launch_real_server():
 def test_documented_mcp_tools_exist_and_links_resolve():
     guide = GUIDE.read_text(encoding="utf-8")
     actual = {spec["name"] for spec in TOOL_SPECS}
-    assert len(actual) == 6 and all(f"`{name}`" in guide for name in actual)
+    assert len(actual) == 7 and all(f"`{name}`" in guide for name in actual)
     for target in re.findall(r"\]\(([^)]+\.md)(?:#[^)]*)?\)", guide):
         assert (GUIDE.parent / target).exists(), target
     assert "blocked" in guide and "owner" in guide.lower()
@@ -51,7 +51,7 @@ def test_premium_homepage_has_working_agent_navigation_and_real_theme_gallery():
 
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     first = readme.split("## Real Power BI showcase", 1)[0]
-    assert "New in v0.11.0:" in first
+    assert "New in v0.12.0:" in first
     assert "## How VQS works" in first
     assert "vqs-mcp" in first and "vqs gate" in first
     assert "Missing evidence is reported" in first

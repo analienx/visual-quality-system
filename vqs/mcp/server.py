@@ -78,6 +78,11 @@ def _dispatch_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             lines, code = set_properties(report, edits, apply=apply, pages=arguments.get("pages"),
                                          dry_run=arguments.get("dry_run", False))
         return {"tool": "vqs.set", "verdict": _VERDICTS[code], "lines": lines}
+    if name == "vqs_check":
+        from vqs.check import check, question
+
+        result = check(arguments["report_dir"])
+        return result if result["verdict"] == "blocked" else {**result, "judge": question(arguments["report_dir"], limit=60_000)}
     if name == "vqs_gate":
         from vqs import gate
 
