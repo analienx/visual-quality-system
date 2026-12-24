@@ -1,3 +1,6 @@
+from vqs.config import default_config
+from vqs.pipeline import inspect_report
+
 """R07-R08 RED: text contrast uses the visual's own painted background.
 
 A black textbox on a white page must fail (not 21:1/pass); visual
@@ -76,8 +79,7 @@ def test_black_textbox_on_white_page_fails(tmp_path: Path) -> None:
                and reading.get("foreground") == "#000000"
                and reading.get("background") == "#000000"]
     assert len(matches) == 1
-    verdict = review_report(report_dir=str(report),
-                            run_root=str(tmp_path / "runs"))
+    verdict = review_report(inspect_report(str(report))["facts"], default_config())
     assert verdict["verdict"] == "fail"
 
 
@@ -112,6 +114,5 @@ def test_explicit_colors_without_theme_evaluate(tmp_path: Path) -> None:
                and reading.get("foreground") == "#000000"
                and reading.get("background") == "#000000"]
     assert len(matches) == 1
-    verdict = review_report(report_dir=str(report),
-                            run_root=str(tmp_path / "runs"))
+    verdict = review_report(inspect_report(str(report))["facts"], default_config())
     assert verdict["verdict"] == "fail"

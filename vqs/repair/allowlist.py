@@ -13,7 +13,6 @@ validate_materialized_roots).
 """
 from __future__ import annotations
 
-import os
 import posixpath
 import re
 from typing import Any
@@ -80,10 +79,6 @@ def normalize_targets(value: Any) -> list[str]:
     return []
 
 
-def within_root(root_real: str, entry: str) -> bool:
-    """Realpath containment: entry resolves at or under the real root."""
-    target = os.path.normcase(os.path.realpath(entry))
-    return target == root_real or target.startswith(root_real + os.sep)
 
 
 def _leaf_terminal(path: object) -> str | None:
@@ -195,104 +190,9 @@ def validate_plan(plan: dict[str, Any], original_path: str, candidate_root: str,
     return issues
 
 
-def _has_link(path: str) -> bool:
-    if os.path.islink(path):
-        return True
-    isjunction = getattr(os.path, "isjunction", None)
-    return bool(isjunction is not None and isjunction(path))
 
 
-def _nlink(path: str) -> int | None:
-    """Hardlink count of a file; None when it cannot be stated."""
-    try:
-        return os.stat(path).st_nlink
-    except OSError:
-        return None
 
 
-def validate_materialized_roots(original_path: str,
-                                candidate_root: str) -> list[dict[str, Any]]:
-    """Realpath half of criterion 11 on existing roots; [] means proceed.
-
-    Rejects realpath overlap (catches case/alias tricks the lexical check
-    cannot see) and any link or hardlink inside either root. Detection is per-entry
-    realpath containment, which is version-independent: it catches
-    symlinks, junctions, and alias tricks on every supported Python,
-    including junctions on 3.11 where os.path.isjunction is missing.
-    Inside-pointing junctions are invisible on 3.11 (no API exists) but
-    cannot escape; directory loops are refused via visited-realpath
-    tracking. Walk errors fail closed as roots_unreadable.
-    """
-    issues: list[dict[str, Any]] = []
-    for label, root in (("original", original_path),
-                        ("candidate", candidate_root)):
-        if not os.path.isdir(root):
-            issues.append({"rule": "roots_not_materialized", "root": label,
-                           "path": root})
-    if issues:
-        return issues
-    real_original = os.path.realpath(original_path)
-    real_candidate = os.path.realpath(candidate_root)
-    if (real_original == real_candidate
-            or real_original.startswith(real_candidate + os.sep)
-            or real_candidate.startswith(real_original + os.sep)):
-        issues.append({"rule": "roots_overlap",
-                       "remediation": "Candidate and original roots must not "
-                                      "overlap after link resolution"})
-        return issues
-    for label, root in (("original", original_path),
-                        ("candidate", candidate_root)):
-        root_real = os.path.normcase(os.path.realpath(root))
-        failures: list[OSError] = []
-
-        def _on_error(exc: OSError,
-                      _sink: list[OSError] = failures) -> None:
-            _sink.append(exc)
-
-        seen: set[str] = {root_real}
-        walker = os.walk(root, followlinks=False, onerror=_on_error)
-        for current, dirs, files in walker:
-            for name in (*dirs, *files):
-                full = os.path.join(current, name)
-                if _has_link(full) or not within_root(root_real, full):
-                    issues.append({"rule": "link_escape", "root": label,
-                                   "path": full,
-                                   "remediation": "Remove links from "
-                                                  "repair roots"})
-                    return issues
-                if os.path.isfile(full):
-                    links = _nlink(full)
-                    if links is None:
-                        issues.append({"rule": "roots_unreadable",
-                                       "root": label, "path": full})
-                        return issues
-                    if links > 1:
-                        issues.append({"rule": "link_escape",
-                                       "root": label, "path": full,
-                                       "remediation": "Remove hardlinks "
-                                                      "from repair roots"})
-                        return issues
-            for name in list(dirs):
-                marker = os.path.normcase(os.path.realpath(
-                    os.path.join(current, name)))
-                if marker in seen:
-                    issues.append({"rule": "link_escape", "root": label,
-                                   "path": os.path.join(current, name),
-                                   "remediation": "Remove directory loops "
-                                                  "from repair roots"})
-                    return issues
-                seen.add(marker)
-        if failures:
-            issues.append({"rule": "roots_unreadable", "root": label,
-                           "detail": str(failures[0])})
-            return issues
-    return issues
 
 
-def rollback_ok(before_digest: str, after_rollback_digest: str) -> dict:
-    """Pass only when rollback restores the exact input hash."""
-    if not before_digest or not after_rollback_digest:
-        return {"rule": "rollback_unverifiable", "status": "blocked"}
-    if before_digest == after_rollback_digest:
-        return {"rule": "rollback_restored", "status": "pass"}
-    return {"rule": "rollback_mismatch", "status": "fail"}

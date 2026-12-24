@@ -6,7 +6,7 @@
 
 **Status as of 26 October 2026: integrated to `main`, green hosted checks, but independent `powerbi-core` G2/G4/G6 remained open.** This was a dated engineering summary, not a GitHub Release, a new semantic version, or an authorization to deploy.
 
-[Start with an AI agent](AI_AGENT_QUICKSTART.md) · [How autonomous repairs work](AGENT_AUTOFIX_ARCHITECTURE.md) · [Real Power BI showcase](REAL_THEME_SHOWCASE.md) · [Full changelog](../CHANGELOG.md) · [Release acceptance #16](https://github.com/analienx/visual-quality-system/issues/16)
+[Start with an AI agent](AI_AGENT_QUICKSTART.md) · [How autonomous repairs work](https://github.com/analienx/visual-quality-system/blob/v0.10.0/docs/AGENT_AUTOFIX_ARCHITECTURE.md) · [Real Power BI showcase](REAL_THEME_SHOWCASE.md) · [Full changelog](../CHANGELOG.md) · [Release acceptance #16](https://github.com/analienx/visual-quality-system/issues/16)
 
 ## What changed for users
 
@@ -28,7 +28,7 @@ vqs run "path/to/Sales.Report" --mode repair --scope static --run-root "./privat
 
 This is **source-level candidate fixing**. It does not promise that every defect is automatically fixable, that every report passes native Desktop checks, or that the original report is ever silently overwritten. Microsoft's authoring validation, rendered-page evidence, live DAX and selection checks remain separate gates. Promotion and production certification need explicit approval.
 
-The project README now directly links both the [five-minute agent setup](AI_AGENT_QUICKSTART.md) and [the full component architecture](AGENT_AUTOFIX_ARCHITECTURE.md). Its homepage keeps the seven real featured theme Light/Dark pairs with a dedicated 14-family gallery.
+The project README now directly links both the [five-minute agent setup](AI_AGENT_QUICKSTART.md) and [the full component architecture](https://github.com/analienx/visual-quality-system/blob/v0.10.0/docs/AGENT_AUTOFIX_ARCHITECTURE.md). Its homepage keeps the seven real featured theme Light/Dark pairs with a dedicated 14-family gallery.
 
 ### Verification evidence and scope
 

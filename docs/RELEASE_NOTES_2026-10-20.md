@@ -18,7 +18,7 @@
 | :--- | :--- | :--- |
 | **Power BI as the primary product** | Explicit `powerbi-core` acceptance independent of Word/DOCX; historical `combined` compatibility retained | [Merged PR #63](https://github.com/analienx/visual-quality-system/pull/63) |
 | **Native Power BI QA** | Rendered-content/blank-map checks, loaded-model and interaction evidence, candidate composition reflow, source-bound assurance, native UI Automation adapter | [Merged PR #64](https://github.com/analienx/visual-quality-system/pull/64) |
-| **Usable developer entry** | `vqs triage` produces source-backed findings and optional safe plans; `vqs doctor` diagnoses local capability; one workflow can be run through `vqs run` | [README](../README.md) · [Quickstart](QUICKSTART.md) |
+| **Usable developer entry** | `vqs triage` produces source-backed findings and optional safe plans; `vqs doctor` diagnoses local capability; one workflow can be run through `vqs run` | [README](../README.md) · [Quickstart](https://github.com/analienx/visual-quality-system/blob/v0.10.0/docs/QUICKSTART.md) |
 | **Honest scope-specific release gates** | Power BI: G0–G4 + independently authenticated G6; Word: G0/G1/G5 + independent G6 | [Acceptance matrix](ACCEPTANCE_MATRIX.md) |
 
 **Merged baseline:** `f24660c094a28ad189489e47ce3a03acd37ac9cc` on `main` (PR #64). The documentation in this update refers to that verified baseline; later candidate branches are not silently counted as integrated code.

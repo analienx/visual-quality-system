@@ -26,7 +26,6 @@ THEME_SCHEMA = (
     "https://raw.githubusercontent.com/microsoft/powerbi-desktop-samples/"
     "main/Report%20Theme%20JSON%20Schema/reportThemeSchema-2.159.json"
 )
-HEX_RE = re.compile(r"#(?:[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8}|[0-9A-Fa-f]{3})\b")
 HEX_FULL = re.compile(r"#(?:[0-9A-Fa-f]{6})")
 
 REQUIRED_ROLES: tuple[str, ...] = (
@@ -139,7 +138,6 @@ CHART_TYPES = SUPPORTED_TYPES - SLICER_TYPES - CARD_TYPES - TABLE_TYPES - {
     "textbox", "shape", "basicShape", "image", "button", "actionButton",
     "azureMap", "map", "filledMap", "shapeMap",
 }
-MAP_TYPES = frozenset({"azureMap", "map", "filledMap", "shapeMap"})
 
 
 class ThemeError(ValueError):
@@ -273,8 +271,7 @@ def load_palette(mode: str, palette_path: Path | None,
         raise ThemeError("palette dataColors must be >=8 #RRGGBB hex strings")
     palette["dataColors"] = [_norm_hex(str(item)) for item in colors]
     # New approved presets must pass the categorical perceptual screen when
-    # loaded, not only in test fixtures. Legacy palettes retain compatibility;
-    # arbitrary imported customer palettes are analyzed via vqs premium.
+    # loaded, not only in test fixtures. Legacy palettes retain compatibility.
     if preset in PALETTE_PRESETS[4:] and palette_path is None:
         weaknesses = categorical_series_findings(palette["dataColors"][:8])
         if weaknesses:
@@ -556,10 +553,10 @@ def role_for(path: list[Any], visual_type: str, file_kind: str) -> str | None:
         if group_l == "searchbox":
             return "outline" if "border" in prop else "slicerBackground"
         if group_l == "header":
-            return "slicerBackground" if "back" in prop else "slicerForeground"
+            return "surface" if "back" in prop else "slicerForeground"
         if group_l == "items":
             if "back" in prop:
-                return "slicerBackground"
+                return "surface"
             if "selection" in prop:
                 return "selectionForeground" if "font" in prop else "selection"
             return "slicerForeground"
@@ -645,8 +642,6 @@ def _extract_hex(value: str) -> str | None:
     return None
 
 
-def _is_full_hex(text: str) -> bool:
-    return bool(re.fullmatch(r"#[0-9A-Fa-f]{6}", text.strip()))
 
 
 def _repr_value(old: str, new_hex: str) -> str:
@@ -1268,6 +1263,12 @@ def _synthesized_changes(report_dir: Path, palette: dict[str, Any]) -> list[dict
                     add(page_file, ctx, ["objects", "background", 0, "properties", "color"],
                         "canvas", _inline_color(str(palette["canvas"])),
                         "explicit page background missing color")
+        if objects.get("outspace") is None and contrast_ratio(str(palette["canvas"]), "#FFFFFF") > 4.5:
+            # Power BI's margin around the page is white, and it shines through a half-transparent page background.
+            add(page_file, ctx, ["objects", "outspace"], "canvas",
+                [{"properties": {"color": _inline_color(str(palette["canvas"])),
+                                 "transparency": {"expr": {"Literal": {"Value": "0D"}}}}}],
+                "dark margin around a dark page")
         # Filters are distinct from report filter *definitions*. Only page
         # appearance objects are inserted/updated; never filterConfig.
         pane_roles = {"backgroundColor": "surfaceElevated",
@@ -1361,10 +1362,9 @@ def _synthesized_changes(report_dir: Path, palette: dict[str, Any]) -> list[dict
             targets: dict[str, dict[str, str]] = {}
             if vtype in SLICER_TYPES:
                 targets = {
-                    "items": {"fontColor": "slicerForeground",
-                              "background": "slicerBackground"},
-                    "header": {"fontColor": "slicerForeground",
-                               "background": "slicerBackground"},
+                    # The colour of the visual itself: any other one shows as strips behind the title and each item.
+                    "items": {"fontColor": "slicerForeground", "background": "surface"},
+                    "header": {"fontColor": "slicerForeground"},
                     "searchBox": {"background": "slicerBackground",
                                   "borderColor": "outline"}}
                 if vtype == "slicer":
@@ -1394,6 +1394,8 @@ def _synthesized_changes(report_dir: Path, palette: dict[str, Any]) -> list[dict
                 targets = {"categoryAxis": {"labelColor": "mutedForeground"},
                            "valueAxis": {"labelColor": "mutedForeground"},
                            "legend": {"labelColor": "mutedForeground"}}
+                if vtype == "funnel":  # the only chart that names this property differently
+                    targets["categoryAxis"] = {"color": "mutedForeground"}
             if vtype == "tableEx":
                 targets.pop("rowHeaders", None)
             # Power BI's implicit native legend text can render almost black
@@ -1565,8 +1567,8 @@ def compile_theme(palette: dict[str, Any], mode: str, theme_name: str, source: d
     def c(role: str) -> dict[str, Any]:
         return _solid(str(p[role]))
 
-    slicer = {"items": [{"background": c("slicerBackground"), "fontColor": c("slicerForeground")}],
-              "header": [{"background": c("slicerBackground"), "fontColor": c("slicerForeground")}]}
+    slicer = {"items": [{"background": c("surface"), "fontColor": c("slicerForeground")}],
+              "header": [{"fontColor": c("slicerForeground")}]}
     total = [{"backColor": c("surfaceElevated"), "fontColor": c("foreground")}]
     table = {"columnHeaders": [{"backColor": c("tableHeader"), "fontColor": c("tableHeaderForeground")}],
              "values": [{"backColorPrimary": c("surface"), "backColorSecondary": c("rowAlternate"),
@@ -1768,6 +1770,21 @@ def _write_wrapper(source_report: Path, cand_report: Path) -> Path | None:
     return wrapper
 
 
+def _schema_version(doc: Any) -> tuple[int, ...]:
+    found = re.search(r"/(\d+)\.(\d+)\.(\d+)/schema\.json", str(doc.get("$schema") if isinstance(doc, dict) else ""))
+    return tuple(map(int, found.groups())) if found else (3, 0, 0)
+
+
+def _import_version(cand_report: Path, major: int) -> str | dict[str, str]:
+    """What Desktop would write: the newest format version per kind of file; reports before format 3 carry a text."""
+    if major < 3:
+        return "5.61"
+    definition = cand_report / "definition"
+    kinds = {"visual": "pages/*/visuals/*/visual.json", "report": "report.json", "page": "pages/*/page.json"}
+    return {kind: ".".join(map(str, max((_schema_version(_read_json(f)) for f in definition.glob(pattern)),
+                                        default=(2, 0, 0)))) for kind, pattern in kinds.items()}
+
+
 def _update_report_json(cand_report: Path, theme_name: str,
                         old_theme_name: str | None) -> None:
     path = cand_report / "definition" / "report.json"
@@ -1778,15 +1795,15 @@ def _update_report_json(cand_report: Path, theme_name: str,
     if not isinstance(collection, dict):
         collection = {}
         doc["themeCollection"] = collection
-    # Required by Microsoft's schema; Desktop writes the base theme's value.
+    # Required by Microsoft's schema; Desktop writes the base theme's value: text up to report format 2, then an object.
+    major = _schema_version(doc)[0]
+    form = str if major < 3 else dict
     version = next((entry["reportVersionAtImport"] for entry in (
         collection.get("customTheme"), collection.get("baseTheme"))
         if isinstance(entry, dict)
-        and isinstance(entry.get("reportVersionAtImport"), dict)), None)
-    if version is None:
-        raise ThemeError("report.json names no theme version "
-                         "(themeCollection reportVersionAtImport); open and "
-                         "save the report once in Power BI Desktop, then retry")
+        and isinstance(entry.get("reportVersionAtImport"), form)), None)
+    if version is None:  # reports written by tools often name none
+        version = _import_version(cand_report, major)
     collection["customTheme"] = {"name": theme_name,
                                  "type": "RegisteredResources",
                                  "reportVersionAtImport": version}
@@ -1844,7 +1861,11 @@ def apply_theme(report: str | Path, mode: str, palette: dict[str, Any],
     tmp_root.mkdir(parents=True)
     try:
         cand_report = tmp_root / report_dir.name
-        shutil.copytree(report_dir, cand_report)
+        try:
+            shutil.copytree(report_dir, cand_report)
+        except shutil.Error as exc:  # its text is a raw list of every file
+            raise ThemeError(f"{len(exc.args[0])} files could not be copied, first {exc.args[0][0][0]}. Windows allows "
+                             "about 260 characters in a path: choose a shorter --out or move the report") from exc
         _check_no_links(cand_report)
         # Inline changes, grouped by file; literal-old precondition checked.
         by_file: dict[str, list[dict[str, Any]]] = {}

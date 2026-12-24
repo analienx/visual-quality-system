@@ -26,6 +26,8 @@ FULL_DIAGNOSTIC_CHAR_LIMIT = 4096
 SCHEMA_UNREACHABLE = "PBIR_SCHEMA_UNREACHABLE"
 # The schema host is flaky; a retry re-runs the full check, it never skips it.
 SCHEMA_RETRY_DELAYS = (3, 10)
+SCHEMA_NOTE = ("Note: Microsoft has not published the file schemas for this Power BI version yet, so its validator "
+               "ran all other checks and skipped that one")
 
 
 def _run(argv: list[str], timeout: int) -> dict[str, Any]:
@@ -118,6 +120,7 @@ def _structured(stdout: str, returncode: int) -> dict[str, Any]:
     full_errors: list[str] = []
     full_warnings: list[str] = []
     ids: Counter[str] = Counter()
+    missing: set[str] = set()
     seen_errors = 0
     seen_warnings = 0
     for code, group in diagnostics.items():
@@ -133,14 +136,13 @@ def _structured(stdout: str, returncode: int) -> dict[str, Any]:
             if not isinstance(item, dict) or not isinstance(item.get("message"), str):
                 return {"status": "error", "note": "malformed diagnostic item",
                         "errors": [], "warnings": [], "result": result}
-            if len(item["message"]) > FULL_DIAGNOSTIC_CHAR_LIMIT:
-                return {"status": "error", "note": "oversized untrusted CLI diagnostic",
-                        "errors": [], "warnings": [], "result": result}
             target.append(f"{code}: {item['message']}"[:300])
             digest = hashlib.sha256(item["message"].encode("utf-8", "replace")).hexdigest()[:12]
             ids[f"{group['severity']} {code}#{digest}"] += 1
             (full_errors if group["severity"] == "error"
-             else full_warnings).append(f"{code}: {item['message']}")
+             else full_warnings).append(f"{code}: {item['message'][:FULL_DIAGNOSTIC_CHAR_LIMIT]}")
+            if code == SCHEMA_UNREACHABLE:
+                missing.update(re.findall(r'JSON Schema "([^"]{1,300})"', item["message"][:400]) or ["(unnamed)"])
             if group["severity"] == "error":
                 seen_errors += 1
             else:
@@ -159,6 +161,7 @@ def _structured(stdout: str, returncode: int) -> dict[str, Any]:
             "errorCount": errors_count, "warningCount": warnings_count,
             # Every problem, also those beyond the capped lists: "severity CODE#message digest" -> count.
             "problemIds": dict(ids),
+            "missingSchemas": sorted(missing),
             "diagnostics_full": {"errors": full_errors[:DIAGNOSTIC_LINE_LIMIT],
                                  "warnings": full_warnings[:DIAGNOSTIC_LINE_LIMIT]}}
 
@@ -175,11 +178,27 @@ def _schema_unreachable(result: dict[str, Any]) -> bool:
     return any(key.split(" ", 1)[1].startswith(SCHEMA_UNREACHABLE) for key in _problem_ids(result))
 
 
+def _outage(result: dict[str, Any]) -> bool:
+    """Nothing could be fetched. Microsoft publishes the schemas of a new Power BI version late, so single ones may be
+    missing for months; versionMetadata, which every report names, and pagesMetadata have long been there, so if one
+    of those is missing too, it is the connection."""
+    missing = result.get("missingSchemas")
+    return _schema_unreachable(result) and (
+        not missing or any(re.search(r"/definition/(?:version|pages)Metadata/1\.|\(unnamed\)", url) for url in missing))
+
+
+def schema_gap(before: dict[str, Any], after: dict[str, Any]) -> str | None:
+    """Two runs that could fetch different schemas cannot be compared."""
+    if (before.get("missingSchemas") or []) != (after.get("missingSchemas") or []):
+        return "Microsoft's schemas were reachable in only one of the two runs; repeat"
+    return None
+
+
 def not_checked(result: dict[str, Any]) -> str | None:
     """Why this result proves nothing (the validator did not run, or a schema was unreachable), else None."""
     if result.get("status") not in ("valid", "invalid"):
         return str(result.get("status")) + (f" ({result['note']})" if result.get("note") else "")
-    if _schema_unreachable(result):
+    if _outage(result):
         return "Microsoft's schemas were unreachable; repeat when online"
     return None
 
@@ -191,6 +210,11 @@ def introduced(before: dict[str, Any], after: dict[str, Any], *, same_folder: bo
     shortcut: a copy elsewhere is compared per code, so one fixed plus one new problem of the same
     code cancel out; compare paths relative to the report if a restyle ever fixes errors.
     """
+    # A schema missing in both runs (see schema_gap) is no problem of the report.
+    before, after = ({**r, "problemIds": {k: n for k, n in _problem_ids(r).items() if SCHEMA_UNREACHABLE not in k},
+                      "warningCount": (r.get("warningCount") or 0) - sum(
+                          n for k, n in _problem_ids(r).items() if SCHEMA_UNREACHABLE in k)} for r in (before, after))
+
     def code(key: str) -> str:
         return re.split(r"[#:]", key, maxsplit=1)[0]
 
@@ -235,8 +259,7 @@ def validate(report_dir: str | Path, timeout: int = 300,
             time.sleep(delay)
         result = _run([path, "validate", str(report_dir)], timeout)
         # Retry while any schema fetch failed: a real warning beside it must not hide the outage.
-        if result["returncode"] is None or not _schema_unreachable(
-                _structured(result["stdout"], result["returncode"])):
+        if result["returncode"] is None or not _outage(_structured(result["stdout"], result["returncode"])):
             break
     record["schema_retries"] = attempt
     record["returncode"] = result["returncode"]

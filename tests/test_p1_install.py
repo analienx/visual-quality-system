@@ -64,9 +64,7 @@ def test_installation_report_shape() -> None:
     report = installation_report()
     assert report["distribution"] == "visual-quality-system"
     assert report["import_root"].endswith("vqs")
-    assert set(report["schemas"]) == {"config", "tool", "plan",
-                                      "reviewer", "policy", "ledger",
-                                      "contracts", "mcp_protocol"}
+    assert set(report["schemas"]) == {"config", "tool", "plan", "mcp_protocol"}
     assert isinstance(report["stale"], bool)
     assert "never modifies installs" in report["note"]
 

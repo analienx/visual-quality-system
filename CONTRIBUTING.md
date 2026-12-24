@@ -9,7 +9,7 @@ python -m ruff check .
 ```
 
 Python ≥3.11. The package has zero runtime dependencies; keep it
-that way — external tools (Microsoft Report Author CLI, Desktop Bridge, Modeling MCP) are detected via
+that way — external tools (Microsoft Report Author CLI, Desktop Bridge) are detected via
 `vqs doctor`, never imported.
 
 ## Gates (must pass before review)
@@ -21,22 +21,14 @@ python -m ruff check .
 
 CI runs the same on 3.11–3.13. A change that touches CLI behavior
 needs a test proving the exit code and the output shape; see
-`tests/test_validate_commands.py` and `tests/powerbi/` for the
+`tests/test_cli_tools.py` and `tests/powerbi/` for the
 pattern. New `vqs` commands also need a `docs/CLI.md` section and,
 when they start a workflow, a `docs/USER_GUIDE.md` passage.
 
-### Real Desktop behaviour (optional, Windows)
+### Real Desktop behaviour (Windows)
 
-Questions that only real Power BI Desktop can answer (saved-state flags,
-command-line casing, Bridge behaviour) go through
-`.github/workflows/windows-desktop-probe.yml`. It installs Desktop, the
-Bridge and the pinned authoring CLI on an **ephemeral** runner, opens a
-*copy* of the fictional Contoso PBIP, and uploads only a JSON summary
-(booleans and counts, never screenshots). It runs when
-`scripts/windows_desktop_probe.py` or the workflow changes, or manually.
-Record findings in
-[V012_NATIVE_G_ACCEPTANCE.md](docs/V012_NATIVE_G_ACCEPTANCE.md); probe
-output is engineering evidence, not G2/G4/G6 acceptance.
+A change to `restyle` or the gate needs a look at real pages: `vqs look COPY --baseline ORIGINAL` on
+fictional or public reports. Keep the pictures out of the repository.
 
 The main CI workflow also accepts manual dispatch, so a branch can use the
 Windows leg without opening a PR.

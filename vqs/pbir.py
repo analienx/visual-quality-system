@@ -29,34 +29,16 @@ from typing import Any
 SOURCE_EXTENSIONS = frozenset({".json", ".tmdl", ".pbism", ".pbir"})
 IMAGE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".gif", ".svg", ".bmp",
                               ".webp"})
-KNOWN_SCHEMA_MAJORS = {"page": 2, "visualcontainer": 2,
-                       "pagesmetadata": 1}
+KNOWN_SCHEMA_MAJORS = {"page": (1, 2), "visualcontainer": (1, 2), "pagesmetadata": (1,)}
 _FABRIC_ITEM = ("https://developer.microsoft.com/json-schemas/fabric/item/")
-PINNED_REPORT_SCHEMA = (_FABRIC_ITEM +
-                        "report/definition/report/3.3.0/schema.json")
 VERSION_METADATA_SCHEMA = (_FABRIC_ITEM +
                            "report/definition/versionMetadata/1.0.0/schema.json")
-# T01/T02: metadata contract identity and report content format are
-# separate axes. Only these exact canonical $schema URLs are claimed
-# supported (host + document path + full patch); anything else —
-# foreign hosts, wrong paths, malformed segments, unlisted patches —
-# blocks. Never fetch caller-supplied schema URLs during review.
-SUPPORTED_REPORT_SCHEMAS = frozenset({
-    _FABRIC_ITEM + "report/definition/report/2.0.0/schema.json",
-    _FABRIC_ITEM + "report/definition/report/2.1.0/schema.json",
-    _FABRIC_ITEM + "report/definition/report/3.0.0/schema.json",
-    _FABRIC_ITEM + "report/definition/report/3.1.0/schema.json",
-    _FABRIC_ITEM + "report/definition/report/3.2.0/schema.json",
-    PINNED_REPORT_SCHEMA,
-    # Empirically observed written by Power BI Desktop 2.160.1151.0 (26.11)
-    # on native Save (hosted probe run 47938550030, artifact 16114155595).
-    _FABRIC_ITEM + "report/definition/report/3.4.0/schema.json",
-})
+# Power BI raises the minor version almost monthly and only adds to the format, so any minor version of a
+# known major version is read. Another major version, host or path blocks. Never fetch a schema named by a report.
+_REPORT_SCHEMA_RE = re.compile(re.escape(_FABRIC_ITEM) + r"report/definition/report/([123])\.\d+\.\d+/schema\.json")
 SUPPORTED_VERSION_METADATA_SCHEMAS = frozenset({VERSION_METADATA_SCHEMA})
-# Supported report content formats, as padded (major, minor, patch).
-# Real exports carry content 2.0.0 under versionMetadata schema 1.0.0;
-# "1.0" was never a valid content version and is rejected.
-SUPPORTED_CONTENT_VERSIONS = frozenset({(2, 0, 0)})
+# Content versions found in real reports; the format of each file is given by its own $schema.
+SUPPORTED_CONTENT_VERSIONS = frozenset({(1, 0, 0), (2, 0, 0), (4, 0, 0)})
 VALID_VISUAL_GROUP_MODES = frozenset({"ScaleMode", "ScrollMode"})
 _VERSION_RE = re.compile(r"(\d+)\.(\d+)(?:\.(\d+))?")
 
@@ -249,19 +231,6 @@ def resolve_visual_canvas_geometry(
     }
 
 
-def resolve_visual_position(
-    page_visuals: dict[str, dict[str, Any]], visual_id: str,
-) -> tuple[dict[str, float] | None, str | None]:
-    """Resolve a visual's canvas-space position across PBIR visualGroup parents."""
-    geom = resolve_visual_canvas_geometry(page_visuals, visual_id)
-    if geom["error"] is not None or geom["canvas_position"] is None:
-        return None, geom["error"] or "position_invalid"
-    cp = geom["canvas_position"]
-    return {
-        "x": float(cp["x"]), "y": float(cp["y"]),
-        "width": float(cp["width"]), "height": float(cp["height"]),
-        "z": float(cp["z"]),
-    }, None
 
 
 def _visual_shape_problems(visual: dict) -> tuple[str | None, list[str]]:
@@ -351,7 +320,7 @@ def _read_index_file(
         return None, [{"rule": "pages_index_invalid", "path": rel,
                        "detail": "pageOrder must be a list of strings"}]
     entity, major = _schema_major(data.get("$schema"))
-    if entity and entity in KNOWN_SCHEMA_MAJORS and major != KNOWN_SCHEMA_MAJORS[entity]:
+    if entity and entity in KNOWN_SCHEMA_MAJORS and major not in KNOWN_SCHEMA_MAJORS[entity]:
         return None, [{"rule": "unsupported_schema", "path": rel,
                        "schema": data.get("$schema")}]
     return list(order), []
@@ -364,11 +333,9 @@ def _pad3(parts: tuple[int, ...]) -> tuple[int, int, int]:
 
 
 def _version_contract_problem(data: dict) -> str | None:
-    """S03: versionMetadata needs an exact supported $schema plus content 2.0.0.
+    """versionMetadata needs its exact $schema plus a known content version ("2.0" or "2.0.0").
 
-    T01: the $schema names the metadata contract (exactly versionMetadata
-    1.0.0); ``version`` names the report content format (exactly 2.0.0,
-    spelled "2.0" or "2.0.0"). The two are never equated.
+    The $schema names the metadata contract, ``version`` the content format; the two are never equated.
     """
     schema = data.get("$schema")
     if (not isinstance(schema, str)
@@ -416,34 +383,8 @@ def _select_page_index(
     return [], "unindexed", []
 
 
-def listed_page_order(report_dir: str | Path) -> list[str]:
-    """Raw declared page ids from the winning index (dangling included)."""
-    listed, _origin, _issues = _select_page_index(Path(report_dir))
-    return listed
 
 
-def load_page_index(report_dir: str | Path, pages: dict[str, dict[str, Any]]
-                    ) -> tuple[list[str], str, list[dict[str, Any]]]:
-    """Order page ids from the canonical index, legacy index, or names.
-
-    Returns ``(order, origin, issues)`` with origin one of
-    ``canonical``/``legacy``/``unindexed``. The canonical
-    ``definition/pages/pages.json`` wins when present; the legacy
-    ``definition/pages.json`` is honored with a non-blocking
-    ``legacy_pages_index`` notice; with neither, physical pages order
-    by display name (no issue: the index is optional per the PBIR
-    spec). Unlisted physical pages append in display-name order, so a
-    defective unlisted page can never be silently omitted (R02);
-    listed-but-missing names are ignored per Microsoft (S02), so the
-    inventory vouches only for physical pages; unlisted physical
-    pages still append and are never omitted;
-    duplicated order ids are ``page_order_duplicate`` (blocking);
-    listed ids that cannot become evidence filenames are
-    ``page_order_unsafe`` (blocking, same predicate as
-    capture._safe_page_id).
-    """
-    listed, origin, issues = _select_page_index(Path(report_dir))
-    return _order_pages(pages, listed, origin, issues)
 
 
 def _order_pages(
@@ -554,8 +495,7 @@ def read_report_files(report_dir: str | Path) -> dict[str, Any]:
                 # allowlisted canonical report $schema URLs (exact host,
                 # path, and patch) are claimed supported.
                 schema = data.get("$schema")
-                if (not isinstance(schema, str)
-                        or schema.strip() not in SUPPORTED_REPORT_SCHEMAS):
+                if not isinstance(schema, str) or not _REPORT_SCHEMA_RE.fullmatch(schema.strip()):
                     issues.append({"rule": "unsupported_report_version",
                                    "path": "definition/report.json",
                                    "schema": data.get("$schema")})
@@ -614,7 +554,7 @@ def read_report_files(report_dir: str | Path) -> dict[str, Any]:
             issues.append({"rule": "page_metadata_incomplete", "page": page_id,
                            "missing": "width/height"})
         entity, major = _schema_major(page.get("$schema"))
-        if entity and entity in KNOWN_SCHEMA_MAJORS and major != KNOWN_SCHEMA_MAJORS[entity]:
+        if entity and entity in KNOWN_SCHEMA_MAJORS and major not in KNOWN_SCHEMA_MAJORS[entity]:
             issues.append({"rule": "unsupported_schema", "page": page_id,
                            "schema": page.get("$schema")})
         pages[page_id] = page
@@ -652,7 +592,7 @@ def read_report_files(report_dir: str | Path) -> dict[str, Any]:
                 issues.append({"rule": "visual_metadata_incomplete", "page": page_id,
                                "visual": visual_dir.name, "missing": "visual"})
             entity, major = _schema_major(visual.get("$schema"))
-            if entity and entity in KNOWN_SCHEMA_MAJORS and major != KNOWN_SCHEMA_MAJORS[entity]:
+            if entity and entity in KNOWN_SCHEMA_MAJORS and major not in KNOWN_SCHEMA_MAJORS[entity]:
                 issues.append({"rule": "unsupported_schema", "page": page_id,
                                "visual": visual_dir.name, "schema": visual.get("$schema")})
             visuals[key] = visual
@@ -689,6 +629,14 @@ def read_report_files(report_dir: str | Path) -> dict[str, Any]:
             "issues": issues}
 
 
+def unread_model_dir(report: str | Path) -> Path | None:
+    """The folder of a local model that exists but is not in TMDL format, else None."""
+    if _resolve_model_dir(Path(report))[1] != "model_reference_unread":
+        return None
+    pbir = json.loads((Path(report) / "definition.pbir").read_text(encoding="utf-8-sig"))
+    return (Path(report) / pbir["datasetReference"]["byPath"]["path"]).resolve()
+
+
 def resolve_model_dir(report: str | Path) -> str | None:
     """Model dir named by the report dataset reference, else None.
 
@@ -698,48 +646,8 @@ def resolve_model_dir(report: str | Path) -> str | None:
     return str(model_dir) if model_dir is not None else None
 
 
-def _hash_model_dir(model_dir: Path) -> str | None:
-    """Hash sorted TMDL bytes under a model dir; None when absent/empty.
-
-    Same walk as :func:`vqs.pipeline._model_digest` (kept separate to
-    avoid a pipeline import cycle); the two must agree byte for byte.
-    """
-    try:
-        files = sorted(p for p in model_dir.rglob("*.tmdl") if p.is_file()
-                       and not p.is_symlink())
-    except OSError:
-        return None
-    if not files:
-        return None
-    digest = hashlib.sha256()
-    for path in files:
-        try:
-            content = path.read_bytes()
-        except OSError:
-            return None
-        digest.update(path.relative_to(model_dir).as_posix().encode("utf-8"))
-        digest.update(b"\0")
-        digest.update(content)
-        digest.update(b"\0")
-    return digest.hexdigest()
 
 
-def resolved_model_digest(report: str | Path) -> tuple[str | None, str | None, str | None]:
-    """Resolve the report model and digest it; (digest, rule, detail).
-
-    Returns the model TMDL digest, or (None, rule, detail) with the
-    :func:`_resolve_model_dir` miss rule (absent/unresolved/remote).
-    Relocation guards compare this digest across original and
-    candidate instead of trusting directory names.
-    """
-    model_dir, rule, detail = _resolve_model_dir(Path(report))
-    if model_dir is None:
-        return None, rule, detail
-    digest = _hash_model_dir(model_dir)
-    if digest is None:
-        return None, "model_reference_unresolved", (
-            f"referenced model has no readable TMDL: {model_dir}")
-    return digest, None, None
 
 
 def _resolve_model_dir(report: Path) -> tuple[Path | None, str | None, str | None]:
@@ -776,6 +684,9 @@ def _resolve_model_dir(report: Path) -> tuple[Path | None, str | None, str | Non
     candidate = (report / target).resolve()
     definition = candidate / "definition"
     model_root = definition if definition.is_dir() else candidate
+    if any((candidate / name).is_file() for name in ("model.bim", "modelReference.json")) and not definition.is_dir():
+        return (None, "model_reference_unread",
+                f"referenced model is in the older model.bim format, which VQS does not read: {target}")
     if not model_root.is_dir() or not any(model_root.rglob("*.tmdl")):
         return (None, "model_reference_unresolved",
                 f"referenced model has no TMDL: {target}")
@@ -855,171 +766,7 @@ def source_digest(report: Path) -> str:
     return str(source_inventory(report)["digest"])
 
 
-def _literals(node: object, prefix: str = "", limit: int = 50) -> list[dict]:
-    result: list[dict] = []
-    def walk(value: object, key: str, depth: int) -> None:
-        if len(result) >= limit or depth > 16:
-            return
-        if isinstance(value, dict):
-            literal = value.get("Literal")
-            if isinstance(literal, dict) and "Value" in literal:
-                text = str(literal["Value"])
-                if len(text) <= 180:
-                    result.append({"path": key + ".Literal.Value", "value": text})
-                return
-            for name, child in value.items():
-                walk(child, f"{key}.{name}" if key else name, depth + 1)
-        elif isinstance(value, list):
-            for index, child in enumerate(value):
-                walk(child, f"{key}[{index}]", depth + 1)
-    walk(node, prefix, 0)
-    return result
 
 
-def visual_context(
-    item: dict,
-    *,
-    page_visuals: dict[str, dict[str, Any]] | None = None,
-) -> dict:
-    geom: dict[str, Any] | None = None
-    if page_visuals is not None and isinstance(item.get("name"), str):
-        geom = resolve_visual_canvas_geometry(page_visuals, item["name"])
-    is_grouped = isinstance(item.get("parentGroupName"), str)
-    effective_hidden = (
-        bool(geom["effective_hidden"])
-        if geom is not None
-        else item.get("isHidden") is True
-    )
-    resolved_pos = (
-        geom["canvas_position"]
-        if (geom is not None and is_grouped and geom["canvas_position"] is not None)
-        else item["position"]
-    )
-    if is_visual_group(item):
-        group = item["visualGroup"]
-        out: dict[str, Any] = {
-            "visual_id": item["name"],
-            "visual_type": "visualGroup",
-            "container_kind": "visualGroup",
-            "group_mode": group["groupMode"],
-            "display_name": group.get("displayName", ""),
-            "position": resolved_pos,
-            "field_bindings": {},
-            "sort_definition": None,
-            "configured_visual_properties": [],
-            "configured_container_properties": [],
-            "evidence_limits": {"pixel_readability": "requires a fresh rendered image",
-                                "data_values": "requires an authorized semantic-model query",
-                                "missing_property": "may be inherited from theme or Desktop defaults"},
-        }
-        if is_grouped:
-            out["parent_group"] = item["parentGroupName"]
-            out["local_position"] = dict(item["position"])
-            if geom is not None and geom["canvas_position"] is not None:
-                out["canvas_position"] = dict(geom["canvas_position"])
-                out["group_chain"] = list(geom["group_chain"])
-        if item.get("isHidden") is True:
-            out["is_hidden"] = True
-        if effective_hidden:
-            out["effective_hidden"] = True
-        return out
-    visual = item.get("visual", {})
-    roles = visual.get("query", {}).get("queryState", {})
-    # Malformed roles/projections are already fatal visual_metadata_incomplete
-    # issues for report_context; never crash on them here.
-    bindings = {
-        name: [{"query_ref": projection.get("queryRef", ""), "field": projection.get("field", {}),
-                "active": projection.get("active", True)}
-               for projection in (spec.get("projections") or [])
-               if isinstance(projection, dict)]
-        for name, spec in roles.items() if isinstance(spec, dict)
-    }
-    out = {"visual_id": item["name"], "visual_type": visual.get("visualType", ""),
-           "position": resolved_pos, "field_bindings": bindings,
-           "sort_definition": visual.get("query", {}).get("sortDefinition"),
-           "configured_visual_properties": _literals(visual.get("objects", {}), "visual.objects"),
-           "configured_container_properties": _literals(
-               visual.get("visualContainerObjects", {}), "visual.visualContainerObjects"),
-           "evidence_limits": {"pixel_readability": "requires a fresh rendered image",
-                               "data_values": "requires an authorized semantic-model query",
-                               "missing_property": "may be inherited from theme or Desktop defaults"}}
-    if is_grouped:
-        out["parent_group"] = item["parentGroupName"]
-        out["local_position"] = dict(item["position"])
-        if geom is not None and geom["canvas_position"] is not None:
-            out["canvas_position"] = dict(geom["canvas_position"])
-            out["group_chain"] = list(geom["group_chain"])
-    if item.get("isHidden") is True:
-        out["is_hidden"] = True
-    if effective_hidden:
-        out["effective_hidden"] = True
-    return out
 
 
-def report_context(report: Path, *,
-                   allow_unresolved_model: bool = False) -> dict:
-    """Read native PBIR page/visual inventory without asserting design approval.
-
-    Raises ValueError listing every metadata problem instead of KeyError on
-    the first missing field; callers map it to blocked, never to approval.
-
-    ``allow_unresolved_model`` is only for relocated repair
-    candidates whose byPath model stays pinned at the original
-    location (the sealed repair records the original model digest
-    and sealed verify re-checks it): the candidate copy cannot
-    resolve a model that was never relocated with it, and that
-    must not block a visual-only repair whose identity basis is
-    the pin rather than candidate-side resolution.
-    """
-    model_rules = ("model_reference_remote", "model_reference_unresolved")
-    found = read_report_files(report)
-    _model_dir, model_rule, model_detail = _resolve_model_dir(Path(report))
-    if model_rule in model_rules:
-        found["issues"].append({"rule": model_rule, "detail": model_detail})
-    fatal = [issue for issue in found["issues"]
-             if issue["rule"] in ("report_unreadable", "report_doc_unreadable",
-                                  "report_doc_missing", "report_doc_invalid",
-                                  "pages_index_invalid", "page_order_duplicate",
-                                  "page_order_unsafe",
-                                  "page_doc_unreadable",
-                                  "page_metadata_incomplete",
-                                  "visual_doc_unreadable",
-                                  "visual_metadata_incomplete",
-                                  "visual_group_invalid",
-                                  "page_doc_missing",
-                                  "visual_doc_missing", "unsupported_schema",
-                                  "unsupported_report_version",
-                                  "version_missing", "version_unreadable",
-                                  "version_invalid",
-                                  "model_reference_remote",
-                                  "model_reference_unresolved")
-             and not (allow_unresolved_model
-                      and issue["rule"] in model_rules)]
-    if fatal:
-        def _fatal_tag(issue: dict[str, Any]) -> str:
-            rule = issue["rule"]
-            if "page" in issue or "visual" in issue:
-                return f'{rule}:{issue.get("page", "?")}/{issue.get("visual", "")}'
-            loc = issue.get("path") or "?"
-            extra = issue.get("schema") if "schema" in issue else issue.get("detail")
-            return f"{rule}:{loc} ({extra!r})" if extra is not None else f"{rule}:{loc}"
-
-        detail = "; ".join(sorted({_fatal_tag(i) for i in fatal}))
-        order = ", ".join(found["order"])
-        raise ValueError(
-            f"Report metadata invalid: {detail} "
-            f"(declared page order: {order})")
-    pages = []
-    for page_id in found["order"]:
-        page = found["pages"].get(page_id)
-        if page is None:
-            continue
-        items = [(vid, found["visuals"][(page_id, vid)])
-                 for (pid, vid) in sorted(found["visuals"]) if pid == page_id]
-        page_visuals = dict(items)
-        pages.append({"id": page_id, "display_name": page["displayName"],
-                      "canvas": [page["width"], page["height"]],
-                      "visuals": [visual_context(item, page_visuals=page_visuals)
-                                  for _, item in items]})
-    return {"schema": 1, "kind": "PBIR source metadata, not visual or data approval",
-            "source_sha256": source_digest(Path(report)), "pages": pages}

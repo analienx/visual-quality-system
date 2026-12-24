@@ -1,19 +1,26 @@
-# VQS capabilities and limits
+# What VQS can and cannot do
 
-This page describes [v0.2.0, published 18 November 2026](https://github.com/analienx/visual-quality-system/releases/tag/v0.2.0). For installation and a first run, start with the [user guide](USER_GUIDE.md). Its source-level scope follows [owner decision #159](https://github.com/analienx/visual-quality-system/issues/159); data/answer parity, analytical critique, complete-envelope sealing and native two-report acceptance belong to the [v0.3 / acceptance track](../roadmap/README.md#v03-acceptance-track).
+| You get | How far it goes |
+|---|---|
+| **A new look for a whole report** (`restyle`, `fleet`) | Brand colours, 18 palettes, dark mode, or the look of another report. Always a copy. Text stays readable on its background, and red, amber, green and colour scales keep their meaning. |
+| **A check of any change** (`gate`) | Finds new problems, unreadable text, lost warning colours, reversed or flattened colour scales, and changed fields, filters or visuals. It does not matter who made the change. |
+| **Pictures before and after** (`look`) | Windows with Power BI Desktop only. VQS does not judge the pictures. |
+| **Overview and exact edits** (`xray`, `set`) | Differences between pages in one short text; edits with proof and undo. On well-made reports there is little to fix automatically. |
 
-| Capability | What you can use today | Boundary |
-| :--- | :--- | :--- |
-| Source review | Inspect supported PBIR/TMDL facts and run source checks locally. | Source checks cannot establish what Desktop displays or that all data is correct. |
-| Candidate repair | `vqs fix` applies supported, source-provable changes to a separate candidate and records evidence. | A successful repair stage can coexist with unresolved findings or an overall blocked result. |
-| Owner decisions | Review offered questions, supply answers, and rerun. | An agent must not choose for the owner; a waiver cannot turn missing evidence into a pass. |
-| Adoption | A verified result can provide an `adopt` command and MCP arguments. | Adoption is a separate owner decision. It rechecks bindings, replaces the original and keeps a backup. |
-| PR gate | `vqs gate` compares source findings and can emit SARIF and GitHub annotations. | It is a static regression check, not native report acceptance. |
-| Render comparison | `vqs compare-renders` reports changed pixels and their containment within edited visual rectangles. | Experimental: the overall verdict is always `blocked` (exit 2); it cannot establish causation or equal data and answers. |
-| Evidence report | `vqs evidence-report` presents recorded stages, comparable check names, owner questions and the candidate path from a sealed stage ledger. | It does not list the actual edit set or bind the complete returned envelope. |
-| Desktop and live data | Native capture and modeling tools have bounded capabilities when an authorized host and evidence are available. | The release does not certify arbitrary Desktop rendering, all interactions, live DAX parity or a whole report. |
-| Word/DOCX | An optional, independently scoped component. | Word acceptance is not part of the Power BI release claim. |
+## Tested on
 
-VQS reports **pass** for the evidence-backed check that passed, **fail** for a demonstrated violation, and **blocked** when required evidence or capability is missing. Read the overall result and remaining findings as well as individual stage results. A source-verified candidate does not itself certify the report or authorize replacing the original.
+Microsoft's eight public 2026 sample reports, light and dark, every visible page next to the original in Power BI Desktop. 13 more Microsoft reports in the files only.
 
-For details and known output/shell limitations, see the [release notes](RELEASE_NOTES_v0.2.0.md), [owner decisions and adoption](OWNER_DECISIONS_AND_PR_GATE.md), and [CLI reference](CLI.md). The [acceptance matrix](ACCEPTANCE_MATRIX.md) defines the separate engineering gates; the [roadmap](../roadmap/README.md) separates the published release from remaining work.
+6 public reports (19 pages) from GitHub, light and dark, next to the original in Power BI Desktop.
+
+220 public reports from 167 GitHub projects, in the files only: 196 pass every step. 19 are incomplete projects, 2 keep their model outside the project folder, 2 had paths too long for the test folder, and in 1 `restyle` made text unreadable, which the gate caught.
+
+## Limits
+
+- **VQS reads files.** It does not see how Power BI draws them, and it knows nothing about your data. Look at the pages before you use a copy.
+- Colours that a measure returns cannot be adapted. When light becomes dark or the reverse, those visuals are listed.
+- The search box of an image or list slicer stays white in dark mode; Power BI has no setting for its colour.
+- Labels inside bars, columns and treemaps are not judged. Azure Maps, drillthrough pages and tooltip pages were not rendered in the tests.
+- "Darker" and "lighter" in the page text are understood in English only.
+- VQS does not judge taste, does not move visuals, does not touch the model and does not approve reports.
+- Only Power BI projects with PBIR report files. A `.pbix` must be saved as a project first.

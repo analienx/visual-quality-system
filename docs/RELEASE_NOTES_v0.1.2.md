@@ -163,7 +163,7 @@ code is not sandboxed and the owner name in an answer file is not authentication
   [#120](https://github.com/analienx/visual-quality-system/issues/120) and the
   independent report release gate
   [#16](https://github.com/analienx/visual-quality-system/issues/16) stay open. The
-  [reconciliation](V012_ISSUE_RECONCILIATION.md) maps each stated criterion to the
+  [reconciliation](https://github.com/analienx/visual-quality-system/blob/v0.10.0/docs/V012_ISSUE_RECONCILIATION.md) maps each stated criterion to the
   evidence that exists and names what is still missing.
 - #117 in particular is **unchanged by shipping this**: a source-only release
   neither implements native country-click and tooltip hover nor excludes them. That
@@ -181,9 +181,9 @@ Verify the downloaded files against that release's `SHA256SUMS` and its exact ta
 
 ## Further reading
 
-[Quickstart](QUICKSTART.md) · [CLI reference](CLI.md) ·
+[Quickstart](https://github.com/analienx/visual-quality-system/blob/v0.10.0/docs/QUICKSTART.md) · [CLI reference](CLI.md) ·
 [User guide](USER_GUIDE.md) ·
 [Owner decisions and the PR gate](OWNER_DECISIONS_AND_PR_GATE.md) ·
 [Acceptance matrix](ACCEPTANCE_MATRIX.md) ·
-[Open-issue reconciliation](V012_ISSUE_RECONCILIATION.md) ·
+[Open-issue reconciliation](https://github.com/analienx/visual-quality-system/blob/v0.10.0/docs/V012_ISSUE_RECONCILIATION.md) ·
 [Native evidence and limits](V012_NATIVE_G_ACCEPTANCE.md)

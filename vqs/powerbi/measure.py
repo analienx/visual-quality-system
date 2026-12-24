@@ -265,21 +265,10 @@ def _visual_text_runs(found: dict) -> list[dict]:
             for page, visual, paragraph, foreground in order]
 
 
-def _luminance(hex_color: str) -> float:
-    rgb = [int(hex_color[i:i + 2], 16) / 255 for i in (1, 3, 5)]
-    linear = [v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4
-              for v in rgb]
-    return sum(a * b for a, b in zip(linear, (0.2126, 0.7152, 0.0722)))
 
 
-def _ratio(foreground: str, background: str) -> float:
-    first, second = sorted((_luminance(foreground), _luminance(background)),
-                           reverse=True)
-    return (first + 0.05) / (second + 0.05)
 
 
-def _is_hex(color: str) -> bool:
-    return re.fullmatch(r"#[0-9A-F]{6}", color) is not None
 
 
 def _contrast(found: dict, theme: dict | None) -> dict | None:

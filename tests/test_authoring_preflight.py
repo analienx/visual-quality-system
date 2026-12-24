@@ -7,7 +7,6 @@ from pathlib import Path
 
 import pytest
 
-from vqs.pipeline import repair_candidate
 from vqs.powerbi.author import preflight
 
 
@@ -65,39 +64,6 @@ def test_missing_cli_does_not_claim_microsoft():
     assert unavailable["validation_provider"] == "direct"
 
 
-def test_failed_preflight_prevents_candidate_and_run_creation(
-        tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    original = tmp_path / "original.Report"
-    original.mkdir()
-    plan = tmp_path / "plan.json"
-    plan.write_text(json.dumps({
-        "operations": [{"type": "axis.tick_format", "target": "visual",
-                        "selector": {"page": "P1", "visual": "v1"},
-                        "path": ["visual", "objects", "categoryAxis", 0,
-                                 "properties", "labelPrecision", "expr",
-                                 "Literal", "Value"],
-                        "value": "3",
-                        "writes": ["definition/pages/P1/visuals/v1/visual.json"]}],
-        "write_targets": ["definition/pages/P1/visuals/v1/visual.json"],
-        "rollback": "re-materialize from original"
-    }), encoding="utf-8")
-    # Use the established valid synthetic source fixture to reach the gate.
-    source = Path(__file__).parent / "powerbi" / "fixtures" / "mini_report"
-    shutil.rmtree(original)
-    shutil.copytree(source, original)
-    # Independent of the real CLI/skill, simulate a failed identity gate.
-    monkeypatch.setattr(preflight, "check", lambda policy: {
-        "status": "blocked", "policy": policy,
-        "reason": "deliberately stale reviewed Microsoft skill",
-    })
-    candidate = tmp_path / "candidate.Report"
-    runs = tmp_path / "runs"
-    result = repair_candidate(str(plan), str(original), str(candidate),
-                              run_root=str(runs), run_id="preflight-refusal",
-                              authoring_backend="microsoft")
-    assert result["verdict"] == "blocked"
-    assert not candidate.exists()
-    assert not runs.exists()
 
 
 def test_real_microsoft_preflight_if_approved_local_checkout_present():
@@ -135,70 +101,10 @@ def test_source_worktree_approved_toolchain_attested_in_full():
     assert attested["cli"]["version"] == "0.5.0"
 
 
-def test_desktop_repair_cannot_use_native_only_assurance(
-        tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    from vqs.coordinator import run_workflow
-
-    monkeypatch.setattr(preflight, "check", lambda policy: {
-        "contract": "vqs.authoring-preflight/1",
-        "policy": policy, "status": "pass",
-        "validation_provider": "direct",
-        "mutation_engine": "vqs_typed",
-        "assurance": "native_static_only",
-    })
-    root = tmp_path / "no-creation"
-    result = run_workflow(
-        facts={"rules": {}}, mode="repair", scope="desktop",
-        run_root=str(root), run_id="unsafe-desktop")
-    assert result["verdict"] == "blocked"
-    assert "requires verified Microsoft" in result["blocked_reasons"][0]
-    assert not root.exists()
 
 
-def test_desktop_repair_blocks_failed_skill_without_creating_run(
-        tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    from vqs.coordinator import run_workflow
-
-    monkeypatch.setattr(preflight, "check", lambda policy: {
-        "status": "blocked", "reason": "vendor digest mismatch",
-        "policy": policy,
-    })
-    root = tmp_path / "no-run"
-    result = run_workflow(
-        facts={"rules": {}}, mode="repair", scope="desktop",
-        authoring_backend="microsoft",
-        run_root=str(root), run_id="stale-vendor")
-    assert result["verdict"] == "blocked"
-    assert "vendor digest mismatch" in result["blocked_reasons"][0]
-    assert not root.exists()
 
 
-def test_coordinator_resume_rejects_toolchain_attestation_drift(
-        tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    from vqs.coordinator import run_workflow
-
-    version = {"value": "fixture-1"}
-
-    def fake_attestation(policy):
-        return {"contract": "vqs.authoring-preflight/1",
-                "policy": policy, "status": "pass",
-                "validation_provider": "direct",
-                "mutation_engine": "vqs_typed",
-                "assurance": "native_static_only",
-                "probe": {"fixture_version": version["value"]}}
-
-    monkeypatch.setattr(preflight, "check", fake_attestation)
-    run_root = tmp_path / "runs"
-    first = run_workflow(facts={"rules": {}}, mode="repair", scope="static",
-                         run_root=str(run_root), run_id="first")
-    assert (run_root / "first" / "manifest.json").is_file(), first
-    version["value"] = "fixture-2"
-    second = run_workflow(facts={"rules": {}}, mode="repair", scope="static",
-                          run_root=str(run_root), run_id="second",
-                          resume_from="first")
-    assert second["verdict"] == "blocked"
-    assert "authoring_attestation_sha256" in second["blocked_reasons"][0]
-    assert not (run_root / "second").exists()
 
 
 def test_compiled_vqs_skill_pin_matches_source_checkout():

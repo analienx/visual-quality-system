@@ -10,6 +10,8 @@ from __future__ import annotations
 import colorsys
 import json
 import re
+import shutil
+import tempfile
 import uuid
 from collections import Counter
 from pathlib import Path
@@ -25,9 +27,12 @@ from vqs.pbir import read_report_files
 from vqs.powerbi.author import mscli
 from vqs.series_readability import MATRICES, categorical_series_findings, distance
 from vqs.theme import (
+    THEME_SCHEMA,
     ThemeError,
+    _inline_color,
     _read_json,
     _set_path,
+    _update_report_json,
     apply_theme,
     audit_candidate,
     contrast_ratio,
@@ -42,6 +47,8 @@ _HEX6 = re.compile(r"#[0-9A-Fa-f]{6}")
 _INK, _PAPER, _BLACK = "#0B1220", "#FFFFFF", "#000000"
 _SHADE_TEXT = re.compile(r"\b(?:dark|light)(?:er|est)\b", re.IGNORECASE)
 _AREAS = ("background", "backcolor", "fill", "grid", "border", "outline", "divider", "shade", "columnformatting")
+_DECORATION = {"textbox", "shape", "basicShape", "image", "actionButton", "pageNavigator", "bookmarkNavigator"}
+_TOUCHING = 4  # pixels
 _DATA_CONTRAST = 3.0  # WCAG 1.4.11 non-text contrast for chart marks against the surface
 
 
@@ -147,7 +154,9 @@ def _keep_scale_direction(cand_report: Path, changes: list[dict[str, Any]], pale
             base, stop = re.split(r"/linearGradient[23]/", c["pointer"])
             scales.setdefault((c["file"], base), {})[stop.split("/")[0]] = c
     out, warnings = {}, []
-    strong = palette["gradientCenter"]  # the far end that is still visible on the new background
+    # The far end that is still visible on the new background, unless it is too close to the other end to tell apart.
+    apart = [contrast_ratio(palette[k], _BLACK) for k in ("gradientMax", "gradientCenter")]
+    strong = palette["gradientCenter" if max(apart) >= 1.5 * min(apart) else "gradientMin"]
     for (file, _), stops in sorted(scales.items()):
         if not {"min", "max"} <= stops.keys() or not all(
                 _HEX6.fullmatch(str(c["old"]).strip("'")) for c in stops.values()):
@@ -203,7 +212,7 @@ def _keep_meaning(cand_report: Path, changes: list[dict[str, Any]], palette: dic
     fixed.update(_keep_text_hierarchy(changes, palette))
     for c in changes:
         old = str(c["old"]).strip("'").upper()
-        if re.search(r"/[xy]AxisReferenceLine/", c["pointer"]) and _HEX6.fullmatch(old) and _is_status(old):
+        if re.search(r"/(?:[xy]\d?AxisR|r)eferenceLine/", c["pointer"]) and _HEX6.fullmatch(old) and _is_status(old):
             fixed[(c["file"], c["pointer"])] = (
                 old, _readable_on(old, backgrounds, mode, 4.5 if "/dataLabelColor/" in c["pointer"] else _DATA_CONTRAST))
     planned += [(o, *fixed[(o["file"], o["pointer"])]) for o in found if (o["file"], o["pointer"]) in fixed]
@@ -221,6 +230,50 @@ def _keep_meaning(cand_report: Path, changes: list[dict[str, Any]], palette: dic
         warnings.append(f"{names.get(parts[2], parts[2])} / {parts[4]}: one rule paints cells and another colours "
                         "their text; check that the text is readable on every painted cell")
     return edits, warnings
+
+
+def _keep_seamless(report_dir: Path, cand_report: Path, palette: dict[str, Any]) -> int:
+    """Pages whose visuals had the page's colour and touch each other or its edge stay one area: a tinted page behind them
+    would show them as ragged panels. Decided by at least half of the plain pages, so that all look alike. Returns how many."""
+    theme, plain, touching = colours.tokens(report_dir), [], 0
+    node: Any = colours.custom_theme(report_dir).get("visualStyles")
+    for step in ("page", "*", "background", 0, "color"):  # the page colour of the report's own theme, if it has one
+        node = node.get(step) if isinstance(node, dict) else node[0] if step == 0 and isinstance(node, list) and node else None
+    usual = colours.resolve(node, theme) if node else None if theme["fluent"] else theme["background"]  # Fluent 2: grey
+    for file in sorted((report_dir / "definition" / "pages").glob("*/page.json")):
+        page, copy = _read_json(file), cand_report / file.relative_to(report_dir)
+        if (page.get("objects") or {}).get("outspace") and "transparency" in json.dumps(page["objects"].get("background")):
+            continue  # what shines through is another colour
+        own = colours.page_fill(page)
+        shown = colours.resolve(own, theme) if own else usual
+        if shown is None or abs(colours.lightness(shown) - colours.lightness(theme["background"])) > 0.02:
+            continue
+        boxes, texts = [], []
+        for visual in file.parent.glob("visuals/*/visual.json"):
+            doc = _read_json(visual)
+            at = doc.get("position")
+            kind = str((doc.get("visual") or {}).get("visualType", ""))
+            if kind and not doc.get("parentGroupName") and not doc.get("isHidden") and isinstance(
+                    at, dict) and all(isinstance(at.get(k), (int, float)) for k in ("x", "y", "width", "height")):
+                (texts if kind in _DECORATION else boxes).append(
+                    (at["x"], at["y"], at["x"] + at["width"], at["y"] + at["height"]))
+        boxes = boxes or texts  # text and pictures count only on a page without anything else
+        size = [page.get("width"), page.get("height")]
+        if not boxes or not all(isinstance(v, (int, float)) for v in size):
+            continue
+        plain.append(copy)
+        touching += any(min(b[0], b[1], size[0] - b[2], size[1] - b[3]) < _TOUCHING for b in boxes) or any(
+            max(a[0], b[0]) - min(a[2], b[2]) < _TOUCHING and max(a[1], b[1]) - min(a[3], b[3]) < _TOUCHING
+            for i, a in enumerate(boxes) for b in boxes[:i])
+    if not touching or touching * 2 < len(plain):
+        return 0
+    for copy in plain:
+        doc = _read_json(copy)
+        for path, colour in list(_leaf_colours(doc.get("objects") or {})):
+            if path[0] in ("background", "outspace") and colour == str(palette["canvas"]).upper():
+                _set_path(doc["objects"], list(path), f"'{palette['surface']}'")
+        copy.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return len(plain)
 
 
 def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any], mode: str) -> int:
@@ -255,6 +308,11 @@ def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any],
                 word in str(step).casefold() for step in path[2:] for word in _AREAS))
             need = 0 if area else min(_DATA_CONTRAST, contrast_ratio(
                 colours.shade(colours.slot_colour(slot, theme), percent), theme["background"]))
+            was = colours.shade(colours.slot_colour(slot, theme), percent)
+            if percent and colours.is_neutral(was) and any(step in ("background", "outspace") for step in path) and not (
+                    colours.is_neutral(colours.shade(colours.slot_colour(slot, now), percent))):
+                put(copy, path, move(was))  # a barely tinted background stays one, whatever the new chart colour is
+                continue
             if not flipped:
                 shown = colours.shade(colours.slot_colour(slot, now), percent)
                 if percent and contrast_ratio(shown, ground) < need - 0.05:
@@ -268,6 +326,18 @@ def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any],
                 to_ground = (percent > 0) == was_light if slot > 1 else not was_ground
                 put(copy, path, _readable_on(colours.mix(base, ground if to_ground else ink, min(abs(percent), 0.7)),
                                              [ground], mode, need - 0.05))
+        visual, bar = doc.get("visual"), now["dataColors"][0]
+        objects = visual.get("objects", {}) if isinstance(visual, dict) and visual.get("visualType") == "funnel" else None
+        if isinstance(objects, dict) and "dataPoint" not in objects and "'color'" not in str(objects.get("labels")) and (
+                contrast_ratio(ink, bar) > contrast_ratio(ground, bar)):
+            # Power BI writes the numbers in the bars in the background colour. The text colour also suits labels outside.
+            label = {"properties": {"color": _inline_color(ink)}}
+            if isinstance(old := objects.get("labels"), list) and old and isinstance(old[0], dict) and isinstance(
+                    kept := old[0].get("properties", {}), dict):
+                label = {**old[0], "properties": {**kept, **label["properties"]}}
+            docs.setdefault(copy, _read_json(copy))["visual"].setdefault("objects", {})["labels"] = [
+                label, *(old[1:] if isinstance(old, list) else [])]
+            count += 1
         ramps = colours.scales(_read_json(copy), now)
         for path, stops in colours.scales(doc, theme).items():
             on_a_map = any(str(step).endswith("Layer") for step in path)  # bubbles and areas are marks, not text fills
@@ -312,7 +382,14 @@ def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any],
             else:  # behind text: the strong end is as strong as the text allows, so the pale end gives way
                 strong = max((changed[path][s] for s in ("min", "max")), key=lambda c: contrast_ratio(c, ground))
                 pale = colours.mix(strong, ground, 0.8)
-            low_is_pale = contrast_ratio(stops["min"], theme["background"]) < contrast_ratio(stops["max"], theme["background"])
+            page = file.parents[2] if file.name == "visual.json" else file.parent
+            if any(_SHADE_TEXT.search(f.read_text(encoding="utf-8-sig")) for f in page.glob("visuals/*/visual.json")):
+                # "darker = higher" on the page stays true, also when the page itself turns light or dark.
+                low_is_pale = (colours.lightness(stops["min"]) > colours.lightness(stops["max"])) == (
+                    colours.lightness(pale) > colours.lightness(strong))
+            else:
+                low_is_pale = contrast_ratio(stops["min"], theme["background"]) < contrast_ratio(
+                    stops["max"], theme["background"])
             ends = {"min": pale if low_is_pale else strong, "mid": colours.mix(pale, strong, 0.5),
                     "max": strong if low_is_pale else pale}
             for stop in stops:
@@ -347,7 +424,7 @@ def _save(docs: dict[Path, Any]) -> None:
 def compare_validation(source: dict[str, Any], copy: dict[str, Any]) -> dict[str, Any]:
     """Per-diagnostic-code comparison; anything not run is 'not validated', never a pass."""
     why = [f"{name}: {reason}" for name, r in (("original", source), ("copy", copy))
-           if (reason := mscli.not_checked(r))]
+           if (reason := mscli.not_checked(r))] or [r for r in [mscli.schema_gap(source, copy)] if r]
     if why:
         return {"state": "not_validated", "reason": "; ".join(why), "new_errors": [], "new_warnings": []}
     new: dict[str, list[dict[str, Any]]] = {"error": [], "warning": []}
@@ -355,7 +432,38 @@ def compare_validation(source: dict[str, Any], copy: dict[str, Any]) -> dict[str
         new[row["severity"]].append({k: row[k] for k in ("code", "before", "after")})
     return {"state": "new_errors" if new["error"] else "new_warnings" if new["warning"] else "ok",
             "new_errors": new["error"], "new_warnings": new["warning"],
-            "original_errors": source.get("errorCount", 0), "copy_errors": copy.get("errorCount", 0), "reason": None}
+            "original_errors": source.get("errorCount", 0), "copy_errors": copy.get("errorCount", 0), "reason": None,
+            "unpublished_schemas": copy.get("missingSchemas") or []}
+
+
+def _discount_own_theme(report_dir: Path, copy: dict[str, Any], check: dict[str, Any], validate) -> None:
+    """Microsoft's validator skips a theme that is built in or misnamed, but reads the one VQS registers. What it
+    then finds in the parts taken over from the report's own theme is old: register that theme unchanged in a
+    scratch copy and count only what is new against it too."""
+    own = colours.custom_theme(report_dir)
+    if check["state"] not in ("new_errors", "new_warnings") or not own:
+        return
+    with tempfile.TemporaryDirectory(prefix="vqs-own-theme-") as scratch:
+        twin = Path(scratch) / report_dir.name
+        try:
+            shutil.copytree(report_dir, twin)
+        except OSError:
+            return  # cannot tell old from new, so everything keeps counting as new
+        target = twin / "StaticResources" / "RegisteredResources" / "VQSOwnTheme.json"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        # The validator checks a theme against Microsoft's schema only when it names one, as the theme of the copy does.
+        target.write_text(json.dumps({**own, "$schema": THEME_SCHEMA, "name": target.name}, ensure_ascii=False),
+                          encoding="utf-8")
+        _update_report_json(twin, target.name, None)
+        fair = compare_validation(validate(twin), copy)
+    if fair["state"] == "not_validated":
+        return
+    for kind in ("new_errors", "new_warnings"):
+        still = {row["code"] for row in fair[kind]}
+        check["own_theme_problems"] = check.get("own_theme_problems", 0) + sum(
+            row["after"] - row["before"] for row in check[kind] if row["code"] not in still)
+        check[kind] = [row for row in check[kind] if row["code"] in still]
+    check["state"] = "new_errors" if check["new_errors"] else "new_warnings" if check["new_warnings"] else "ok"
 
 
 def _page_names(report_dir: Path) -> dict[str, str]:
@@ -387,13 +495,14 @@ def restyle(report: str | Path, palette: dict[str, Any], mode: str, out: Path,
     manifest = apply_theme(report_dir, mode, palette, out)
     cand_report = Path(out) / manifest["candidateReport"]
     text_edits, warnings = _keep_meaning(cand_report, manifest["changes"], palette, mode)
+    seamless = _keep_seamless(report_dir, cand_report, palette)
     repaired = _keep_readable(report_dir, cand_report, palette, mode)
     if (colours.lightness(colours.tokens(report_dir)["background"]) > 0.5) != (mode == "light"):
         names = _page_names(cand_report)
         warnings += [f"{names.get(f.parts[-4], f.parts[-4])} / {f.parent.name}: a measure returns colours here, which VQS "
                      f"cannot adapt to {mode} mode" for f, doc in colours.documents(cand_report)
                      if f.name == "visual.json" and colours.painted_by_measure(doc.get("visual"))]
-    if text_edits or repaired:  # deliberate re-seal: the audit still checks this digest against the final copy
+    if text_edits or repaired or seamless:  # deliberate re-seal: the audit still checks this digest against the final copy
         manifest.update(candidateDigest=source_digest(cand_report), statusTextEdits=text_edits)
         (Path(out) / "theme-manifest.json").write_text(
             json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -402,7 +511,9 @@ def restyle(report: str | Path, palette: dict[str, Any], mode: str, out: Path,
     warnings += [p["message"] for p in compare_meaning(report_dir, cand_report)["problems"]]
     audit = audit_candidate(cand_report)
     validate = validate or mscli.validate
-    check = compare_validation(validate(report_dir), validate(cand_report))
+    checked_copy = validate(cand_report)
+    check = compare_validation(validate(report_dir), checked_copy)
+    _discount_own_theme(report_dir, checked_copy, check, validate)
     unmodified = source_digest(report_dir) == before
     if check["state"] == "not_validated" or not unmodified or audit["integrityStatus"] != "pass":
         exit_code = 2  # not checked, or not to be trusted
@@ -446,14 +557,19 @@ def render_text(result: dict[str, Any]) -> str:
                      f"{item['brand']} {item['old']} -> {item['new']}")
     lines += [f"Note: {n}" for n in result.get("notes") or []]
     if check["state"] == "ok":
-        lines.append(f"Microsoft validation: no new errors (original {check['original_errors']}, "
-                     f"copy {check['copy_errors']})")
+        lines.append(f"Microsoft validation: no new errors{' by VQS' if check.get('own_theme_problems') else ''} "
+                     f"(original {check['original_errors']}, copy {check['copy_errors']})")
     elif check["state"] in ("new_errors", "new_warnings"):
         lines += [f"Microsoft validation: NEW {kind.upper()} in the copy: " + "; ".join(
             f"{e['code']} {e['before']} -> {e['after']}" for e in check[f"new_{kind}"])
             for kind in ("errors", "warnings") if check[f"new_{kind}"]]
     else:
         lines.append(f"Microsoft validation: not validated ({check['reason']}). This is not a pass.")
+    if check.get("own_theme_problems"):
+        lines.append(f"Note: the copy shows {check['own_theme_problems']} problems from the report's own theme, which "
+                     "Microsoft's validator did not check in the original; VQS did not add them")
+    if check.get("unpublished_schemas"):
+        lines.append(mscli.SCHEMA_NOTE)
     if result["integrity"] != "pass":
         lines.append(f"Integrity check: {result['integrity'].upper()}, discard this copy")
     lines.append("Original report: not modified" if result["originalUnmodified"]

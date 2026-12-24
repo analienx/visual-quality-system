@@ -5,7 +5,7 @@
 > [!IMPORTANT]
 > **An evidence-backed engineering candidate, not a tagged or independently approved production release.** All named code PRs are merged into `main` and hosted CI has passed. G2 independent design acceptance, complete country-map interaction scope, pixel-to-PBIR geometry calibration and G6 owner/verifier approval remain open.
 
-[Get started](../README.md#see-value-in-one-minute) · [Premium preflight](PREMIUM_POWERBI.md) · [Architecture](ARCHITECTURE.md) · [Full acceptance matrix](ACCEPTANCE_MATRIX.md) · [GitHub evidence issue #16](https://github.com/analienx/visual-quality-system/issues/16)
+[Get started](../README.md#see-value-in-one-minute) · [Premium preflight](https://github.com/analienx/visual-quality-system/blob/v0.10.0/docs/PREMIUM_POWERBI.md) · [Architecture](ARCHITECTURE.md) · [Full acceptance matrix](ACCEPTANCE_MATRIX.md) · [GitHub evidence issue #16](https://github.com/analienx/visual-quality-system/issues/16)
 
 ## The change that matters
 

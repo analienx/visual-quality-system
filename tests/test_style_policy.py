@@ -2,7 +2,7 @@
 import json
 
 from vqs.config import default_config, effective_policy, load_config, policy_sha256
-from vqs.pipeline import propose_candidates, review_report, run_check
+from vqs.pipeline import review_report, run_check
 
 
 def _config(**policies):
@@ -67,7 +67,7 @@ def test_unrelated_design_profile_keys_remain_opaque(tmp_path):
 
 def test_style_findings_are_disabled_by_default_and_independent(tmp_path):
     facts = _style_facts()
-    disabled = run_check(facts, tmp_path / "off", config=default_config())
+    disabled = run_check(facts, config=default_config())
     assert disabled["verdict"] == "pass"
     assert not any(f["check"].startswith("typography.")
                    for f in disabled["findings"])
@@ -75,53 +75,24 @@ def test_style_findings_are_disabled_by_default_and_independent(tmp_path):
                        if f["check"] == "layout.composition")
     assert composition["status"] == "pass"
 
-    typography = run_check(
-        facts, tmp_path / "type",
-        config=_config(peer_typography_consistency=True))
+    typography = run_check(facts, config=_config(peer_typography_consistency=True))
     assert [f["check"] for f in typography["findings"] if f["status"] == "fail"] \
         == ["typography.format_declaration_consistency"]
 
-    kpi = run_check(
-        facts, tmp_path / "kpi",
-        config=_config(kpi_row_height_15_percent=True))
+    kpi = run_check(facts, config=_config(kpi_row_height_15_percent=True))
     assert [f["check"] for f in kpi["findings"] if f["status"] == "fail"] \
         == ["layout.composition"]
 
 
-def test_seal_binds_effective_policy_identity(tmp_path):
-    result = run_check({"rules": {}}, tmp_path,
-                       config=_config(peer_typography_consistency=True))
-    manifest = result["manifest"]
-    assert manifest["bindings"]["effective_policy_sha256"] == policy_sha256(
-        _config(peer_typography_consistency=True))
-    assert manifest["artifacts"]["effective_policy"] == effective_policy(
-        _config(peer_typography_consistency=True))
 
 
 def test_malformed_policy_blocks_direct_review(tmp_path):
-    result = review_report(facts=_style_facts(), run_root=str(tmp_path),
-                           config=_config(kpi_row_height_15_percent="yes"))
+    result = review_report(_style_facts(), _config(kpi_row_height_15_percent="yes"))
     assert result["verdict"] == "blocked"
     assert "must be a boolean" in " ".join(result["blocked_reasons"])
     assert not list(tmp_path.iterdir())
 
 
-def test_review_to_proposal_keeps_kpi_opt_in(tmp_path):
-    facts = _style_facts()
-    facts["rules"]["layout.composition"]["pages"][0]["visuals"].append({
-        "visual": "year", "type": "slicer",
-        "position": {"x": 0, "y": 500, "width": 200, "height": 60},
-        "slicer_title": "Year", "slicer_header": "Year",
-        "slicer_title_shown": "true", "slicer_header_shown": "true",
-    })
-    for cap in (False, True):
-        run_id = f"kpi-{cap}"
-        review_report(facts=facts, run_root=str(tmp_path), run_id=run_id,
-                      config=_config(kpi_row_height_15_percent=cap))
-        proposed = propose_candidates(str(tmp_path), run_id, facts)
-        ops = proposed["plan"]["operations"]
-        assert any(op["type"] == "theme.set" for op in ops)
-        assert any(op["path"] == ["position", "height"] for op in ops) == cap
 
 
 def test_gate_uses_same_policy_for_head_and_report_baseline(tmp_path):
@@ -130,11 +101,7 @@ def test_gate_uses_same_policy_for_head_and_report_baseline(tmp_path):
     facts = _style_facts()
     # The gate's review engine is the same run_check path covered above;
     # this focused assertion pins policy identity at its public evaluator.
-    assert gate._items(run_check(
-        facts, tmp_path / "off-gate", config=default_config()
-    )["findings"], facts) == []
-    opted = run_check(
-        facts, tmp_path / "on-gate",
-        config=_config(peer_typography_consistency=True))
+    assert gate._items(run_check(facts, config=default_config())["findings"], facts) == []
+    opted = run_check(facts, config=_config(peer_typography_consistency=True))
     assert any(item["check"] == "typography.format_declaration_consistency"
                for item in gate._items(opted["findings"], facts))

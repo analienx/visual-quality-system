@@ -15,9 +15,6 @@ _LOCK = threading.Lock()
 _SECONDS: dict[str, float] = {}
 
 
-def reset() -> None:
-    with _LOCK:
-        _SECONDS.clear()
 
 
 @contextmanager
@@ -30,6 +27,3 @@ def stage(name: str):
             _SECONDS[name] = _SECONDS.get(name, 0.0) + time.perf_counter() - start
 
 
-def seconds() -> dict[str, float]:
-    with _LOCK:
-        return {k: round(v, 3) for k, v in sorted(_SECONDS.items())}

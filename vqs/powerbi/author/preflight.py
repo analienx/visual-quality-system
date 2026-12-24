@@ -12,7 +12,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from . import adapter
+from . import adapter, mscli
 
 PREFLIGHT_VERSION = "vqs.authoring-preflight/1"
 
@@ -47,7 +47,7 @@ def check(
         result["reason"] = f"unknown authoring policy: {policy!r}"
         return result
     try:
-        probe = (adapter.probe if prober is None else prober)()
+        probe = (mscli.probe if prober is None else prober)()
         if not isinstance(probe, dict):
             raise TypeError("CLI probe was not an object")
         selection = adapter.select(policy, probe)

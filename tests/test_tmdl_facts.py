@@ -1,12 +1,11 @@
 """TMDL fact tests (WP-05 static subset): synthetic models only.
 
-Live DAX, refresh, and RLS remain blocked (see `blocked_snapshot`); these
+Live DAX, refresh, and RLS remain blocked; these
 tests cover declaration inventory and binding resolution, never values.
 """
 from pathlib import Path
 
-from vqs.data import (
-    blocked_snapshot,
+from vqs.data.tmdl import (
     check_bindings,
     check_freshness,
     inventory_model,
@@ -62,11 +61,6 @@ def test_bindings_resolve_or_fail_honestly(tmp_path: Path) -> None:
     assert all(finding["status"] == "fail" for finding in missing)
     bare = check_bindings([{"query_ref": "Dim Product.Bare Measure"}], inventory)
     assert bare[0]["status"] == "unknown"
-
-
-def test_absent_data_is_blocked_never_fabricated() -> None:
-    snapshot = blocked_snapshot("No authorized DAX provider on this host")
-    assert snapshot["status"] == "blocked" and snapshot["values"] is None
 
 
 def test_orphan_declarations_become_issues() -> None:

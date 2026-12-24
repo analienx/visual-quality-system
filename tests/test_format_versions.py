@@ -1,0 +1,335 @@
+"""Report formats and validator answers found in 220 public reports. All examples here are made up."""
+from __future__ import annotations
+
+import json
+import shutil
+
+import pytest
+
+from tests.test_theme_engine import build_report
+from vqs import colours, gate, meaning, restyle, theme
+from vqs.cli import main
+from vqs.pbir import read_report_files
+from vqs.powerbi.author import mscli
+
+BASE = "https://developer.microsoft.com/json-schemas/fabric/item/report/definition/"
+
+
+def _formats(folder, **versions):
+    for kind, pattern in (("report", "report.json"), ("page", "pages/*/page.json"),
+                          ("visualContainer", "pages/*/visuals/*/visual.json")):
+        for file in (folder / "definition").glob(pattern):
+            doc = json.loads(file.read_text(encoding="utf-8"))
+            doc["$schema"] = f"{BASE}{kind}/{versions[kind]}/schema.json"
+            file.write_text(json.dumps(doc), encoding="utf-8")
+
+
+def _rules(report):
+    return {issue["rule"] for issue in read_report_files(report)["issues"]}
+
+
+@pytest.mark.parametrize("report_format,page,visual,readable", [
+    ("1.0.0", "1.0.0", "1.4.0", True), ("2.1.0", "2.0.0", "2.4.0", True), ("3.9.0", "2.7.0", "2.31.0", True),
+    ("4.0.0", "2.0.0", "2.4.0", False), ("3.3.0", "3.0.0", "2.4.0", False), ("3.3.0", "2.0.0", "3.0.0", False)])
+def test_every_minor_version_is_read_and_an_unknown_major_blocks(tmp_path, report_format, page, visual, readable):
+    report = build_report(tmp_path)
+    _formats(report, report=report_format, page=page, visualContainer=visual)
+    assert not _rules(report) & {"unsupported_report_version", "unsupported_schema"} if readable else (
+        _rules(report) & {"unsupported_report_version", "unsupported_schema"})
+
+
+@pytest.mark.parametrize("schema", [None, 7, "", BASE.replace("microsoft", "example") + "report/3.3.0/schema.json",
+                                    BASE + "report/3.3/schema.json", BASE + "report/3.3.0/schema.json/x"])
+def test_a_strange_report_schema_blocks(tmp_path, schema):
+    report = build_report(tmp_path)
+    file = report / "definition" / "report.json"
+    file.write_text(json.dumps({**json.loads(file.read_text(encoding="utf-8")), "$schema": schema}), encoding="utf-8")
+    assert _rules(report) & {"unsupported_report_version", "report_metadata_incomplete"} or main(
+        ["gate", str(report), "--baseline", str(report)]) == 2
+
+
+def _answer(*urls, errors=()):
+    items = [{"message": f'JSON Schema "{u}" could not be fetched; schema validation skipped for: x'} for u in urls]
+    groups = {"PBIR_SCHEMA_UNREACHABLE": {"severity": "warning", "items": items}} if items else {}
+    if errors:
+        groups["PBIR_X"] = {"severity": "error", "items": [{"message": e} for e in errors]}
+    result = "failed" if errors else "succeededWithWarnings" if items else "succeeded"
+    return mscli._structured(json.dumps({"data": {
+        "result": result, "errorCount": len(errors), "warningCount": len(items), "diagnostics": groups}}), int(bool(errors)))
+
+
+def test_an_unpublished_schema_is_named_but_an_outage_is_not_a_check():
+    new_format = BASE + "visualContainer/2.99.0/schema.json"
+    partly, offline = _answer(new_format), _answer(new_format, BASE + "pagesMetadata/1.0.0/schema.json")
+    assert mscli.not_checked(partly) is None and partly["missingSchemas"] == [new_format]
+    assert "unreachable" in mscli.not_checked(offline)
+    no_page_index = _answer(new_format, BASE + "versionMetadata/1.0.0/schema.json")
+    assert "unreachable" in mscli.not_checked(no_page_index)
+    assert mscli.schema_gap(partly, _answer()) and not mscli.schema_gap(partly, partly)
+    assert mscli.introduced(partly, partly, same_folder=False) == []
+    worse = _answer(new_format, errors=["bad"])
+    assert [r["code"] for r in mscli.introduced(partly, worse, same_folder=True)] == ["PBIR_X"]
+
+
+def test_the_reports_own_theme_is_compared_under_the_same_schema(tmp_path, monkeypatch):
+    """Microsoft's validator checks a theme's schema only when the theme names one, as the copy's does."""
+    from vqs import restyle
+
+    monkeypatch.setattr(restyle.colours, "custom_theme", lambda _r: {"name": "Own", "textClasses": {}})
+    seen = []
+
+    def validate(folder):
+        seen.append(json.loads(next(folder.rglob("VQSOwnTheme.json")).read_text(encoding="utf-8")))
+        return _answer(errors=["old"])
+    copy, report = _answer(errors=["old"]), build_report(tmp_path)
+    check = restyle.compare_validation(_answer(), copy)
+    assert check["state"] == "new_errors"
+    restyle._discount_own_theme(report, copy, check, validate)
+    assert check["state"] == "ok" and check["own_theme_problems"] == 1 and seen[0]["$schema"] == theme.THEME_SCHEMA
+
+
+def _with_bim(tmp_path, name, text):
+    report = build_report(tmp_path / name)
+    for old in report.parent.glob("*.SemanticModel"):
+        shutil.rmtree(old)
+    model = report.parent / "Old.SemanticModel"
+    model.mkdir()
+    (model / "model.bim").write_text(text, encoding="utf-8")
+    pbir = report / "definition.pbir"
+    pbir.write_text(json.dumps({"version": "4.0", "datasetReference": {"byPath": {"path": "../Old.SemanticModel"}}}),
+                    encoding="utf-8")
+    return report
+
+
+def test_gate_compares_an_older_model_file_as_a_whole(tmp_path):
+    base, same, changed = (_with_bim(tmp_path, n, t) for n, t in (("a", "{}"), ("b", "{}"), ("c", '{"x": 1}')))
+    result = gate.run(str(same), baseline=base, style_only=True)
+    assert result["verdict"] == "pass" and "whole file" in result["model"]
+    assert gate.run(str(changed), baseline=base, style_only=True)["verdict"] == "fail"
+    assert gate.run(str(same))["verdict"] == "blocked"  # nothing to compare the unread model with
+    (same.parent / "Old.SemanticModel" / "model.bim").unlink()
+    assert gate.run(str(same), baseline=base, style_only=True)["verdict"] == "blocked"
+
+
+@pytest.mark.parametrize("group", ["y1AxisReferenceLine", "xAxisReferenceLine", "referenceLine"])
+def test_a_red_target_line_stays_red(tmp_path, monkeypatch, group):
+    report = build_report(tmp_path / "src")
+    visual = next(f for f in report.rglob("visual.json") if "Chart" in f.read_text(encoding="utf-8"))
+    doc = json.loads(visual.read_text(encoding="utf-8"))
+    doc["visual"].setdefault("objects", {})[group] = [{"properties": {"lineColor": {"solid": {"color": {"expr": {
+        "Literal": {"Value": "'#E31B1E'"}}}}}}, "selector": {"id": "1"}}]
+    visual.write_text(json.dumps(doc), encoding="utf-8")
+    monkeypatch.setattr(mscli, "validate", lambda *a, **k: _answer())
+    assert main(["restyle", str(report), "--mode", "dark", "--out", str(tmp_path / "out")]) == 0
+    assert "status_colour_lost" not in {p["rule"] for p in meaning.compare(
+        report, next((tmp_path / "out").glob("*.Report")))["problems"]}
+
+
+def _color_visual(report, change):
+    visual = next(f for f in report.rglob("visual.json") if "Chart" in f.read_text(encoding="utf-8"))
+    doc = json.loads(visual.read_text(encoding="utf-8"))
+    change(doc["visual"])
+    visual.write_text(json.dumps(doc), encoding="utf-8")
+    return visual
+
+
+@pytest.mark.parametrize("mode", ["light", "dark"])
+def test_a_scale_the_page_calls_darker_keeps_its_direction(tmp_path, monkeypatch, mode):
+    report = build_report(tmp_path / "src")
+    stop = lambda c: {"color": {"Literal": {"Value": f"'{c}'"}}}
+
+    def change(visual):
+        visual["visualType"] = "filledMap"
+        visual["objects"] = {"dataPoint": [{"properties": {"fill": {"solid": {"color": {"expr": {"FillRule": {
+            "Input": {}, "FillRule": {"linearGradient2": {"min": stop("#f9bba9"), "max": stop("#F15628")}}}}}}}}}]}
+        visual["note"] = "darker means more"
+    visual = _color_visual(report, change)
+    monkeypatch.setattr(mscli, "validate", lambda *a, **k: _answer())
+    main(["restyle", str(report), "--palette", "petrol-gold", "--mode", mode, "--out", str(tmp_path / "out")])
+    copy = next((tmp_path / "out").glob("*.Report"))
+    ends = next(iter(colours.scales(json.loads((copy / visual.relative_to(report)).read_text(encoding="utf-8")),
+                                    colours.tokens(copy)).values()))
+    assert colours.lightness(ends["min"]) > colours.lightness(ends["max"])
+    assert "scale_contradicts_text" not in {p["rule"] for p in meaning.compare(report, copy)["problems"]}
+
+
+def test_a_barely_tinted_background_does_not_turn_into_a_colour(tmp_path, monkeypatch):
+    report = build_report(tmp_path / "src")
+    themed = json.loads((report / "definition" / "report.json").read_text(encoding="utf-8"))
+    themed["themeCollection"]["customTheme"] = {"name": "Own.json", "type": "RegisteredResources",
+                                                "reportVersionAtImport": {"visual": "2.4.0", "report": "3.0.0", "page": "2.0.0"}}
+    (report / "definition" / "report.json").write_text(json.dumps(themed), encoding="utf-8")
+    own = report / "StaticResources" / "RegisteredResources" / "Own.json"
+    own.parent.mkdir(parents=True, exist_ok=True)
+    own.write_text(json.dumps({"name": "Own.json", "dataColors": ["#89D3EA"] * 8}), encoding="utf-8")
+    page = next(report.rglob("page.json"))
+    doc = json.loads(page.read_text(encoding="utf-8"))
+    doc["objects"] = {"background": [{"properties": {"color": {"solid": {"color": {"expr": {
+        "ThemeDataColor": {"ColorId": 7, "Percent": 0.6}}}}}}}]}
+    page.write_text(json.dumps(doc), encoding="utf-8")
+    monkeypatch.setattr(mscli, "validate", lambda *a, **k: _answer())
+    main(["restyle", str(report), "--brand", "#6B2FA0,#FFB300", "--mode", "light", "--out", str(tmp_path / "out")])
+    problems = meaning.compare(report, next((tmp_path / "out").glob("*.Report")))["problems"]
+    assert "background_became_colour" not in {p["rule"] for p in problems}
+
+
+def test_several_models_do_not_block_a_report_that_names_an_online_one(tmp_path):
+    reports = []
+    for name in ("a", "b"):
+        report = build_report(tmp_path / name)
+        for model in ("One", "Two"):
+            folder = report.parent / f"{model}.SemanticModel" / "definition"
+            folder.mkdir(parents=True)
+            (folder / "model.tmdl").write_text("model Model", encoding="utf-8")
+        (report / "definition.pbir").write_text(json.dumps({"version": "4.0", "datasetReference": {
+            "byConnection": {"connectionString": "Data Source=x;initial catalog=Demo"}}}), encoding="utf-8")
+        reports.append(report)
+    assert gate.run(str(reports[1]), baseline=reports[0], style_only=True)["verdict"] == "pass"
+    (reports[1] / "definition.pbir").write_text(json.dumps({"version": "4.0", "datasetReference": {}}), encoding="utf-8")
+    assert gate.run(str(reports[1]), baseline=reports[0], style_only=True)["verdict"] == "blocked"
+
+
+def test_a_path_windows_cannot_copy_is_said_in_plain_words(tmp_path, monkeypatch, capsys):
+    report = build_report(tmp_path / "src")
+
+    def fail(*_a, **_k):
+        raise shutil.Error([("long/file.json", "copy", "[WinError 3]")])
+    monkeypatch.setattr(theme.shutil, "copytree", fail)
+    assert main(["restyle", str(report), "--mode", "dark", "--out", str(tmp_path / "out")]) == 2
+    assert "shorter --out" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("kind,expected", [("funnel", {"show", "color"}), ("barChart", {"show", "labelColor"})])
+def test_axis_text_is_coloured_by_the_name_each_chart_knows(tmp_path, monkeypatch, kind, expected):
+    report = build_report(tmp_path / "src")
+
+    def change(visual):
+        visual["visualType"] = kind
+        visual["objects"] = {"categoryAxis": [{"properties": {"show": {"expr": {"Literal": {"Value": "true"}}}}}]}
+    visual = _color_visual(report, change)
+    monkeypatch.setattr(mscli, "validate", lambda *a, **k: _answer())
+    main(["restyle", str(report), "--mode", "dark", "--out", str(tmp_path / "out")])
+    copy = next((tmp_path / "out").glob("*.Report")) / visual.relative_to(report)
+    axis = json.loads(copy.read_text(encoding="utf-8"))["visual"]["objects"]["categoryAxis"]
+    assert set(axis[0]["properties"]) == expected
+
+
+def _restyled_page(tmp_path, monkeypatch, objects=None, mode="light", box=None):
+    """(page objects, slicer objects) of the restyled copy; `box` moves the first chart."""
+    report = build_report(tmp_path / "src")
+    page = next(report.rglob("page.json"))
+    doc = json.loads(page.read_text(encoding="utf-8"))
+    doc.update(width=1280, height=720, objects=objects or {})
+    page.write_text(json.dumps(doc), encoding="utf-8")
+    for n, visual in enumerate(sorted(page.parent.glob("visuals/*/visual.json"))):
+        doc = json.loads(visual.read_text(encoding="utf-8"))
+        doc["position"] = {"x": 40 + 60 * n, "y": 40, "z": 0, "width": 40, "height": 100}
+        if n == 0:
+            doc["visual"].update(visualType="slicer", objects={"header": [{"properties": {}}]})
+            doc["position"].update(box or {})
+        visual.write_text(json.dumps(doc), encoding="utf-8")
+    monkeypatch.setattr(mscli, "validate", lambda *a, **k: _answer())
+    assert main(["restyle", str(report), "--palette", "petrol-gold", "--mode", mode, "--out", str(tmp_path / "out")]) == 0
+    copy = next((tmp_path / "out").glob("*.Report"))
+    first = min((copy / page.relative_to(report)).parent.glob("visuals/*/visual.json"))
+    slicer = json.loads(first.read_text(encoding="utf-8"))
+    chosen = json.loads((tmp_path / "out" / "theme-manifest.json").read_text(encoding="utf-8"))["palette"]
+    return json.loads((copy / page.relative_to(report)).read_text(encoding="utf-8"))["objects"], slicer["visual"][
+        "objects"], chosen
+
+
+def test_a_see_through_dark_page_has_a_dark_margin_behind_it(tmp_path, monkeypatch):
+    half = {"background": [{"properties": {"transparency": {"expr": {"Literal": {"Value": "50D"}}}}}]}
+    page, _, palette = _restyled_page(tmp_path / "dark", monkeypatch, half, "dark")
+    assert palette["canvas"] in json.dumps(page["outspace"])
+    page, _, _ = _restyled_page(tmp_path / "light", monkeypatch, half, "light")
+    assert "outspace" not in page
+
+
+@pytest.mark.parametrize("box,role", [({}, "canvas"), ({"x": 0}, "surface"), ({"width": 200}, "surface")])
+def test_visuals_that_touch_stay_one_area_with_the_page(tmp_path, monkeypatch, box, role):
+    page, _, palette = _restyled_page(tmp_path, monkeypatch, box=box)
+    assert palette["canvas"] != palette["surface"] and palette[role] in json.dumps(page["background"])
+
+
+@pytest.mark.parametrize("colour,role", [("#FFFFFF", "surface"), ("#F0F0F0", "canvas")])
+def test_a_page_that_was_not_one_area_with_its_visuals_stays_apart(tmp_path, monkeypatch, colour, role):
+    plain = {"background": [{"properties": {"color": theme._inline_color(colour)}}]}
+    page, _, palette = _restyled_page(tmp_path, monkeypatch, plain, box={"x": 0})
+    assert palette[role] in json.dumps(page["background"])
+
+
+@pytest.mark.parametrize("base,style", [
+    ("Fluent2-CY26SU08", None), ("CY24SU10", {"color": {"solid": {"color": "#EAEAEA"}}}), ("CY24SU10", "odd")])
+def test_the_theme_decides_the_colour_of_a_page_without_its_own(tmp_path, monkeypatch, base, style):
+    monkeypatch.setattr(colours, "tokens", lambda r, real=colours.tokens: {**real(r), "fluent": base.startswith("Fluent")})
+    monkeypatch.setattr(colours, "custom_theme", lambda r: {"visualStyles": {"page": {"*": {"background": [style]}}}})
+    page, _, palette = _restyled_page(tmp_path, monkeypatch, box={"x": 0})
+    assert palette["surface" if style == "odd" else "canvas"] in json.dumps(page["background"])
+
+
+@pytest.mark.parametrize("apart,seamless", [(0, 1), (1, 2), (2, 0)])
+def test_all_plain_pages_of_a_report_look_alike(tmp_path, apart, seamless):
+    report, copy = tmp_path / "A.Report", tmp_path / "B.Report"
+    for n in range(apart + 1):
+        folder = report / "definition" / "pages" / f"p{n}"
+        (folder / "visuals" / "v").mkdir(parents=True)
+        (folder / "page.json").write_text(json.dumps({"width": 1280, "height": 720}), encoding="utf-8")
+        (folder / "visuals" / "v" / "visual.json").write_text(json.dumps({
+            "position": {"x": 40 if n else 0, "y": 40, "width": 100, "height": 100},
+            "visual": {"visualType": "barChart"}}), encoding="utf-8")
+    shutil.copytree(report, copy)
+    for page in copy.rglob("page.json"):
+        page.write_text(json.dumps({"objects": {"background": [{"properties": {
+            "color": theme._inline_color("#EAF4F2")}}]}}), encoding="utf-8")
+    assert restyle._keep_seamless(report, copy, {"canvas": "#EAF4F2", "surface": "#FFFFFF"}) == seamless
+    assert sum("#FFFFFF" in page.read_text(encoding="utf-8") for page in copy.rglob("page.json")) == seamless
+
+
+def test_slicers_have_no_strips_behind_title_and_items(tmp_path, monkeypatch):
+    _, slicer, palette = _restyled_page(tmp_path, monkeypatch)
+    assert "background" not in slicer["header"][0]["properties"]
+    assert palette["surface"] in json.dumps(slicer["items"][0]["properties"]["background"])
+
+
+@pytest.mark.parametrize("brand,own,light", [
+    ("#6B2FA0,#FFB300", {}, True), ("#FFB300,#6B2FA0", {}, False), ("#6B2FA0,#FFB300", {"dataPoint": []}, False),
+    ("#6B2FA0,#FFB300", {"labels": [{"properties": []}]}, True), ("#6B2FA0,#FFB300", {"labels": []}, True)])
+def test_funnel_numbers_are_readable_on_their_bars(tmp_path, monkeypatch, brand, own, light):
+    report = build_report(tmp_path / "src")
+    file = min(report.rglob("visual.json"))
+    doc = json.loads(file.read_text(encoding="utf-8"))
+    doc["visual"].update(visualType="funnel", objects=own)
+    file.write_text(json.dumps(doc), encoding="utf-8")
+    monkeypatch.setattr(mscli, "validate", lambda *a, **k: _answer())
+    out = tmp_path / "out"
+    assert main(["restyle", str(report), "--brand", brand, "--mode", "dark", "--out", str(out)]) == 0
+    ink = json.loads((out / "theme-manifest.json").read_text(encoding="utf-8"))["palette"]["foreground"]
+    copy = json.loads((next(out.glob("*.Report")) / file.relative_to(report)).read_text(encoding="utf-8"))
+    assert (ink in json.dumps(copy["visual"]["objects"].get("labels"))) is light
+
+
+@pytest.mark.parametrize("change", [
+    {"objects": []}, {"objects": "x"}, {"objects": {"background": "x", "outspace": 3}}, {"objects": {"background": [7]}},
+    {"width": "1280"}, {"height": None}, {"objects": {"outspace": [{"properties": 5}]}}])
+def test_a_wrongly_shaped_page_never_crashes_restyle(tmp_path, monkeypatch, change):
+    report = build_report(tmp_path / "src")
+    page = next(report.rglob("page.json"))
+    page.write_text(json.dumps({**json.loads(page.read_text(encoding="utf-8")), **change}), encoding="utf-8")
+    for n, visual in enumerate(sorted(page.parent.glob("visuals/*/visual.json"))[:3]):
+        doc = json.loads(visual.read_text(encoding="utf-8"))
+        doc["position"] = [{"x": "0"}, [], {"x": 0, "y": 0, "width": 9, "height": 9}][n]
+        visual.write_text(json.dumps(doc), encoding="utf-8")
+    monkeypatch.setattr(mscli, "validate", lambda *a, **k: _answer())
+    assert main(["restyle", str(report), "--palette", "petrol-gold", "--out", str(tmp_path / "out")]) in (0, 1, 2)
+
+
+@pytest.mark.parametrize("through,margin,seen", [
+    ("0D", None, "#102030"), ("50D", None, "#889098"), ("50D", "#102030", "#102030"), ("odd", None, "#102030")])
+def test_gate_judges_text_on_the_page_colour_a_reader_sees(through, margin, seen):
+    def fill(colour, transparency="0D"):
+        return [{"properties": {"color": theme._inline_color(colour),
+                                "transparency": {"expr": {"Literal": {"Value": transparency}}}}}]
+    page = {"objects": {"background": fill("#102030", through), **({"outspace": fill(margin)} if margin else {})}}
+    found = colours._paper(page, {})
+    assert all(abs(a - b) < 0.01 for a, b in zip(colours.rgb(found), colours.rgb(seen)))

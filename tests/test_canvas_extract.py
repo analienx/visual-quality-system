@@ -1,6 +1,5 @@
 """Pixel-backed Desktop canvas extraction: positive and fail-closed adversarial cases."""
 import hashlib
-import json
 import struct
 import zlib
 from pathlib import Path
@@ -8,12 +7,7 @@ from pathlib import Path
 import pytest
 
 from vqs.evidence import _decode_png, _unfilter_scanlines, png_size
-from vqs.visual.canvas import (
-    CanvasUnproven,
-    crop_canvas,
-    extract_report_canvases,
-    locate_desktop_canvas,
-)
+from vqs.visual.canvas import CanvasUnproven, crop_canvas, locate_desktop_canvas
 
 
 def _chunk(tag, payload):
@@ -117,17 +111,6 @@ def test_existing_output_never_overwritten(tmp_path):
     assert output.read_bytes() == b"do not replace"
 
 
-def test_partial_page_boundaries_cannot_get_complete_evidence(tmp_path):
-    good = _scene(tmp_path / "p1.png")
-    _scene(tmp_path / "p2.png", bottom=False)
-    result = extract_report_canvases(tmp_path, ["p1", "p2"], (640, 360))
-    assert result["status"] == "blocked"
-    assert result["pages"]["p1"]["status"] == "measured"
-    assert result["pages"]["p2"]["status"] == "blocked"
-    assert (tmp_path / "canvas-p1.png").exists()
-    assert not (tmp_path / "canvas-p2.png").exists()
-    assert json.loads((tmp_path / "canvas-evidence.json").read_text())["status"] == "blocked"
-    assert png_size(good) == (900, 600)
 
 
 def test_measured_doubled_dpi_page_crop_and_sidebar(tmp_path):

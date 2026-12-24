@@ -181,10 +181,10 @@ move the release tag.
 
 ## Further reading
 
-[Quickstart](QUICKSTART.md) · [CLI reference](CLI.md) ·
+[Quickstart](https://github.com/analienx/visual-quality-system/blob/v0.10.0/docs/QUICKSTART.md) · [CLI reference](CLI.md) ·
 [User guide](USER_GUIDE.md) · [Capabilities and limits](CAPABILITIES.md) ·
 [Owner decisions and the PR gate](OWNER_DECISIONS_AND_PR_GATE.md) ·
-[Author pilot protocol](USABILITY_PILOT_PROTOCOL.md) ·
+[Author pilot protocol](https://github.com/analienx/visual-quality-system/blob/v0.10.0/docs/USABILITY_PILOT_PROTOCOL.md) ·
 [Acceptance matrix](ACCEPTANCE_MATRIX.md) ·
 [Native evidence and limits](V012_NATIVE_G_ACCEPTANCE.md) ·
 [v0.2.0 release notes](RELEASE_NOTES_v0.2.0.md)

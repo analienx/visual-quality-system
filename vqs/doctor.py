@@ -50,12 +50,6 @@ def _tool(name: str, *version_args: str) -> dict[str, Any]:
             "version": version if version is not None else "unknown"}
 
 
-def _modeling_mcp() -> dict[str, Any]:
-    """Modeling MCP presence plus its ``--version`` (0.5.0-beta.16 answers it)."""
-    mcp = _tool("powerbi-modeling-mcp", "--version")
-    mcp["note"] = ("Presence only: live model connectivity is proven "
-                   "per run via connection_operations ListLocalInstances.")
-    return mcp
 
 
 def _desktop_process() -> dict[str, Any]:
@@ -85,7 +79,7 @@ def _report_author() -> dict[str, Any]:
 
     R6-E07: delegates to the authoring port (presence plus a
     zero-exit documented ``--help``). Schema validation runs
-    through ``validate`` at repair time, never here.
+    through ``validate`` in restyle and set, never here.
     """
     from .powerbi.author.mscli import PACKAGE_NAME, TOOL_NAME, probe
 
@@ -96,7 +90,7 @@ def _report_author() -> dict[str, Any]:
             "path": found["path"],
             "version": found["version"] if found["available"] else None,
             "note": ("Presence only via documented --help; validation "
-                     "runs through `validate` at repair time.")}
+                     "runs through `validate` in restyle and set.")}
 
 
 def report() -> dict[str, Any]:
@@ -106,7 +100,6 @@ def report() -> dict[str, Any]:
 
     report_author = _report_author()
     bridge = _tool("powerbi-desktop", "--version")
-    mcp = _modeling_mcp()
     # Report the actual authoring preflight, not just the CLI's presence.
     # Missing or mispackaged approved skill resources must be visible here.
     from .powerbi.author.preflight import check as authoring_check
@@ -125,6 +118,6 @@ def report() -> dict[str, Any]:
                                "or repair the approved skill resources; "
                                "run vqs doctor to recheck.")},
                        "report_author": report_author,
-                       "desktop_bridge": bridge, "modeling_mcp": mcp,
+                       "desktop_bridge": bridge,
                        "desktop_process": _desktop_process(),
                        "installation": installation_report()}}

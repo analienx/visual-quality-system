@@ -8,7 +8,7 @@ VQS helps people and their agents improve Power BI reports with source-grounded 
 
 ### Current release
 
-See [v0.10.0 release notes](../docs/RELEASE_NOTES_v0.10.0.md) and [release history](../docs/RELEASES.md).
+See [v0.11.0 release notes](../docs/RELEASE_NOTES_v0.11.0.md) and [release history](../docs/RELEASES.md).
 
 ### v0.3.0 — historical milestone
 
@@ -54,7 +54,7 @@ The source-only v0.3.0 release does not certify native Desktop rendering, live-d
 
 Review → Repair a copy → Optional native render and comparison → Owner review.
 
-[Architecture](../docs/AGENT_AUTOFIX_ARCHITECTURE.md) · [Historical v0.2.0 workflow diagram](../docs/diagrams/vqs-product-loop-mobile.svg)
+[Architecture](https://github.com/analienx/visual-quality-system/blob/v0.10.0/docs/AGENT_AUTOFIX_ARCHITECTURE.md) · [Historical v0.2.0 workflow diagram](../docs/diagrams/vqs-product-loop-mobile.svg)
 
 VQS inspects source, proposes bounded changes, repairs a copy and verifies what it can. The owner answers design questions and decides whether to adopt. An independent reviewer assesses the evidence for acceptance. Missing evidence is blocked, not a pass.
 

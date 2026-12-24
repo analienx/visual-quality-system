@@ -395,8 +395,7 @@ def test_slicer_foreground_role_applied(tmp_path: Path) -> None:
     palette = load_palette("dark", palette_file)
     plan = build_plan(report, "dark", palette)
     slicer = [c for c in plan["changes"] if c["visual"] == "slicerx"]
-    assert slicer and all(c["role"] in (
-        "slicerForeground", "slicerBackground") for c in slicer)
+    assert slicer and all(c["role"] in ("slicerForeground", "slicerBackground", "surface") for c in slicer)
     assert any(c["new"] == "#E2E8F0" for c in slicer)
 
 
@@ -543,19 +542,22 @@ def test_bookmark_enum_not_rewritten(tmp_path: Path) -> None:
 
 
 def test_deregistered_candidate_reregisters(tmp_path: Path) -> None:
-    from vqs.theme import ThemeError
-
     report = build_report(tmp_path)
     apply_theme(report, "dark", load_palette("dark", None), tmp_path / "d1")
     cand = tmp_path / "d1" / "Demo.Report"
     report_doc = _read(cand / "definition" / "report.json")
-    # No theme version anywhere: Microsoft's schema requires one, never guess it.
-    for bad in ({}, {"baseTheme": {"name": "Old", "reportVersionAtImport": "5.56"}}):
-        report_doc["themeCollection"] = bad
+    # No usable theme version (reports written by tools): Microsoft's schema requires one, so it comes from the files.
+    schema = report_doc["$schema"]
+    for i, (form, own, expected) in enumerate((
+            ("3.3.0", {}, {"report": "3.3.0"}), ("3.3.0", {"name": "Old", "reportVersionAtImport": "5.56"}, {"report": "3.3.0"}),
+            ("2.1.0", {"name": "Old", "reportVersionAtImport": "5.56"}, "5.56"), ("1.2.0", {}, "5.61"))):
+        report_doc.update({"$schema": schema.replace("3.3.0", form), "themeCollection": {"baseTheme": own} if own else {}})
         _write(cand / "definition" / "report.json", report_doc)
-        with pytest.raises(ThemeError, match="names no theme version"):
-            apply_theme(cand, "dark", load_palette("dark", None), tmp_path / "bad")
-        assert not (tmp_path / "bad").exists()
+        apply_theme(cand, "dark", load_palette("dark", None), tmp_path / f"v{i}")
+        doc = _read(tmp_path / f"v{i}" / "Demo.Report" / "definition" / "report.json")
+        written = doc["themeCollection"]["customTheme"]["reportVersionAtImport"]
+        assert expected.items() <= written.items() if isinstance(expected, dict) else written == expected
+    report_doc["$schema"] = schema
     # Base theme only (a report never themed before): copy its version.
     version = {"visual": "1.8.95", "report": "2.0.95", "page": "1.3.95"}
     report_doc["themeCollection"] = {"baseTheme": {

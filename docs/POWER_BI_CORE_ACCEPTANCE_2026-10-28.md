@@ -89,4 +89,4 @@ The empty right *Filters* pane is Power BI **Desktop chrome** in a capture, not 
 
 Current state: **G0/G1 engineering PASS; G3 proven bounded; G4 engineering PASS for specifically exercised actions; G2 conditional/unsigned; G6 BLOCKED.** No production tag.
 
-[Acceptance gate #16](https://github.com/analienx/visual-quality-system/issues/16) · [Consumer gate #17](https://github.com/analienx/visual-quality-system/issues/17) · [Full criteria](ACCEPTANCE_MATRIX.md) · [Real agent repair limits](AUTO_REPAIR_TRIAGE_2026-10-28.md).
+[Acceptance gate #16](https://github.com/analienx/visual-quality-system/issues/16) · [Consumer gate #17](https://github.com/analienx/visual-quality-system/issues/17) · [Full criteria](ACCEPTANCE_MATRIX.md) · [Real agent repair limits](https://github.com/analienx/visual-quality-system/blob/v0.10.0/docs/AUTO_REPAIR_TRIAGE_2026-10-28.md).

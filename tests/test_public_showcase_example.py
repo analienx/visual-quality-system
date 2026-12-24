@@ -8,8 +8,6 @@ from __future__ import annotations
 from hashlib import sha256
 from pathlib import Path
 
-from vqs.pbir import report_context, source_digest
-
 REPO = Path(__file__).resolve().parents[1]
 EXAMPLE = REPO / "examples" / "contoso-retail"
 REPORT = EXAMPLE / "Contoso Retail.Report"
@@ -27,18 +25,6 @@ PAGES = {
 }
 
 
-def test_readme_showcase_is_the_exact_committed_pbip_not_a_fixture():
-    assert (EXAMPLE / "Contoso Retail.pbip").is_file()
-    assert (MODEL / "definition.pbism").is_file()
-    assert source_digest(REPORT) == CURRENT_REPORT
-    context = report_context(REPORT)
-    assert {p["id"] for p in context["pages"]} == set(PAGES)
-    assert len(context["pages"]) == 5
-    assert sum(len(p["visuals"]) for p in context["pages"]) == 54
-    assert all(tuple(p["canvas"]) == (1280, 720) for p in context["pages"])
-    readme = (REPO / "README.md").read_text(encoding="utf-8")
-    assert "docs/REAL_THEME_SHOWCASE.md" in readme
-    assert (EXAMPLE / "README.md").is_file()
 
 
 def test_embedded_model_matches_the_rendered_fixture_and_has_no_external_sources():

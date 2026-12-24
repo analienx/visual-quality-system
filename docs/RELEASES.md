@@ -6,7 +6,13 @@
 
 ## Published versions
 
-### v0.10.0 — latest
+### v0.11.0 — latest
+
+**Published 24 December 2026.** VQS is reduced to what proved useful: restyling reports and checking changes. The repair, evidence and review commands are gone; v0.10.0 is the last version that has them. Built-in palettes keep "darker = higher" visible, and `vqs gate --style-only` accepts a normal switch to dark mode. The owner accepted author-side review alone; no report-level G2/G4/G6 acceptance.
+
+[Download v0.11.0](https://github.com/analienx/visual-quality-system/releases/tag/v0.11.0) · [SHA-256 checksums](https://github.com/analienx/visual-quality-system/releases/download/v0.11.0/SHA256SUMS) · [Release notes and limits](RELEASE_NOTES_v0.11.0.md)
+
+### v0.10.0
 
 **Published 23 December 2026.** `vqs restyle` keeps text, backgrounds and colour scales readable and meaningful on real reports, in light and dark mode, and `vqs gate` fails when they are not. Rendered on Microsoft's eight public sample reports. The owner accepted author-side review alone; no report-level G2/G4/G6 acceptance.
 

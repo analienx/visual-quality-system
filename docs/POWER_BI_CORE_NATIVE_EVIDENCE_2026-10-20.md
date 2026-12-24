@@ -104,7 +104,7 @@ where the Bridge does not expose an unambiguous viewport.
    evidence.
 
 The contract lives in [Power BI architecture](ARCHITECTURE.md),
-[P13 pixel checks](VISUAL_QA_V2_P13_PIXEL_CONTENT.md),
-[P15 assurance](VISUAL_QA_V2_P15_ASSURANCE.md),
-[P16 Windows UIA](VISUAL_QA_V2_P16_NATIVE_DESKTOP_UIA.md) and the
+[P13 pixel checks](https://github.com/analienx/visual-quality-system/blob/v0.10.0/docs/VISUAL_QA_V2_P13_PIXEL_CONTENT.md),
+[P15 assurance](https://github.com/analienx/visual-quality-system/blob/v0.10.0/docs/VISUAL_QA_V2_P15_ASSURANCE.md),
+[P16 Windows UIA](https://github.com/analienx/visual-quality-system/blob/v0.10.0/docs/VISUAL_QA_V2_P16_NATIVE_DESKTOP_UIA.md) and the
 [release acceptance matrix](ACCEPTANCE_MATRIX.md).

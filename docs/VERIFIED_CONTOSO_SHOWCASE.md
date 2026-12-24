@@ -52,6 +52,6 @@ The evidence bundle's **exact saved-native source ZIP** and the **metadata-norma
 
 **Separate exhibit:** The [14-family gallery](REAL_THEME_SHOWCASE.md) continues to show 56 real theme variation images, each with its **own historical candidate/source identity**. This finished reference report does **not** retroactively alter those captures.
 
-The VQS engine performs deterministic PBIR/TMDL checks, bounded source-safe candidate auto-repairs and native validation when a Windows Desktop is available. Learn [how an AI agent actually uses the components](AGENT_AUTOFIX_ARCHITECTURE.md) or [start with the five-minute guide](AI_AGENT_QUICKSTART.md).
+VQS gives such a report a new look on a copy and checks whether a change did harm. [Start with the five-minute guide](AI_AGENT_QUICKSTART.md).
 
 *Engineering-quality reference, not a signed production release. Formal distinct-authority G2/G4 review and owner G6 promotion remain explicit separate gates.*

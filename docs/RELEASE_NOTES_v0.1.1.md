@@ -110,5 +110,5 @@ Microsoft tools are external dependencies; VQS is not endorsed by Microsoft.
 - [Main README](../README.md)
 - [AI agent setup](AI_AGENT_QUICKSTART.md)
 - [CLI reference](CLI.md)
-- [Release acceptance record](V011_USABILITY_RELEASE_PLAN.md)
+- [Release acceptance record](https://github.com/analienx/visual-quality-system/blob/v0.10.0/docs/V011_USABILITY_RELEASE_PLAN.md)
 - [Automated installed-wheel acceptance](../.github/workflows/v011-runner-e2e.yml)

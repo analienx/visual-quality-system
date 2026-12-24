@@ -11,7 +11,7 @@
 1. Clone the public [VQS repository](https://github.com/analienx/visual-quality-system) and open [Contoso Retail.pbip](Contoso%20Retail.pbip) using a current Power BI Desktop build with PBIP/PBIR support.
 2. The project includes its **fictional imported model snapshot** in `Contoso Retail.SemanticModel/.pbi/cache.abf`, intentionally permitted **only for this synthetic demonstration**. No Microsoft 365 trial, Azure Maps authentication, external service, customer database or credential is required.
 3. In **Executive overview**, Reporting year = All, expect ~**$6.82M Sales, 10.0% YoY and 33.9% GM**. Browse the other pages: Products & brands, Stores & customers, Markets & drivers, Deep-dive insights. The Shape Map uses an included public world-country TopoJSON URL and local synthetic model data.
-4. To regenerate a screenshot, use an authorized Windows Power BI Desktop environment with the VQS [native quickstart](../../docs/QUICKSTART.md). Never substitute HTML mockups for actual Desktop images.
+4. To regenerate a screenshot, use an authorized Windows Power BI Desktop environment with the VQS [native quickstart](https://github.com/analienx/visual-quality-system/blob/v0.10.0/docs/QUICKSTART.md). Never substitute HTML mockups for actual Desktop images.
 
 ## What is source-matched?
 
@@ -31,8 +31,9 @@ The [14-family / 28-mode theme gallery](../../docs/REAL_THEME_SHOWCASE.md) is a 
 
 ```bash
 python -m pip install -e ".[test]"
-vqs triage "examples/contoso-retail-verified/Contoso Retail.pbip" --out quality.md
-vqs premium "examples/contoso-retail-verified/Contoso Retail.pbip" --init-contract design-intent.json
+vqs xray "examples/contoso-retail-verified/Contoso Retail.pbip" --brief
+vqs restyle "examples/contoso-retail-verified/Contoso Retail.pbip" --palette petrol-gold --out "C:/Work/contoso-new"
+vqs gate "C:/Work/contoso-new" --baseline "examples/contoso-retail-verified/Contoso Retail.pbip" --style-only
 ```
 
-VQS doesn't silently repair or replace this original. To ask an agent to attempt source-safe **candidate-only auto-fixing**, use [the agent-first guide](../../docs/AI_AGENT_QUICKSTART.md) and [repair architecture](../../docs/AGENT_AUTOFIX_ARCHITECTURE.md). For genuine native interaction and DAX, use the Desktop/Modeling tools on Windows; CI can verify source, hashes and file safety on Linux.
+VQS writes a copy and never changes this original. To let an agent do it, see [the agent guide](../../docs/AI_AGENT_QUICKSTART.md).

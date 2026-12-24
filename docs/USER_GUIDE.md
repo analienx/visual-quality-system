@@ -26,8 +26,8 @@ Your report must be saved as a Power BI project (`.pbip`) in the enhanced report
 3. In that folder, check the download, then install it and Microsoft's report validator:
 
 ```bash
-python -c "import hashlib; from pathlib import Path; print(hashlib.sha256(Path('visual_quality_system-0.10.0-py3-none-any.whl').read_bytes()).hexdigest())"
-python -m pip install ./visual_quality_system-0.10.0-py3-none-any.whl
+python -c "import hashlib; from pathlib import Path; print(hashlib.sha256(Path('visual_quality_system-0.11.0-py3-none-any.whl').read_bytes()).hexdigest())"
+python -m pip install ./visual_quality_system-0.11.0-py3-none-any.whl
 npm install --global @microsoft/powerbi-report-authoring-cli@0.5.0
 vqs doctor
 ```
@@ -128,11 +128,13 @@ A pass is not an approval. VQS compares files and rules; whether the report is g
 | Message or problem | Reason and fix |
 |---|---|
 | `report must be an existing .pbip ...` | Wrong path, or a `.pbix`. Save as a Power BI project first |
-| `not validated` | Microsoft's validator is missing or offline, so `vqs set` writes nothing. Run `vqs doctor`, then repeat |
+| `not validated` | Microsoft's validator is missing, or its schema site cannot be reached (offline, or it refuses after very many requests). `vqs set` writes nothing. Run `vqs doctor`, wait, then repeat |
+| `has not published the file schemas` | Your Power BI is newer than Microsoft's public schemas. All other checks ran |
+| `version_missing` or `model is missing` | The project is incomplete. Open it in Power BI Desktop and save it again |
 | `no loaded data` from `vqs look` | Open the original in Power BI Desktop, refresh, save, then repeat |
 | Colours left unchanged | They come from a measure, an image or a custom visual. Change them there |
 | "No style of its own" from `--style` or `learn` | That report uses Power BI's defaults. Pick another one, or use `--brand` |
-| `gate` fails on a change you want | [Accept that one finding](OWNER_DECISIONS_AND_PR_GATE.md) with its `decision_id` |
+| `gate` fails on a change you want | [Accept that one finding](OWNER_DECISIONS_AND_PR_GATE.md#owner-decisions) with its `decision_id` |
 | An edit was wrong | Run the `undo:` command that `vqs set` printed |
 
 Still stuck? [Open an issue](https://github.com/analienx/visual-quality-system/issues) with the command and the message, without report data or pictures.
@@ -145,4 +147,4 @@ VQS sends nothing anywhere, except that Microsoft's validator may download its p
 
 ## More
 
-[Every command and option](CLI.md) · [Use it with an AI agent](AI_AGENT_QUICKSTART.md) · [Capabilities and limits](CAPABILITIES.md) · [Advanced: sealed repair, evidence and independent review](ADVANCED_WORKFLOWS.md)
+[Every command and option](CLI.md) · [Use it with an AI agent](AI_AGENT_QUICKSTART.md) · [Capabilities and limits](CAPABILITIES.md)

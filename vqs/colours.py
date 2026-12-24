@@ -102,8 +102,8 @@ def same_hue(first: str, second: str) -> bool:
 
 def is_diverging(low: str, high: str) -> bool:
     """Two ends with different meanings (red to blue), or an end in a status colour; not a light-to-dark ramp."""
-    if signal(low) != signal(high):
-        return True
+    if signal(low) != signal(high):  # gold to pale gold is a ramp, although only its strong end counts as amber
+        return {signal(low), signal(high)} != {None, "amber"} or not same_hue(low, high)
     return not (is_neutral(low, 0.06) or is_neutral(high, 0.06) or same_hue(low, high))
 
 
@@ -406,10 +406,32 @@ def _surface(doc: dict[str, Any], theme: dict[str, Any]) -> tuple[bool, str | No
     return True, resolve(chrome["color"], theme) if "color" in chrome else theme["background"]
 
 
+def page_fill(page: dict[str, Any]) -> Any:
+    """The page's own background colour as it is written in the file, or None."""
+    return _entry(page.get("objects"), "background").get("color")
+
+
+def _paper(page: dict[str, Any], theme: dict[str, Any]) -> str | None:
+    """The page colour a reader sees: the margin colour (white by default) shines through a see-through background."""
+    seen = "#FFFFFF"
+    for group in ("outspace", "background"):
+        props = _entry(page.get("objects"), group)
+        colour = resolve(props["color"], theme) if "color" in props else None
+        if colour is None:
+            if group == "background" or "color" in props:
+                return None
+            continue
+        try:
+            through = float((_literal(props, "transparency") or "0").rstrip("DLdl")) / 100
+        except ValueError:
+            through = 0.0
+        seen = mix(colour, seen, min(1.0, max(0.0, through)))
+    return seen
+
+
 def page_text(page: dict[str, Any], docs: dict[str, dict[str, Any]], theme: dict[str, Any]):
     """(visual, path to the colour, text colour, background colour) where both are known and one was chosen by hand."""
-    props = _entry(page.get("objects"), "background")
-    paper = resolve(props["color"], theme) if "color" in props else None
+    paper = _paper(page, theme)
     boxes = {name: _box(doc, docs) for name, doc in docs.items()}
     for name, doc in docs.items():
         visual, box = doc.get("visual"), boxes[name]

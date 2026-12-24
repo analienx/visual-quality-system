@@ -8,9 +8,10 @@ from pathlib import Path
 import pytest
 
 from tests.test_theme_engine import build_report
+from vqs import meaning
 from vqs import restyle as rs
 from vqs.cli import main
-from vqs.theme import audit_candidate
+from vqs.theme import audit_candidate, contrast_ratio, palette_presets
 
 
 def _ok(errors=()):
@@ -25,6 +26,8 @@ def fake_ms(monkeypatch):
     state = {"copy": _ok(), "source": _ok()}
 
     def validate(path, *a, **k):
+        if "vqs-own-theme-" in str(path):
+            return state.get("own", state["source"])
         return state["source"] if str(path).endswith("Demo.Report") and "src" in str(path) else state["copy"]
 
     monkeypatch.setattr(rs.mscli, "validate", validate)
@@ -61,6 +64,17 @@ def test_new_microsoft_error_exits_1(tmp_path, capsys, fake_ms):
     assert _run(build_report(tmp_path), tmp_path / "out") == 1
     text = capsys.readouterr().out
     assert "NEW ERRORS" in text and "PBIR_A 1 -> 2" in text and "PBIR_B 0 -> 1" in text
+
+
+def test_old_problems_of_the_reports_own_theme_are_not_blamed_on_the_copy(tmp_path, capsys, fake_ms):
+    fake_ms["copy"] = _ok(["PBIR_THEME: a", "PBIR_THEME: b", "PBIR_B: new"])
+    fake_ms["own"] = _ok(["PBIR_THEME: a", "PBIR_THEME: b"])
+    assert _run(build_report(tmp_path / "1"), tmp_path / "out1") == 1  # one is really new
+    text = capsys.readouterr().out
+    assert "PBIR_B 0 -> 1" in text and "PBIR_THEME" not in text
+    fake_ms["copy"] = fake_ms["own"]
+    assert _run(build_report(tmp_path / "2"), tmp_path / "out2") == 0
+    assert "2 problems from the report's own theme" in capsys.readouterr().out
 
 
 def test_preexisting_errors_are_not_new(tmp_path, fake_ms):
@@ -329,6 +343,19 @@ def test_map_that_says_darker_is_higher_stays_true(tmp_path, capsys, fake_ms, ex
     assert contrast_ratio(high, load_palette("dark", None)["surface"]) >= 3.0  # and the top value is visible
     assert "colour scale is reversed" not in capsys.readouterr().out
     assert audit_candidate(tmp_path / "out")["integrityStatus"] == "pass"
+
+
+@pytest.mark.parametrize("palette", palette_presets())
+@pytest.mark.parametrize("mode,low,high,words", [("dark", "#DCE8FC", "#1F56BB", "darker = higher"),
+                                                 ("light", "#1F56BB", "#DCE8FC", "lighter = higher")])
+def test_every_palette_keeps_a_described_scale_and_passes_its_own_gate(tmp_path, capsys, fake_ms, palette, mode, low, high, words):
+    report = build_report(tmp_path)
+    _map(report, low, high, f"Sales · {words}")
+    assert _run(report, tmp_path / "out", "--mode", mode, "--palette", palette) == 0
+    head = next((tmp_path / "out").glob("*.Report"))
+    assert [p for p in meaning.compare(report, head)["problems"] if "scale" in p["rule"]] == []
+    ends = [contrast_ratio(c, "#000000") for c in _scale(tmp_path)]
+    assert max(ends) >= 1.5 * min(ends) and (ends[1] < ends[0]) == (mode == "dark")
 
 
 def test_reversed_scale_without_a_description_is_reported(tmp_path, capsys, fake_ms):

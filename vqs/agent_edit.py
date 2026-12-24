@@ -318,7 +318,7 @@ def _validation_lines(before: dict, after: dict) -> tuple[list[str], int]:
         return [str(p) for p in [*(result.get("errors") or []), *(result.get("warnings") or [])]]
 
     # An outage is "not checked", also when it was there before the edit.
-    unchecked = mscli.not_checked(before) or mscli.not_checked(after)
+    unchecked = mscli.not_checked(before) or mscli.not_checked(after) or mscli.schema_gap(before, after)
     errors, warnings = (after.get(f"{k}Count", len(after.get(f"{k}s") or [])) for k in ("error", "warning"))
     line = f"Microsoft validate: {after.get('status')}, {errors} errors, {warnings} warnings"
     if unchecked:
@@ -330,6 +330,7 @@ def _validation_lines(before: dict, after: dict) -> tuple[list[str], int]:
     unlisted = [f"new {r['severity']}: {r['new']} x {r['code']}" for r in rows
                 if not any(p.startswith(r["code"]) for p in listed)]
     return [line + (f" ({old} were there before the edit)" if old > 0 else ""),
+            *(["  " + mscli.SCHEMA_NOTE] if after.get("missingSchemas") else []),
             *(f"  {p}"[:240] for p in [*unlisted, *listed][:10])], int(bool(rows))
 
 

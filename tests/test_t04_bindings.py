@@ -5,7 +5,6 @@ Routes: measure_report (producer) -> check_bindings/_run_model
 """
 import json
 import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -87,18 +86,6 @@ def test_dangling_actual_fails_despite_valid_alias(tmp_path: Path) -> None:
     assert _run_model(facts["models"][0])["verdict"] == "fail"
 
 
-@needs_vqs
-def test_installed_review_rejects_dangling_actual(tmp_path: Path) -> None:
-    """T04 adverse installed: `vqs review` fails the dangling actual."""
-    report = _report(tmp_path / "r", [_measure_projection(
-        "T.Good", "T", "Missing")])
-    model = _model(tmp_path / "m")
-    completed = subprocess.run(
-        [VQS_BIN, "review", str(report), "--model", str(model),
-         "--run-root", str(tmp_path / "runs"), "--run-id", "t04"],
-        capture_output=True, text=True, timeout=180, check=False)
-    assert completed.returncode == 1, completed.stderr + completed.stdout
-    assert "missing_dimension_or_measure" in completed.stdout
 
 
 def test_valid_alias_resolves_via_actual(tmp_path: Path) -> None:

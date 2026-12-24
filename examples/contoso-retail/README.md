@@ -19,13 +19,12 @@ From the repository root:
 
 ```bash
 python -m pip install -e ".[test]"
-vqs triage "examples/contoso-retail/Contoso Retail.pbip" --out quality.md
-vqs premium "examples/contoso-retail/Contoso Retail.pbip" --init-contract design-intent.json
-# Edit the generated intent, then:
-vqs premium "examples/contoso-retail/Contoso Retail.pbip" --contract design-intent.json --out premium.md
+vqs xray "examples/contoso-retail/Contoso Retail.pbip" --brief
+vqs restyle "examples/contoso-retail/Contoso Retail.pbip" --palette petrol-gold --out "C:/Work/contoso-new"
+vqs gate "C:/Work/contoso-new" --baseline "examples/contoso-retail/Contoso Retail.pbip" --style-only
 ```
 
-The commands are read-only against the sample. For real Power BI Desktop capture and interaction testing, see the [native quickstart](../../docs/QUICKSTART.md).
+None of these commands changes the sample. On Windows with Power BI Desktop, `vqs look` shows the pages before and after.
 
 ## The five matching screenshots
 

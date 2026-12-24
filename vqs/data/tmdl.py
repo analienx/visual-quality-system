@@ -509,9 +509,6 @@ def check_bindings(bindings: list[dict], inventory: dict) -> list[dict]:
     return findings
 
 
-def blocked_snapshot(reason: str) -> dict:
-    """Explicit blocked data snapshot: no live query, no fabricated values."""
-    return {"status": "blocked", "reason": reason, "values": None}
 
 
 def check_freshness(bound_sha256: str, current_sha256: str, label: str) -> dict:

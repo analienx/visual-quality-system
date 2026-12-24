@@ -56,9 +56,9 @@ def test_homepage_preserves_featured_actual_report_gallery() -> None:
 def test_owner_adoption_guidance_visible_from_homepage() -> None:
     readme = _read("README.md")
     guide = _read("docs/OWNER_DECISIONS_AND_PR_GATE.md")
-    assert "[Adoption guide](docs/OWNER_DECISIONS_AND_PR_GATE.md)" in readme
-    assert "owner explicitly adopts" in readme
-    assert "PowerShell" in guide and "Command Prompt" in guide
+    assert "[Guard pull requests](docs/OWNER_DECISIONS_AND_PR_GATE.md)" in readme
+    assert "until you replace it yourself" in readme
+    assert "never accepts one itself" in guide and "cannot be accepted" in guide
 
 
 def test_roadmap_retains_scope_and_outcome_evidence_requirements() -> None:

@@ -25,10 +25,6 @@ _SCHEMA_SOURCES = (
     ("config", "vqs.config", "SCHEMA_VERSION"),
     ("tool", "vqs.pipeline", "TOOL_SCHEMA_VERSION"),
     ("plan", "vqs.repair.synthesize", "PLAN_SCHEMA_VERSION"),
-    ("reviewer", "vqs.review.port", "REVIEWER_VERSION"),
-    ("policy", "vqs.policy", "POLICY_VERSION"),
-    ("ledger", "vqs.ledger", "SCHEMA_VERSION"),
-    ("contracts", "vqs.contracts.types", "SCHEMA_VERSION"),
     ("mcp_protocol", "vqs.mcp.server", "PROTOCOL_VERSION"),
 )
 

@@ -47,8 +47,8 @@ A second disposable Contoso Saffron Dark pilot resolved the Executive multiRowCa
 ## Operator entry points
 
 - [One-command AI agent auto-fix quickstart](AI_AGENT_QUICKSTART.md)
-- [Real source-grounded triage and remaining cases](AUTO_REPAIR_TRIAGE_2026-10-28.md)
-- [Source-bound consumer integration](CONSUMER_INTEGRATION.md)
+- [Real source-grounded triage and remaining cases](https://github.com/analienx/visual-quality-system/blob/v0.10.0/docs/AUTO_REPAIR_TRIAGE_2026-10-28.md)
+- [Source-bound consumer integration](https://github.com/analienx/visual-quality-system/blob/v0.10.0/docs/CONSUMER_INTEGRATION.md)
 - [Previous genuine Desktop G2/G4 evidence](RELEASE_NOTES_2026-10-27.md)
 
 The public update intentionally includes **only the fictional Contoso PBIP, its synthetic sample cache and exact-source native Desktop screenshots**, with published SHA-256 provenance. It does **not** include customer Corporate Spend data, private runtime receipts, personal machine settings, or G6 release authority.

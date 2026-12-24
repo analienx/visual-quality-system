@@ -11,13 +11,8 @@ and synthesize only with a proved effective value plus named provenance.
 import json
 from pathlib import Path
 
-import pytest
-
 from vqs.design_rules import format_declaration_consistency
 from vqs.repair.allowlist import validate_plan
-from vqs.repair.execute import apply_plan
-from vqs.repair.recipes import RecipeError, bind_operation
-from vqs.repair.regress import verify_candidate
 from vqs.repair.synthesize import synthesize_plan
 
 COHORT = "slicer/header.textSize"
@@ -141,62 +136,24 @@ def _setter(old, value, effective, proof="render:adapter/run-1") -> dict:
             "writes": ["definition/pages/P1/visuals/cardx/visual.json"]}
 
 
-def test_unset_binds_redundant_override() -> None:
-    binding = bind_operation(_unset(11, 11), _doc(11))
-    assert binding["op"] == "format.unset_override"
-    assert binding["path"] == PROP
-    assert binding["old"] == 11
 
 
-def test_unset_requires_proof() -> None:
-    with pytest.raises(RecipeError, match="provenance"):
-        bind_operation(_unset(11, 11, ""), _doc(11))
 
 
-def test_unset_rejects_effective_mismatch() -> None:
-    with pytest.raises(RecipeError, match="must equal"):
-        bind_operation(_unset(11, 12), _doc(11))
 
 
-def test_unset_rejects_live_drift() -> None:
-    with pytest.raises(RecipeError, match="precondition"):
-        bind_operation(_unset(11, 11), _doc(12))
 
 
-def test_unset_rejects_foreign_terminal() -> None:
-    op = _unset(11, 11)
-    op["path"] = ["visual", "objects", "labels", 0, "properties", "color"]
-    with pytest.raises(RecipeError, match="outside this recipe"):
-        bind_operation(op, _doc(11))
 
 
-def test_set_binds_proved_value() -> None:
-    binding = bind_operation(_setter(10, 12, 12), _doc(10))
-    assert binding["op"] == "format.set_explicit"
-    assert binding["path"] == [*PROP, "expr", "Literal", "Value"]
-    assert binding["new"] == 12
 
 
-def test_set_rejects_guessed_value() -> None:
-    with pytest.raises(RecipeError, match="never guessed"):
-        bind_operation(_setter(10, 13, 12), _doc(10))
 
 
-def test_set_rejects_noop() -> None:
-    with pytest.raises(RecipeError, match="already explicit"):
-        bind_operation(_setter(12, 12, 12), _doc(12))
 
 
-def test_set_requires_proof() -> None:
-    with pytest.raises(RecipeError, match="provenance"):
-        bind_operation(_setter(10, 12, 12, ""), _doc(10))
 
 
-def test_unknown_format_op_rejected() -> None:
-    op = _unset(11, 11)
-    op["type"] = "format.nope"
-    with pytest.raises(RecipeError, match="unknown operation"):
-        bind_operation(op, _doc(11))
 
 
 # Executor + regression ----------------------------------------------------
@@ -225,37 +182,8 @@ def _make_report(root: Path) -> Path:
     return report
 
 
-def test_unset_applies_and_verifies(tmp_path: Path) -> None:
-    original = _make_report(tmp_path)
-    plan = {"operations": [_unset(11, 11)],
-            "write_targets": [
-                "definition/pages/P1/visuals/cardx/visual.json"],
-            "rollback": "re-materialize from original"}
-    assert validate_plan(plan, str(original), "cand") == []
-    result = apply_plan(plan, str(original), str(tmp_path / "cand"))
-    assert result["verdict"] == "applied"
-    visual_file = (tmp_path / "cand" / "definition" / "pages" / "P1"
-                   / "visuals" / "cardx" / "visual.json")
-    props = json.loads(visual_file.read_text(encoding="utf-8"))[
-        "visual"]["objects"]["labels"][0]["properties"]
-    assert "fontSize" not in props
-    verdict = verify_candidate(str(original), str(tmp_path / "cand"),
-                               result["edits"])
-    assert verdict["verdict"] == "pass", verdict.get("problems")
 
 
-def test_set_applies_and_verifies(tmp_path: Path) -> None:
-    original = _make_report(tmp_path)
-    plan = {"operations": [_setter(11, 12, 12)],
-            "write_targets": [
-                "definition/pages/P1/visuals/cardx/visual.json"],
-            "rollback": "re-materialize from original"}
-    assert validate_plan(plan, str(original), "cand") == []
-    result = apply_plan(plan, str(original), str(tmp_path / "cand"))
-    assert result["verdict"] == "applied"
-    verdict = verify_candidate(str(original), str(tmp_path / "cand"),
-                               result["edits"])
-    assert verdict["verdict"] == "pass", verdict.get("problems")
 
 
 # Synthesis (items 27 + 29) -------------------------------------------------
@@ -320,21 +248,3 @@ def test_unknown_render_evidence_needs_owner() -> None:
                for entry in result["decisions"])
 
 
-def test_blocked_review_halts_workflow_before_runtime(tmp_path: Path) -> None:
-    """U7: a needs_render_evidence review blocks the run; no runtime stages."""
-    from vqs.coordinator import run_workflow
-
-    facts = {"rules": {"typography.format_declaration_consistency": {
-        "readings": [
-            {"cohort": COHORT, "visual": "v1", "page": "P1", "value": "12D"},
-            {"cohort": COHORT, "visual": "v2", "page": "P1",
-             "value": None}]}}}
-    envelope = run_workflow(facts=facts, mode="review", scope="static",
-                            run_root=str(tmp_path / "runs"),
-                            run_id="u7-blocked")
-    stages = {entry["stage"]: entry for entry in envelope["stages"]}
-    assert stages["review"]["status"] == "blocked"
-    assert "readiness" not in stages and "handoff" not in stages
-    assert envelope["verdict"] == "blocked"
-    assert envelope["summary"]["outcome"] == "blocked"
-    assert envelope["summary"]["review_verdict"] == "blocked"

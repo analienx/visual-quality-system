@@ -155,7 +155,9 @@ def compare(base: str | Path, head: str | Path, base_model: str | Path | None = 
             *((*k, before[k], after[k]) for k in sorted(before.keys() & after.keys()))):
         panels, now_panels = _panels(was_doc, themes[0]), _panels(now_doc, themes[1])
         loud = sorted(p for p in panels.keys() & now_panels.keys()
-                      if shown.is_neutral(panels[p]) and not shown.is_neutral(now_panels[p]))
+                      if shown.is_neutral(panels[p]) and not shown.is_neutral(now_panels[p])
+                      # a very dark navy or green is an ordinary dark-mode surface
+                      and not (shown.is_neutral(now_panels[p], 0.25) and shown.lightness(now_panels[p]) < 0.25))
         if loud:
             add(problems, "background_became_colour", page, visual,
                 f"{loud[0]} was {panels[loud[0]]}, now {now_panels[loud[0]]}")
@@ -207,7 +209,10 @@ def compare(base: str | Path, head: str | Path, base_model: str | Path | None = 
                 add(problems, "scale_contradicts_text", page, visual,
                     f"the colour scale is reversed but the page still says {'/'.join(sorted(words))!r}")
             else:
-                add(notes, "scale_reversed", page, visual, "the colour scale is reversed")
+                # On a page that went from light to dark the light end is the one that stands out: same message.
+                turned = (shown.lightness(themes[0]["background"]) > 0.5) != (shown.lightness(themes[1]["background"]) > 0.5)
+                add(notes, "scale_turned_with_page" if turned else "scale_reversed", page, visual,
+                    "the colour scale is reversed" + (", like the page background" if turned else ""))
 
     for label, here, there in (("removed", before, after), ("added", after, before)):
         for page, visual in sorted(here.keys() - there.keys()):
