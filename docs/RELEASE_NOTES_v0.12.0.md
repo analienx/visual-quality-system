@@ -17,7 +17,7 @@ Often it is, so we measured it. "What would the people who read this report misu
 | | Known problems found | Cost per report | Time |
 |---|---|---|---|
 | VQS rules only | 4 of 9 (3 before this test improved them) | nothing | 1 to 2 s |
-| Prompt with the whole file, Sonnet | 9 and 8 of 9 | $0.41 to $1.34 | 1.5 to 6 min |
+| Prompt with the whole file, Sonnet | 9 and 8 of 9 | $0.41 to $1.34 | 1.5 to 7 min |
 | Prompt with the VQS sheet, Sonnet | 9 of 9, twice | $0.05 to $0.18 | 0.5 to 1 min |
 | Prompt with the VQS sheet, Haiku | 9 of 9, twice | under $0.01 | about 1 min |
 
