@@ -8,7 +8,7 @@ VQS makes Power BI reports look better and more consistent, and checks that noth
 
 [Open VQS](https://analienx.github.io/visual-quality-system/), choose a `.pbix`, and you get:
 
-1. **What readers may trip over**, in plain words, with the fix in Power BI. For a full reading, copy the prepared question into any AI assistant.
+1. **What readers may trip over**, in plain words, with the fix in Power BI. To find more, copy the prepared question into any AI assistant.
 2. **A new look:** your brand colours, a ready-made palette or the look of another report, light or dark, sketched on your own layout.
 3. **A new `.pbix`** with all its data, compared with the original before you download it.
 
@@ -73,7 +73,7 @@ vqs check "Sales.pbix"
 
 The worst findings come first, each with the places and the fix in Power BI. For example: a page shows only 2014 and nobody is told, a title says "by Product Category" but the chart shows continents, a big number adds up customer IDs. VQS reads how the report is set up, not its numbers, so it cannot say whether the figures are right.
 
-**Rules find only part of it.** `vqs check "Sales.pbix" --ask` prints a question for any AI assistant, together with a short description of what every page shows and hides. Paste it into the assistant you use, or let your agent answer it. It holds page texts, field names, filter values and, for projects, formulas; it holds no data tables. Check that you may share those with that assistant.
+**Rules find only part of it.** `vqs check "Sales.pbix" --ask` prints a question for any AI assistant, together with a short description of what every page shows and hides. Paste it into the assistant you use, or let your agent answer it. It holds page texts, field names, filter values and, where readable, formulas; it holds no data tables. Check that you may share those with that assistant.
 
 `0` nothing found, `1` findings, `2` could not be read. [All rules](CLI.md#check-what-readers-may-misunderstand-vqs-check)
 

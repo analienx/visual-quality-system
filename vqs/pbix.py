@@ -32,6 +32,9 @@ class PbixError(ValueError):
     """The .pbix cannot be used; the message is for a person."""
 
 
+SCRIPTS = "saved-scripts"  # next to the unpacked report
+
+
 def is_pbix(path: Any) -> bool:
     return isinstance(path, (str, Path)) and Path(path).suffix.casefold() == ".pbix"
 
@@ -97,6 +100,7 @@ def unpack(pbix: str | Path, folder: Path) -> Path:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(archive.read(info))
             fingerprint = _model_fingerprint(archive)
+            _saved_scripts(archive, folder / SCRIPTS)
         except _DAMAGED as exc:
             raise PbixError(f"{label} is damaged and cannot be read: {exc}") from exc
     model.mkdir(parents=True, exist_ok=True)
@@ -104,6 +108,22 @@ def unpack(pbix: str | Path, folder: Path) -> Path:
     (report / "definition.pbir").write_text(json.dumps(
         {"version": "4.0", "datasetReference": {"byPath": {"path": f"../{model.name}"}}}), encoding="utf-8")
     return report
+
+
+def _saved_scripts(archive: zipfile.ZipFile, folder: Path) -> None:
+    """Model scripts someone left open in Desktop: the only formulas a .pbix shows. They may be older than its model."""
+    for n, info in enumerate(i for i in archive.infolist() if re.fullmatch(r"TMDLScripts/[^/]+\.tmdl", i.filename)):
+        if n >= 20 or info.file_size > 20 * 2**20:
+            continue
+        raw = archive.read(info)
+        lines = raw.decode("utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-16-le" if raw[1:2] == b"\0" else "utf-8", "replace").splitlines()
+        # A script nests its tables under createOrReplace and model; the parser wants them at the margin.
+        margin = next((len(line) - len(line.lstrip("\t")) for line in lines if line.lstrip("\t").startswith("table ")), None)
+        if margin is None:
+            continue
+        folder.mkdir(parents=True, exist_ok=True)
+        kept = [line[margin:] for line in lines if not line.strip() or line[:margin] == "\t" * margin]
+        (folder / f"{n:02}.tmdl").write_text("\n".join(kept), encoding="utf-8")
 
 
 def pack(original: str | Path, report: Path, target: Path) -> Path:

@@ -57,7 +57,7 @@ def open_report(pbix: str) -> dict[str, Any]:
             if not notes:  # some palettes exist in one mode only
                 looks.append({"palette": name, "mode": mode, "colours": [colours["canvas"], *colours["dataColors"][:4]]})
     return {"name": Path(pbix).name, "pages": pages, "findings": found["findings"], "note": found["note"], "looks": looks,
-            "question": question(report)}
+            "question": question(report, limit=60_000)}
 
 
 def sketch(pbix: str, page: str, options: dict[str, Any]) -> dict[str, Any]:

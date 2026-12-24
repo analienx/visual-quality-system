@@ -1,6 +1,6 @@
 # Visual Quality System (VQS): what will readers of your Power BI report misunderstand?
 
-**A page shows only 2014 and nobody is told. A title says "by Region" but the bars are age groups.** VQS finds this in ordinary `.pbix` files and Power BI projects (PBIP), and turns any report into a one-page question your AI assistant can answer. It can also give the whole report your colours or dark mode, and prove nothing else changed.
+**A page shows only 2014 and nobody is told. A title says "by Region" but the bars are age groups.** VQS finds this in ordinary `.pbix` files and Power BI projects (PBIP), and turns a report into a short question your AI assistant can answer. It can also give the whole report your colours or dark mode, and prove nothing else changed.
 
 **[Open VQS in your browser](https://analienx.github.io/visual-quality-system/):** nothing to install, nothing is uploaded.
 
@@ -15,7 +15,7 @@
 | Goal | Command |
 | :--- | :--- |
 | Find what readers may misunderstand, without AI | `vqs check Sales.pbix` |
-| A full reading by any AI, for cents | `vqs check Sales.pbix --ask`, then paste or pipe the output |
+| A quick reading by any AI, for cents | `vqs check Sales.pbix --ask`, then paste or pipe the output |
 | Brand colours, a palette or dark mode for the whole report | `vqs restyle Sales.pbix --brand "#0B5FFF" --mode dark` |
 | The look of your best report, for one report or a folder | `vqs restyle Sales.pbip --style Best.pbip`, `vqs fleet REPORTS --style Best.pbip` |
 | Find and fix differences between pages | `vqs xray Sales.pbip`, then `vqs set COPY --apply all` |

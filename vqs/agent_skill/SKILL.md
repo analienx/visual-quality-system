@@ -43,9 +43,9 @@ REPORT is a `.pbix`, a `.pbip`, its folder or a `*.Report` folder. From a `.pbix
 
 ## What would readers misunderstand?
 
-1. Run `vqs check REPORT --ask` (MCP: `judge` in `vqs_check`). It prints a question and a short sheet: what every page shows, how each visual is made, what is filtered out of sight, and the formulas when the report is a project. **Answer that question yourself.** Do not read the report's JSON files for this: the sheet finds what the set-up can show for a fraction of the tokens. Only when the numbers themselves are in doubt, go deeper with the tools you have.
+1. Run `vqs check REPORT --ask` (MCP: `judge` in `vqs_check`). It prints a question and a short sheet: what every page shows, how each visual is made, what is filtered out of sight, and the formulas when the report is a project. **Answer that question yourself.** Do not read the report's JSON files for this: the sheet finds what the set-up can show for a fraction of the tokens. Go deeper with the tools you have when the report matters a lot or the sheet has no formulas: wrong queries, running totals and stale data show only there.
 2. Run `vqs check REPORT` for the rule hits. They are few but certain, so do not leave one out without a reason.
-3. Report the worst first, in the person's language: page, visual, what readers would wrongly believe, the fix. Say what you could not judge. The sheet has no numbers, and a `.pbix` keeps its formulas closed: for those, save it as a project (`.pbip`).
+3. Report the worst first, in the person's language: page, visual, what readers would wrongly believe, the fix. Say what you could not judge. The sheet has no numbers, and a `.pbix` shows formulas only when a model script was saved in it: otherwise save it as a project (`.pbip`).
 4. **A hidden filter may be intended.** Ask before you change it; the usual fix is to say it on the page ("2014 only").
 5. Change titles or labels only if the person asked for changes, and run `vqs gate` without `--style-only` afterwards.
 

@@ -12,16 +12,19 @@ A Power BI report can be correct and still mislead: a page shows only 2014 and n
 
 ## Is a simple prompt not enough?
 
-Often it is, so we measured it. "What would the people who read this report misunderstand?", asked with the whole `.pbix` and tools, against the same question with only the VQS sheet. Claude Sonnet and Claude Haiku, effort high, Microsoft's public samples. Two samples held nine known problems, eight of them named before the runs.
+Often it is, so we measured it: "What would the people who read this report misunderstand?", asked with the whole `.pbix` and tools, and asked with only the VQS sheet. Claude Sonnet and Claude Haiku, effort high, two runs for each line and report. Two of Microsoft's public samples held nine known problems: one that was there already and seven we planted, all written down before the runs, and a wrong axis label we noticed while preparing. Two more items on that list turned out to be our own mistakes and were dropped.
 
 | | Known problems found | Cost per report | Time |
 |---|---|---|---|
 | VQS rules only | 4 of 9 (3 before this test improved them) | nothing | 1 to 2 s |
-| Prompt with the whole file, Sonnet | 9 and 8 of 9 | $0.41 to $1.34 | 1.5 to 7 min |
-| Prompt with the VQS sheet, Sonnet | 9 of 9, twice | $0.05 to $0.18 | 0.5 to 1 min |
-| Prompt with the VQS sheet, Haiku | 9 of 9, twice | under $0.01 | about 1 min |
+| Whole file, Sonnet | 9 and 8 of 9 | $0.41 to $1.07 | 1.5 to 6 min |
+| Whole file and the rule findings, Sonnet | 9 of 9, twice | $0.35 to $0.83 | 1.5 to 2.5 min |
+| VQS sheet only, Sonnet | 9 of 9, twice | $0.11 to $0.21 | about 1 min |
+| VQS sheet only, Haiku | 9 of 9, twice | about $0.01 | 1 to 2 min |
 
-**What this does not show.** The sheet was written by the person who planted the problems, so 9 of 9 flatters it. On samples that were not prepared, the sheet led to sharp findings too, but the model with the whole file went deeper: it installed a reader for the data model, recalculated the numbers and saw, for example, that a "monthly" variance was a running total. If a report matters that much, let an agent do that as well, or save the report as a project so that the sheet includes the formulas.
+**What this does not show.** The sheet was written by the person who planted the problems, and it was improved after the first runs, so 9 of 9 flatters it. On three samples that were not prepared, the sheet led to sharp findings, but the model with the whole file went deeper ($0.92 to $1.34, 5 to 7 minutes): it installed a reader for the data model and recalculated the numbers. Only that way did it see that a "monthly" variance was a running total, or that a sales "channel" was made up from the product type. If a report matters that much, let an agent do that as well.
+
+So: with a capable agent and a dollar per report, a simple prompt is enough. The sheet is for a quick reading, for many reports, for people who only have a chat window, and for small models. The rules are for pipelines, where the answer must be the same every time.
 
 ## Checked
 
@@ -32,7 +35,7 @@ Often it is, so we measured it. "What would the people who read this report misu
 ## Limits
 
 - VQS reads how a report is set up, not its numbers. Silence is not proof that a report is clear.
-- A `.pbix` must have been saved by a current Power BI Desktop. Its formulas cannot be read. Microsoft does not document changing a `.pbix` outside Power BI: keep the original.
+- A `.pbix` must have been saved by a current Power BI Desktop. Its formulas can be read only when someone left a model script (TMDL view) in it, and those may be out of date. Microsoft does not document changing a `.pbix` outside Power BI: keep the original.
 - Microsoft's validator does not run in the browser. The command line runs it.
 - An AI answer can be wrong. It is a list to check, not a verdict.
 - Only the author reviewed this version, and the owner accepted that. No independent person has verified it.

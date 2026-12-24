@@ -159,3 +159,19 @@ def test_the_web_page_uses_the_same_engine(pbix, tmp_path):
     done = web.make(str(pbix), str(target), {"style": str(pbix)})
     assert done["ok"] and zipfile.is_zipfile(target)
     json.dumps([found, drawn, done])  # plain data for the page
+
+
+def test_formulas_come_from_a_saved_model_script(tmp_path):
+    from vqs.check import _formulas
+    from vqs.pbix import _saved_scripts
+
+    script = ("createOrReplace\r\n\r\n\tmodel Model\r\n\r\n\t\ttable T\r\n\r\n\t\t\tmeasure Goal = ```\r\n\t\t\t\t\t[Won] -- not the plan\r\n"
+              "\t\t\t\t\t* 0.6\r\n\t\t\t\t\t```\r\n\t\t\tmeasure Won = SUM(T[Sales])\r\n\r\n\t\t\tpartition T = m\r\n\t\t\t\tsource = Sql.Database(\"secret-server\")\r\n")
+    with zipfile.ZipFile(tmp_path / "a.zip", "w") as archive:
+        archive.writestr("TMDLScripts/Script%201.tmdl", script.encode("utf-16-le"))
+        archive.writestr("TMDLScripts/broken.tmdl", b"\xff\xfe\x00")
+    with zipfile.ZipFile(tmp_path / "a.zip") as archive:
+        _saved_scripts(archive, tmp_path / "scripts")
+    text = "\n".join(_formulas(None, tmp_path / "scripts", {"Goal", "Gone"}))
+    assert "Goal = [Won] * 0.6" in text and "Won = SUM(T[Sales])" in text and "no formula found for: Gone" in text
+    assert "secret-server" not in text and "may be older" in text

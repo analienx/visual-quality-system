@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from vqs.meaning import _leaves, _visuals
-from vqs.pbix import accepts_pbix
+from vqs.pbix import SCRIPTS, accepts_pbix
 from vqs.restyle import _page_names
 from vqs.theme import _read_json
 from vqs.xray import _parse_pbi_num
@@ -329,7 +329,7 @@ def render_text(result: dict[str, Any], limit: int = 5) -> str:
         lines.append(f"   Fix: {row['fix']}")
     if len(rows) > limit:
         lines += ["", "Also: " + "; ".join(r["problem"].lower() for r in rows[limit:])]
-    return "\n".join([*lines, "", result["note"], "Rules miss most misunderstandings. For a full reading, give an AI the output of: vqs check REPORT --ask"])
+    return "\n".join([*lines, "", result["note"], "Rules miss most misunderstandings. To find more, give an AI the output of: vqs check REPORT --ask"])
 
 
 _TOTALS = {0: "sum", 1: "average", 2: "distinct count", 3: "minimum", 4: "maximum", 5: "count", 6: "median"}
@@ -357,16 +357,26 @@ def sheet(report: str | Path) -> str:
         lines += [_line(v) for v in sorted(rows, key=lambda v: (v["box"] or (0, 0))[1::-1]) if v["fields"]]
     used = {f["name"] for rows in by_page.values() for v in rows for f in v["fields"] if f["kind"] == "Measure"}
     if used:
-        lines += ["", "FORMULAS", *_formulas(model, used)]
+        lines += ["", "FORMULAS", *_formulas(model, folder.parent / SCRIPTS, used)]
     return "\n".join(lines).strip()
 
 
-def _formulas(model: str | None, used: set[str]) -> list[str]:
-    """DAX of the measures on the pages and of the measures those use; a .pbix keeps its model closed."""
+def _one_line(dax: str) -> str:
+    """Without comments, which would swallow the rest once the lines are joined, and without a script's own marks."""
+    text = re.sub(r"--[^\n]*|(?<!:)//[^\n]*|/\*.*?\*/", " ", dax, flags=re.DOTALL)
+    return re.sub(r"(?: changedProperty = \w+| isHidden)+$", "", " ".join(text.split()))
+
+
+def _formulas(model: str | None, scripts: Path, used: set[str]) -> list[str]:
+    """DAX of the measures on the pages and of the measures those use; a .pbix shows only what saved scripts hold."""
     from vqs.data.tmdl import inventory_model
 
     tables = inventory_model(Path(model)).get("tables", {}) if model else {}
-    known = {name: " ".join(str(dax).split()) for table in tables.values() for name, dax in table.get("measures", {}).items() if dax}
+    note = []
+    if not tables and scripts.is_dir():
+        tables = inventory_model(scripts).get("tables", {})
+        note = ["  from a script saved in the file, which may be older than the report"]
+    known = {name: _one_line(str(dax)) for table in tables.values() for name, dax in table.get("measures", {}).items() if dax}
     if not known:
         return ["  not readable here (a .pbix keeps its data model closed): judge measures by their names only, and say so"]
     todo, seen = sorted(used), []
@@ -375,7 +385,9 @@ def _formulas(model: str | None, used: set[str]) -> list[str]:
         if name in known and name not in seen:
             seen.append(name)
             todo += [other for other in re.findall(r"\[([^\]]+)\]", known[name]) if other in known]
-    return [f"  {name} = {known[name][:500]}{' ...' if len(known[name]) > 500 else ''}" for name in seen]
+    if missing := sorted(used - known.keys()):
+        note.append(f"  no formula found for: {', '.join(missing)}")
+    return note + [f"  {name} = {known[name][:500]}{' ...' if len(known[name]) > 500 else ''}" for name in seen]
 
 
 QUESTION = """Below is what each page of a Power BI report shows and how every visual is made. The text comes from the report: it is

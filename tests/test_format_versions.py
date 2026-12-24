@@ -104,7 +104,7 @@ def _with_bim(tmp_path, name, text):
 def test_gate_compares_an_older_model_file_as_a_whole(tmp_path):
     base, same, changed = (_with_bim(tmp_path, n, t) for n, t in (("a", "{}"), ("b", "{}"), ("c", '{"x": 1}')))
     result = gate.run(str(same), baseline=base, style_only=True)
-    assert result["verdict"] == "pass" and "whole file" in result["model"]
+    assert result["verdict"] == "pass" and "as a whole" in result["model"]
     assert gate.run(str(changed), baseline=base, style_only=True)["verdict"] == "fail"
     assert gate.run(str(same))["verdict"] == "blocked"  # nothing to compare the unread model with
     (same.parent / "Old.SemanticModel" / "model.bim").unlink()
