@@ -24,6 +24,12 @@ _AUTO = re.compile(r"^(?:Sum|Count|Average|Min|Max|First|Last|Earliest|Latest|Co
 _RAW = re.compile(r"[A-Za-z0-9]_[A-Za-z0-9]")
 _TIME = re.compile(r"(?i)year|month|quarter|date|week|jahr|monat|datum|ano\b|año|année|mois|mes\b|period|season")
 _MONTH = re.compile(r"(?i)\b(?:january|february|march|april|june|july|august|september|october|november|december)\b")
+_COMPARED = re.compile(r"(?i)\b(?:goal|target|budget|quota)s?\b")
+_NOT_A_GOAL = re.compile(r"(?i)var|vs|%|gap|diff|label|text|note|colou?r|ach|status|remain|attain|hit|days|ring")
+_SHARE = re.compile(r"(?i)share|mix|split|total|distribution|contribution|portion|%\s?gt")
+_TOP = re.compile(r"(?i)\b(?:top|bottom)(?:n\b|\b|\d)|\b(?:best|worst|largest|highest|biggest|lowest|smallest|most|least|leading|main|key)\b")
+_CALENDAR = re.compile(r"(?:\w+ )?(?:month ?name|week ?day(?: name)?|day ?name|day ?of ?week|month short|short month)")
+_NO_VALUE = re.compile(r"(?i)\W*(?:not? ?(?:applicable|defined|available|set|assigned|specified|stated)\b.*|n/?a|unknown|undefined|none|null|other|blank|error|test)?\W*")
 _DEFAULT_PAGE = re.compile(r"(?i)(?:page|seite|página|pagina|strona|sida|side) ?\d+")
 _KINDS = {0: "=", 1: ">", 2: "≥", 3: "<", 4: "≤"}
 _SHOWN = 6  # places named per finding
@@ -38,6 +44,20 @@ RULES = {
                                 "Correct the title, or put the field it names into the chart."),
     "bars_not_from_zero": ("Bars do not start at zero, so differences look bigger than they are",
                            "Format visual > Y-axis or X-axis > Range > Minimum: 0 or Auto."),
+    "line_out_of_order": ("A line over time is sorted by size, so it shows a trend that never happened",
+                          "Visual menu (...) > Sort axis: choose the date field, ascending."),
+    "axis_names_other_value": ("An axis is labelled as an amount, but the chart shows a rate",
+                               "Format visual > Y-axis or X-axis > Title: write what is measured, or set it to Auto."),
+    "goal_from_results": ("A goal is calculated from the very results it is compared with",
+                          "Load the real goal as data. Until then, call it an estimate."),
+    "only_the_top": ("A chart shows only the first or last few and does not say so",
+                     "Say it in the title, for example “Top 10 customers by sales”."),
+    "log_axis": ("An axis grows by multiples (logarithmic) and nothing says so, so big differences look small",
+                 "Say “logarithmic scale” in the title, or turn it off: Format visual > Y-axis > Range."),
+    "calendar_order": ("Months or weekdays are sorted by the alphabet or by size, not by the calendar",
+                       "In the model, select the column, choose Sort by column and pick its number (1 to 12 or 1 to 7)."),
+    "parts_of_rates": ("Slices or stacked bars show averages or percentages, which do not add up to a whole",
+                       "Use separate bars, or show amounts that do add up."),
     "adds_up_rates": ("A big number is a sum of percentages or averages, which is rarely meaningful",
                       "Use Average, or a measure that divides the two totals."),
     "same_title": ("Visuals on one page have the same title but show different things",
@@ -131,7 +151,8 @@ def _hidden_filters(doc: Any, pane_hidden: bool) -> list[tuple[str, list[str], s
         where = row["filter"].get("Where")
         found = _condition(where[0].get("Condition")) if isinstance(where, list) and len(where) == 1 and isinstance(where[0], dict) else None
         # Flags, helper numbers and "not blank" are plumbing; readers do not miss them.
-        if found and found[0] and not all(v in ("null", "true", "false", "") or re.fullmatch(r"-?\d{1,2}", v) for v in found[1]):
+        if found and found[0] and not all(v in ("null", "true", "false", "") or re.fullmatch(r"-?\d{1,2}", v) for v in found[1]) and not (
+                found[2] == "≠" and all(_NO_VALUE.fullmatch(v) for v in found[1])):
             out.append(found)
     return out
 
@@ -156,8 +177,8 @@ def check(report: str | Path) -> dict[str, Any]:
     from vqs.source_paths import resolve_project_input
 
     try:
-        folder = Path(resolve_project_input(str(report))[0])
-        found, pages = _find(folder)
+        folder, model = (Path(p) if p else None for p in resolve_project_input(str(report)))
+        found, pages = _find(folder, model)
     except FileNotFoundError as exc:
         return {"tool": "vqs.check", "verdict": "blocked", "reason": f"the report is incomplete, {Path(str(exc.filename)).name} is missing"}
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
@@ -195,11 +216,35 @@ def _read(folder: Path) -> tuple[dict[str, str], dict[str, Any], dict[str, list[
     for (page, _), doc in visuals.items():
         if page in reached and not doc.get("isHidden"):
             by_page[page].append(_facts(doc))
+        elif page in reached and (choice := _choice(doc)) and _stays_hidden(folder, every[page], doc, [
+                other for (at, _), other in visuals.items() if at == page and not other.get("isHidden")]):
+            # A slicer nobody can see works like a hidden page filter.
+            config = every[page].get("filterConfig")
+            rows = config.get("filters") if isinstance(config, dict) else None
+            every[page]["filterConfig"] = {"filters": [*(rows if isinstance(rows, list) else []), {**choice, "isHiddenInViewMode": True}]}
     order_file = folder / "definition" / "pages" / "pages.json"
     order = _read_json(order_file) if order_file.is_file() else None
     order = order.get("pageOrder") if isinstance(order, dict) else None
     rank = {p: i for i, p in enumerate(order)} if isinstance(order, list) and all(isinstance(p, str) for p in order) else {}
     return names, {p: every[p] for p in sorted(reached, key=lambda p: rank.get(p, len(rank)))}, by_page
+
+
+def _choice(doc: dict[str, Any]) -> dict[str, Any] | None:
+    """What a slicer is set to when the report opens, in the form of a filter."""
+    visual = doc.get("visual") if isinstance(doc.get("visual"), dict) else {}
+    chosen = _properties(visual.get("objects"), "general").get("filter") if "slicer" in str(visual.get("visualType")).casefold() else None
+    return {"filter": chosen["filter"]} if isinstance(chosen, dict) and isinstance(chosen.get("filter"), dict) else None
+
+
+def _stays_hidden(folder: Path, page: dict[str, Any], doc: dict[str, Any], shown: list[dict[str, Any]]) -> bool:
+    """False when a button may show the slicer, some visuals ignore it, or a slicer for the same field is in sight."""
+    name, links, fields = doc.get("name"), page.get("visualInteractions"), {f["name"] for f in _facts(doc)["fields"]}
+    if not isinstance(name, str) or not name or any(
+            isinstance(x, dict) and x.get("source") == name and x.get("type") == "NoFilter" for x in (links if isinstance(links, list) else [])):
+        return False
+    if any("slicer" in facts["kind"].casefold() and fields & {f["name"] for f in facts["fields"]} for facts in map(_facts, shown)):
+        return False
+    return not any(name in file.read_text(encoding="utf-8-sig", errors="replace") for file in (folder / "definition").glob("bookmarks/*.bookmark.json"))
 
 
 def _leads_to(doc: dict[str, Any], pages: set[str]) -> set[str]:
@@ -218,13 +263,14 @@ def _leads_to(doc: dict[str, Any], pages: set[str]) -> set[str]:
     return out & pages
 
 
-def _find(folder: Path) -> tuple[dict[str, list[str]], int]:
+def _find(folder: Path, model: Path | None = None) -> tuple[dict[str, list[str]], int]:
     found: dict[str, list[str]] = defaultdict(list)
     names, pages, by_page = _read(folder)
     known = {_words(f["name"]) for rows in by_page.values() for v in rows for f in v["fields"] if len(f["name"]) > 3}
     root = _read_json(folder / "definition" / "report.json")
     pane = _properties(root.get("objects") if isinstance(root, dict) else None, "outspacePane")
     pane_hidden = _literal(pane.get("visible")) == "false"
+    formulas, unsorted = _model(model, folder.parent / SCRIPTS)[:2]
     everything = " ".join([*names.values(), *(v["text"] for rows in by_page.values() for v in rows)]).casefold()
     _filters(found, "All pages", _hidden_filters(root, pane_hidden), everything)
     for page, doc in pages.items():
@@ -233,8 +279,11 @@ def _find(folder: Path) -> tuple[dict[str, list[str]], int]:
         if len(pages) > 1 and _DEFAULT_PAGE.fullmatch(name.strip()):
             found["default_page_name"].append(name)
         _titles(found, name, rows)
+        _visual_filters(found, name, rows, pane_hidden)
         for visual in rows:
             _visual(found, name, visual, rows, known)
+            _scales(found, name, visual, rows)
+        _with_model(found, name, rows, formulas, unsorted)
     return {rule: list(dict.fromkeys(places)) for rule, places in found.items()}, len(pages)
 
 
@@ -249,7 +298,7 @@ def _facts(doc: dict[str, Any]) -> dict[str, Any]:
     label = text or " by ".join(dict.fromkeys(f["shown"] for f in reversed(fields[:2]))) or kind
     return {"kind": kind, "off": off, "title": "" if off else text, "computed": "text" in title and not text,
             "fields": fields, "box": _box(doc), "text": f"{text if fields and not off or _literal(title.get('show')) == 'true' else ''} {body}", "label": label[:70],
-            "objects": visual.get("objects"), "sort": _sort(visual), "filters": [f.strip() for f in _filter_lines(doc, False)]}
+            "doc": doc, "objects": visual.get("objects"), "sort": _sort(visual), "filters": [f.strip() for f in _filter_lines(doc, False)]}
 
 
 def _sort(visual: dict[str, Any]) -> list[str]:
@@ -314,6 +363,71 @@ def _visual(found: dict[str, list[str]], name: str, visual: dict[str, Any], rows
             found["technical_name"].append(f"{name}: " + ", ".join(dict.fromkeys(raw[:3])))
 
 
+def _visual_filters(found: dict[str, list[str]], name: str, rows: list[dict[str, Any]], pane_hidden: bool) -> None:
+    hidden, told = [], " ".join([name, *(v["text"] for v in rows)])
+    for visual in rows:
+        near = " ".join([told, visual["title"], *(f["shown"] for f in visual["fields"])])
+        if not visual["fields"] or visual["computed"] or "slicer" in visual["kind"].casefold():
+            continue
+        words, own = {w[:5] for w in _words(near).split()}, {f["name"] for f in visual["fields"]}
+        for field, values, operator in _hidden_filters(visual["doc"], pane_hidden):
+            if operator == "=" and field in own or {w[:5] for v in values for w in _words(v).split() if len(w) > 2} & words:
+                continue  # the chart itself lists what is left, or the page says it
+            hidden.append((visual, near, field, values, operator))
+        for line in visual["filters"]:
+            top = re.search(r"shows only the (?:top|bottom) (\d+) of .+? by (.+)$", line)
+            if top and int(top[1]) > 1 and not _TIME.search(top[2]) and not _TOP.search(near) and not re.search(rf"\b{top[1]}\b", near):
+                found["only_the_top"].append(f"{name}: “{visual['label']}” {line.split(': ', 1)[1]}")
+    for visual, near, field, values, operator in hidden:
+        # The same chart repeated, once per value, is a comparison: its layout says which is which.
+        if not any(f == field and v != values and o["kind"] == visual["kind"] for o, _, f, v, _ in hidden):
+            _filters(found, f"{name}: “{visual['label']}”", [(field, values, operator)], near.casefold())
+
+
+def _amounts(visual: dict[str, Any]) -> list[dict[str, Any]]:
+    return [f for f in visual["fields"] if f["role"] in ("Y", "Y2", "Values") and (f["kind"] == "Measure" or f["function"] is not None)]
+
+
+def _scales(found: dict[str, list[str]], name: str, visual: dict[str, Any], rows: list[dict[str, Any]]) -> None:
+    kind, place, values = visual["kind"].casefold(), f"{name}: “{visual['label']}”", _amounts(visual)
+    axis = _properties(visual["objects"], "valueAxis")
+    across = [f for f in visual["fields"] if f["role"] == "Category"]
+    rates = [f for f in values if _RATE.search(f["name"]) or _RATE.search(f["shown"]) or f["function"] == 1
+             or re.match(r"(?i)(?:avg|average)\b", f["name"])]
+    if not values:
+        return
+    order = visual["sort"][0].rsplit(" ", 1)[0] if visual["sort"] else None
+    if re.search("^(?:line|area|stackedarea)chart", kind) and across and _TIME.search(across[-1]["name"]) and order in {f["name"] for f in values}:
+        found["line_out_of_order"].append(f"{place} is sorted by {order}")
+    label = _plain(_literal(axis.get("titleText")) or "")
+    if label and "scatter" not in kind and "hundred" not in kind and len(rates) == len(values) and _literal(axis.get("showAxisTitle")) != "false" and not (
+            re.search(r"(?i)%|rate|percent|pct|ratio|average|avg|mean|per\b", label) or _SHARE.search(label)
+            or {w[:4] for w in _words(label).split()} & {w[:4] for f in values for w in _words(f"{f['name']} {f['shown']}").split()}):
+        found["axis_names_other_value"].append(f"{place} says “{label}” but shows {', '.join(f['shown'] for f in values[:3])}")
+    if _literal(axis.get("logAxisScale")) == "true" and not re.search(r"(?i)\blog", " ".join([name, label, visual["title"], *(v["text"] for v in rows)])):
+        found["log_axis"].append(place)
+    parted = re.search("pie|donut|treemap|funnel", kind) and len(visual["fields"]) > 1 or (
+        kind in ("barchart", "columnchart", "stackedareachart") and any(f["role"] == "Series" for f in visual["fields"]))
+    if parted and len(values) == len(rates) == 1 and not re.search(
+            rf"{_SHARE.pattern}|\b(?:size|[MGT]B|memory|stock|balance|level)\b", f"{values[0]['name']} {values[0]['shown']} {visual['title']}"):  # average levels do add up
+        found["parts_of_rates"].append(f"{place} splits {'the average of ' if values[0]['function'] == 1 else ''}{values[0]['shown']}")
+
+
+def _with_model(found: dict[str, list[str]], name: str, rows: list[dict[str, Any]], formulas: dict[str, str], unsorted: set[str]) -> None:
+    shown = {f["name"] for v in rows for f in v["fields"] if f["kind"] == "Measure"}
+    for visual in rows:
+        place = f"{name}: “{visual['label']}”"
+        across = [f for f in visual["fields"] if f["role"] == "Category"]
+        if (across and _CHART.search(visual["kind"]) and across[-1]["kind"] == "Column" and across[-1]["name"] in unsorted
+                and _CALENDAR.fullmatch(_words(across[-1]["name"])) and not any(_TIME.search(s) or "day" in s.casefold() for s in visual["sort"])):
+            found["calendar_order"].append(f"{place} lists {across[-1]['shown']}")
+        for goal in (f["name"] for f in visual["fields"] if _COMPARED.search(f["name"]) and not _NOT_A_GOAL.search(f["name"])):
+            used = [m for m in re.findall(r"\[([^\]]+)\]", formulas.get(goal, "")) if m in shown and not _COMPARED.search(m)
+                    and re.search(r"(?i)\b(?:SUMX?|COUNT\w*|DISTINCTCOUNT)\b", formulas.get(m, ""))]
+            if used:
+                found["goal_from_results"].append(f"{name}: {goal} is calculated from {used[0]}")
+
+
 def render_text(result: dict[str, Any], limit: int = 5) -> str:
     if result["verdict"] == "blocked":
         return f"blocked: {result['reason']}"
@@ -367,16 +481,25 @@ def _one_line(dax: str) -> str:
     return re.sub(r"(?: changedProperty = \w+| isHidden)+$", "", " ".join(text.split()))
 
 
-def _formulas(model: str | None, scripts: Path, used: set[str]) -> list[str]:
-    """DAX of the measures on the pages and of the measures those use; a .pbix shows only what saved scripts hold."""
+def _model(model: str | Path | None, scripts: Path) -> tuple[dict[str, str], set[str], list[str]]:
+    """DAX by measure, text columns without a sort-by column, and a note; a .pbix has only what saved scripts hold."""
     from vqs.data.tmdl import inventory_model
 
     tables = inventory_model(Path(model)).get("tables", {}) if model else {}
-    note = []
+    note, columns = [], defaultdict(list)
+    for table in tables.values():
+        for name, props in table.get("column_props", {}).items():
+            columns[name].append(props.get("dataType") == "string" and not props.get("sortByColumn"))
     if not tables and scripts.is_dir():
         tables = inventory_model(scripts).get("tables", {})
         note = ["  from a script saved in the file, which may be older than the report"]
     known = {name: _one_line(str(dax)) for table in tables.values() for name, dax in table.get("measures", {}).items() if dax}
+    return known, {name for name, loose in columns.items() if all(loose)}, note
+
+
+def _formulas(model: str | Path | None, scripts: Path, used: set[str]) -> list[str]:
+    """DAX of the measures on the pages and of the measures those use."""
+    known, _, note = _model(model, scripts)
     if not known:
         return ["  not readable here (a .pbix keeps its data model closed): judge measures by their names only, and say so"]
     todo, seen = sorted(used), []
