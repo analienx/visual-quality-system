@@ -107,7 +107,7 @@ def test_names(report):
 def test_the_text_is_for_people_and_ranked(tmp_path):
     rows = [{"rule": r, "problem": RULES[r][0], "count": 9, "where": ["Page: x"], "fix": RULES[r][1]} for r in RULES]
     text = render_text({"verdict": "needs_review", "report": "a/Sales.pbix", "pages": 2, "findings": rows, "note": "n"})
-    assert text.startswith("Sales.pbix: 2 pages, 14 things readers may trip over, the worst 5 first\n\n1. Readers see only part")
+    assert text.startswith("Sales.pbix: 2 pages, 13 things readers may trip over, the worst 5 first\n\n1. Readers see only part")
     assert "and 8 more" in text and "\nAlso: " in text and not any(rule in text for rule in RULES if "_" in rule)
     (tmp_path / "R.Report" / "definition" / "pages").mkdir(parents=True)
     assert check(tmp_path / "R.Report")["verdict"] == "blocked" and check(Path("nowhere"))["verdict"] == "blocked"
@@ -190,16 +190,6 @@ def chart(kind: str, filters: dict | None = None, title: str = "A clear title", 
     return {**doc, **(filters or {})}
 
 
-def test_a_chart_that_leaves_something_out(report):
-    bars = {"Category": column("Region"), "Y": SALES}
-    without_usa = hidden("Region", "'USA'", negated=True, shown=True)
-    assert report(chart("barChart", without_usa, "Sales by region", **bars)) == {"leaves_out": ["Overview: “Sales by region” is without Region = USA"]}
-    assert not report(chart("barChart", without_usa, "Sales without USA", **bars))
-    for plumbing in ("'n/a'", "'Not defined'", "null", "'_Total'", "''"):
-        assert not report(chart("barChart", hidden("Region", plumbing, negated=True), **bars)), plumbing
-    assert not report(chart("barChart", hidden("Region", "'USA'", shown=True), **bars))  # what is left shows on the axis
-
-
 def top(count: int) -> dict:
     query = {"Top": count, "OrderBy": [{"Direction": 2, "Expression": column("Sales", 0)["field"]}]}
     return {"filterConfig": {"filters": [{"field": column("Region")["field"], "type": "TopN", "filter": {
@@ -235,6 +225,10 @@ def test_a_slicer_nobody_can_see(tmp_path, report):
         chosen = hidden("Device", "'Phone'")["filterConfig"]["filters"][0]["filter"]
         return {**visual("slicer", [column("Device")], general={"filter": {"filter": chosen}}), **more}
     assert report(slicer(isHidden=True)) == {"hidden_filter": ["Overview: only Device = Phone"]}
+    for _ in range(2):  # the choice must not pile up in a server that stays open
+        assert sheet(next(tmp_path.glob("r0/*.Report"))).count("Device = Phone") == 1
+    for plumbing in ("'n/a'", "'Not defined'", "'_Total'"):
+        assert not report(page=hidden("Region", plumbing, negated=True)), plumbing
     assert not report(slicer())
     assert not report(slicer(isHidden=True), slicer())  # the same choice is in sight
     assert not report(slicer(isHidden=True), page={"visualInteractions": [{"source": "v0", "target": "v1", "type": "NoFilter"}]})

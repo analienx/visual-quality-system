@@ -59,8 +59,7 @@ Read-only. Prints the five worst kinds of findings with places and the fix, and 
 
 | Finding | When it is reported |
 |---|---|
-| Readers see only part of the data and are not told | A page or the whole report is filtered, the filter is hidden from readers, and no text on the page mentions its value. Switches (true, false, small numbers, "not blank") are ignored |
-| A chart leaves something out and does not say so | A filter on the chart removes named values, and neither title nor page mentions them |
+| Readers see only part of the data and are not told | A page or the whole report is filtered, the filter is hidden from readers (or set in a slicer nobody can see), and no text on the page mentions its value. Switches (true, false, small numbers, "not blank") are ignored |
 | A visual adds up IDs, years or codes | The field's name says so and it is summed |
 | A title promises something the chart does not show | The title says "by X", the report has a field X, and nothing like it is in the chart. English titles only |
 | Bars do not start at zero | The axis start is fixed above zero |

@@ -35,9 +35,7 @@ _SHOWN = 6  # places named per finding
 # rule: (what is wrong for the reader, how to fix it in Power BI Desktop); the order is the ranking.
 RULES = {
     "hidden_filter": ("Readers see only part of the data and are not told",
-                      "Say it in the page title or a text box, or make the filter visible: View > Filters, eye icon on the filter."),
-    "leaves_out": ("A chart leaves something out and does not say so",
-                   "Say it in the title, for example “without USA”, or remove the filter."),
+                      "Say it in the page title or a text box, or make the filter visible: View > Filters, eye icon on the filter. A hidden slicer: View > Selection."),
     "adds_up_ids": ("A visual adds up IDs, years or codes, so its number means nothing",
                     "In the visual's field list, open the field's menu and choose Count, Count (Distinct) or Don't summarize."),
     "title_names_other_field": ("A title promises something the chart does not show",
@@ -215,7 +213,7 @@ def _read(folder: Path) -> tuple[dict[str, str], dict[str, Any], dict[str, list[
             # A slicer nobody can see works like a hidden page filter.
             config = every[page].get("filterConfig")
             rows = config.get("filters") if isinstance(config, dict) else None
-            every[page]["filterConfig"] = {"filters": [*(rows if isinstance(rows, list) else []), {**choice, "isHiddenInViewMode": True}]}
+            every[page] = {**every[page], "filterConfig": {"filters": [*(rows if isinstance(rows, list) else []), {**choice, "isHiddenInViewMode": True}]}}
     order_file = folder / "definition" / "pages" / "pages.json"
     order = _read_json(order_file) if order_file.is_file() else None
     order = order.get("pageOrder") if isinstance(order, dict) else None
@@ -292,7 +290,7 @@ def _facts(doc: dict[str, Any]) -> dict[str, Any]:
     label = text or " by ".join(dict.fromkeys(f["shown"] for f in reversed(fields[:2]))) or kind
     return {"kind": kind, "off": off, "title": "" if off else text, "computed": "text" in title and not text,
             "fields": fields, "box": _box(doc), "text": f"{text if fields and not off or _literal(title.get('show')) == 'true' else ''} {body}", "label": label[:70],
-            "doc": doc, "objects": visual.get("objects"), "sort": _sort(visual), "filters": [f.strip() for f in _filter_lines(doc, False)]}
+            "objects": visual.get("objects"), "sort": _sort(visual), "filters": [f.strip() for f in _filter_lines(doc, False)]}
 
 
 def _sort(visual: dict[str, Any]) -> list[str]:
@@ -363,11 +361,6 @@ def _cuts(found: dict[str, list[str]], name: str, rows: list[dict[str, Any]]) ->
         near = " ".join([told, visual["title"], *(f["shown"] for f in visual["fields"])])
         if not visual["fields"] or visual["computed"] or "slicer" in visual["kind"].casefold():
             continue
-        words = {w[:5] for w in _words(near).split()}
-        for field, values, operator in _hidden_filters(visual["doc"], True):  # seen or not: the chart itself does not say it
-            if operator == "≠" and not {w[:5] for v in values for w in _words(v).split() if len(w) > 2} & words:
-                found["leaves_out"].append(f"{name}: “{visual['label']}” is without {field} = {', '.join(values[:3])}"
-                                           + (f" and {len(values) - 3} more" if len(values) > 3 else ""))
         for line in visual["filters"]:
             top = re.search(r"shows only the (?:top|bottom) (\d+) of .+? by (.+)$", line)
             if top and int(top[1]) > 1 and not _TIME.search(top[2]) and not _TOP.search(near) and not re.search(rf"\b{top[1]}\b", near):

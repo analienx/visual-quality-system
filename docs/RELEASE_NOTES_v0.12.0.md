@@ -4,7 +4,7 @@ A Power BI report can be correct and still mislead: a page shows only 2014 and n
 
 ## What is new
 
-- **`vqs check REPORT`** lists what readers may misunderstand, worst first, with the places and the fix. Fourteen rules, no AI. (The old `check`, removed in v0.11.0, did something else.)
+- **`vqs check REPORT`** lists what readers may misunderstand, worst first, with the places and the fix. Thirteen rules, no AI. (The old `check`, removed in v0.11.0, did something else.)
 - **`vqs check REPORT --ask`** prints a question for any AI assistant with a short sheet of the report: what every page shows, how each visual is made, what is filtered out of sight, choices already made in slicers, labels that hide another field, and the formulas of a project. Agents get the same through the MCP tool `vqs_check`.
 - **VQS in the browser:** choose a `.pbix`, read the findings, copy the question for your AI assistant, pick a look and download a new `.pbix`. Nothing to install, nothing is uploaded.
 - **`.pbix` files** work in `restyle`, `fleet`, `learn`, `check`, `gate`, `look` and `xray`. A new `.pbix` is written, with the data model copied byte for byte. `set` and `theme` still need a project.
@@ -28,22 +28,21 @@ So: with a capable agent and a dollar per report, a simple prompt is enough. The
 
 ## Where the rules come from
 
-We tried about twenty-five ideas on public reports and read what they flagged. To keep the test fair, the reports were split by project first: rules were written on 126 reports, then run on 115 others that had not been looked at for these rules.
+We tried about twenty-five ideas on public reports and read what they flagged. The reports were split by project first: rules were written on 126 of them and frozen, then run on 115 others. Nearly all ideas failed.
 
-Kept: five new rules, and slicers that are set but hidden from every reader.
+Kept: four new rules, and slicers that are set but hidden from every reader.
 
 | New rule | Real on reading, reports used for writing | Real on reading, reports held back |
 |---|---|---|
-| A chart leaves something out and does not say so | 3 of 7 | 5 of 7 |
-| Only the top few, not said | 4 of 4 | 1 of 1 |
+| Only the first or last few, not said | 4 of 4 | 1 of 1 |
 | Logarithmic axis, not said | 1 of 1 | 1 of 1 |
 | Weekdays or months not in calendar order | 1 of 1 | no case |
-| Slices or bars made of averages | 1 of 2 | no case |
-| A slicer that is set but hidden | 1 of 3 | 1 of 1 |
+| Slices or stacked bars made of averages | 1 of 1 | no case |
+| A slicer that is set but hidden | 1 of 1 | 1 of 1 |
 
-The first rule and the last two were tightened after reading, to remove false alarms such as subtotal rows and slicers behind a button. For the first rule, three of the five real reports held back come from one project. These are small numbers and one reader's judgement.
+These are the final rules; on the first group they were tightened until the false alarms were gone. The numbers are small and one reader's judgement: these problems are real but rare. After the run on the held-back reports only one thing changed: hidden page filters that leave out nothing but totals or "n/a" are no longer reported.
 
-Dropped, because they were wrong too often or could not be proven: a goal calculated from its own results, an axis labelled as an amount that shows a rate, a line sorted by size, one label for two measures, running totals, hidden filters that keep only some values in a single chart, and more. An AI with the sheet found the first three in our test.
+Dropped, because they were wrong too often or could not be proven: a goal calculated from its own results, an axis labelled as an amount that shows a rate, a line sorted by size, a chart that leaves something out, titles and labels that name another measure, running totals, and more. None of the new rules finds any of the nine known problems above, so the rules still find 4 of 9. The dropped ones need judgement, and that is what the question for an AI is for.
 
 ## Checked
 
