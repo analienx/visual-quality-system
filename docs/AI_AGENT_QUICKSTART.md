@@ -100,17 +100,20 @@ The skill teaches the agent this split. You choose the model.
 |---|---|
 | Is something hidden, cut off or added up wrongly? | VQS alone (`vqs check`), free |
 | Do titles and labels say what the charts show? | A small model such as Haiku with `vqs check --ask`, one to five reports per session |
-| Are the calculations right? Do big decisions depend on it? | A stronger model such as Sonnet, with a project (`.pbip`) so that it can read the formulas |
+| Are the calculations right? Do big decisions depend on it? | A stronger model such as Sonnet, or Opus for one report behind a big decision, with a project (`.pbip`) so that it can read the formulas |
 | Is that filter deliberate? | You |
 
 Tried with the skill on Microsoft's public sample reports, one or two runs each, effort high, at API prices:
 
-| Task | Haiku | Sonnet |
-|---|---|---|
-| One report | $0.01, half a minute | $0.07 to $0.18, up to a minute |
-| Eight small samples | $0.02, 2 minutes | $0.25, 1.5 minutes |
-| Five reports, three of them large with many formulas | $0.03 to $0.07, 2 minutes | not tried |
-| 21 reports in one session | $0.17, but it put one report's findings under another | about $1.10, 3 minutes |
+| Task | Haiku | Sonnet | Opus |
+|---|---|---|---|
+| One report | $0.01, half a minute | $0.07 to $0.18, up to a minute | $0.17, half a minute |
+| Eight small samples | $0.02, 2 minutes | $0.25, 1.5 minutes | not tried |
+| Five reports, three of them large with many formulas | $0.03 to $0.07, 2 minutes | $0.51, 2 minutes | $1.53, 2.5 minutes |
+| 21 reports in one session | $0.17, but it put one report's findings under another | about $1.10, 3 minutes | not tried |
+| One report behind a budget decision | $0.01, without using VQS | $0.44, 1.5 minutes | $0.72, 1.5 minutes |
+
+On titles and labels Opus found little that Sonnet missed. In the formulas it went further: it noticed that a hidden "open entries only" filter makes a back-dated aging page wrong.
 
 We compared the most serious findings with the report files; the rest is unchecked. Treat every answer as a list to check. In all of these runs the agents read the set-up and formulas, never the stored data.
 
