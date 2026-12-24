@@ -107,7 +107,7 @@ def test_names(report):
 def test_the_text_is_for_people_and_ranked(tmp_path):
     rows = [{"rule": r, "problem": RULES[r][0], "count": 9, "where": ["Page: x"], "fix": RULES[r][1]} for r in RULES]
     text = render_text({"verdict": "needs_review", "report": "a/Sales.pbix", "pages": 2, "findings": rows, "note": "n"})
-    assert text.startswith("Sales.pbix: 2 pages, 9 things readers may trip over, the worst 5 first\n\n1. Readers see only part")
+    assert text.startswith("Sales.pbix: 2 pages, 14 things readers may trip over, the worst 5 first\n\n1. Readers see only part")
     assert "and 8 more" in text and "\nAlso: " in text and not any(rule in text for rule in RULES if "_" in rule)
     (tmp_path / "R.Report" / "definition" / "pages").mkdir(parents=True)
     assert check(tmp_path / "R.Report")["verdict"] == "blocked" and check(Path("nowhere"))["verdict"] == "blocked"
@@ -176,3 +176,94 @@ def test_malformed_input_never_crashes(tmp_path, broken):
     (folder / "definition" / "pages" / "Overview" / "visuals" / "v0" / "visual.json").write_text(broken, encoding="utf-8")
     if check(folder)["verdict"] != "blocked":
         sheet(folder)
+
+
+def on(role: str, *fields: dict) -> dict:
+    return {role: {"projections": list(fields)}}
+
+
+def chart(kind: str, filters: dict | None = None, title: str = "A clear title", sort: str | None = None, axis: dict | None = None, **roles) -> dict:
+    doc = visual(kind, [], title, **({"valueAxis": axis} if axis else {}))
+    doc["visual"]["query"]["queryState"] = {k: v for role, field in roles.items() for k, v in on(role, field).items()}
+    if sort:
+        doc["visual"]["query"]["sortDefinition"] = {"sort": [{"field": column(sort)["field"], "direction": "Ascending"}]}
+    return {**doc, **(filters or {})}
+
+
+def test_a_chart_that_leaves_something_out(report):
+    bars = {"Category": column("Region"), "Y": SALES}
+    without_usa = hidden("Region", "'USA'", negated=True, shown=True)
+    assert report(chart("barChart", without_usa, "Sales by region", **bars)) == {"leaves_out": ["Overview: “Sales by region” is without Region = USA"]}
+    assert not report(chart("barChart", without_usa, "Sales without USA", **bars))
+    for plumbing in ("'n/a'", "'Not defined'", "null", "'_Total'", "''"):
+        assert not report(chart("barChart", hidden("Region", plumbing, negated=True), **bars)), plumbing
+    assert not report(chart("barChart", hidden("Region", "'USA'", shown=True), **bars))  # what is left shows on the axis
+
+
+def top(count: int) -> dict:
+    query = {"Top": count, "OrderBy": [{"Direction": 2, "Expression": column("Sales", 0)["field"]}]}
+    return {"filterConfig": {"filters": [{"field": column("Region")["field"], "type": "TopN", "filter": {
+        "From": [{"Expression": {"Subquery": {"Query": {"Select": [column("Region")["field"]], **query}}}}], "Where": []}}]}}
+
+
+def test_only_the_top_few(report):
+    bars = {"Category": column("Region"), "Y": SALES}
+    assert "only_the_top" in report(chart("barChart", top(5), "Sales by region", **bars))
+    for title in ("Top 5 regions", "TopN by region", "Our 5 regions", "Largest regions"):
+        assert "only_the_top" not in report(chart("barChart", top(5), title, **bars)), title
+    assert "only_the_top" not in report(chart("card", top(1), "Region of the month", **bars))
+
+
+def test_a_logarithmic_axis(report):
+    line = {"Category": column("Date"), "Y": column("Sales", 0)}
+    assert "log_axis" in report(chart("lineChart", axis={"logAxisScale": lit("true")}, **line))
+    assert not report(chart("lineChart", axis={"logAxisScale": lit("true")}, title="Cases, logarithmic", **line))
+    assert not report(chart("lineChart", axis={"logAxisScale": lit("false")}, **line))
+
+
+def test_parts_of_a_whole_made_of_rates(report):
+    parts = {"Category": column("Region"), "Series": column("Status")}
+    assert "parts_of_rates" in report(chart("pieChart", Y=column("Price", 1), **parts))
+    assert "parts_of_rates" in report(chart("columnChart", Y=column("Margin %", 0), **parts))
+    assert "parts_of_rates" not in report(chart("clusteredColumnChart", Y=column("Margin %", 0), **parts))
+    assert "parts_of_rates" not in report(chart("pieChart", Y=column("Share %", 0), **parts))
+    assert "parts_of_rates" not in report(chart("columnChart", Y=column("Memory MB", 1), **parts))
+
+
+def test_a_slicer_nobody_can_see(tmp_path, report):
+    def slicer(**more) -> dict:
+        chosen = hidden("Device", "'Phone'")["filterConfig"]["filters"][0]["filter"]
+        return {**visual("slicer", [column("Device")], general={"filter": {"filter": chosen}}), **more}
+    assert report(slicer(isHidden=True)) == {"hidden_filter": ["Overview: only Device = Phone"]}
+    assert not report(slicer())
+    assert not report(slicer(isHidden=True), slicer())  # the same choice is in sight
+    assert not report(slicer(isHidden=True), page={"visualInteractions": [{"source": "v0", "target": "v1", "type": "NoFilter"}]})
+    folder = next(tmp_path.glob("r0/*.Report"))
+    (folder / "definition" / "bookmarks").mkdir()
+    (folder / "definition" / "bookmarks" / "b.bookmark.json").write_text('{"v0": "shown by a button"}', encoding="utf-8")
+    assert check(folder)["verdict"] == "pass"
+
+
+def test_weekdays_out_of_order(tmp_path):
+    from vqs.check import _find
+
+    def build(name: str, prop: str, sort: str | None = None) -> dict:
+        folder, model = tmp_path / name / "R.Report", tmp_path / name / "R.SemanticModel"
+        place = folder / "definition" / "pages" / "p" / "visuals" / "v"
+        place.mkdir(parents=True)
+        (place.parents[1] / "page.json").write_text('{"name": "p", "displayName": "Overview"}', encoding="utf-8")
+        (folder / "definition" / "report.json").write_text("{}", encoding="utf-8")
+        (place / "visual.json").write_text(json.dumps(chart("columnChart", sort=sort, Category=column("Weekday Name"), Y=SALES)), encoding="utf-8")
+        (model / "definition" / "tables").mkdir(parents=True)
+        (model / "definition" / "tables" / "T.tmdl").write_text(f"table T\n\n\tcolumn 'Weekday Name'\n\t\tdataType: string\n{prop}\n", encoding="utf-8")
+        return _find(folder, model)[0]
+    assert build("a", "")["calendar_order"] == ["Overview: “A clear title” lists Weekday Name"]
+    assert not build("b", "\t\tsortByColumn: 'Weekday Number'\n").get("calendar_order")
+    assert not build("c", "", sort="Weekday Number").get("calendar_order")
+
+
+@pytest.mark.parametrize("wrong", [None, 7, "x", [], {"filter": 3}, [{"properties": {"filter": {"filter": []}, "logAxisScale": 5}}]])
+def test_wrong_shapes_do_not_crash_the_new_rules(report, wrong):
+    doc = chart("slicer", Y=SALES)
+    doc["visual"]["objects"] = {"general": wrong, "valueAxis": wrong}
+    report({**doc, "isHidden": True}, {**chart("barChart", Y=SALES), "filterConfig": wrong}, page={"visualInteractions": wrong, "filterConfig": wrong})

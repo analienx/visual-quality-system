@@ -60,9 +60,14 @@ Read-only. Prints the five worst kinds of findings with places and the fix, and 
 | Finding | When it is reported |
 |---|---|
 | Readers see only part of the data and are not told | A page or the whole report is filtered, the filter is hidden from readers, and no text on the page mentions its value. Switches (true, false, small numbers, "not blank") are ignored |
+| A chart leaves something out and does not say so | A filter on the chart removes named values, and neither title nor page mentions them |
 | A visual adds up IDs, years or codes | The field's name says so and it is summed |
 | A title promises something the chart does not show | The title says "by X", the report has a field X, and nothing like it is in the chart. English titles only |
 | Bars do not start at zero | The axis start is fixed above zero |
+| Only the first or last few are shown and nothing says so | A Top N filter, without "top", "largest" or the number in the title or on the page |
+| An axis is logarithmic and nothing says so | The value axis has the setting, and no text mentions it |
+| Months or weekdays are not in calendar order | A text column such as "Weekday Name" without a sort-by column. Needs a project (`.pbip`): a `.pbix` does not show it |
+| Slices or stacked bars are averages or percentages | One such value split into parts. Shares and average sizes are left alone, because those do add up |
 | A big number is a sum of percentages or averages | Cards, KPIs and gauges only |
 | Visuals with the same title show different things | On one page, with different fields, not on top of each other |
 | A chart has no title | And no text near it either |
