@@ -8,7 +8,7 @@
 
 ### v0.12.0 — latest
 
-**Not published yet.** `vqs check` and `vqs check --ask` find what readers of a report may misunderstand, alone or with any AI. Ordinary `.pbix` files work, on the command line and in the browser. The owner accepted author-side review alone.
+**Published 24 December 2026.** `vqs check` and `vqs check --ask` find what readers of a report may misunderstand, alone or with any AI. Ordinary `.pbix` files work, on the command line and in the browser. The owner accepted author-side review alone.
 
 [Download v0.12.0](https://github.com/analienx/visual-quality-system/releases/tag/v0.12.0) · [SHA-256 checksums](https://github.com/analienx/visual-quality-system/releases/download/v0.12.0/SHA256SUMS) · [Release notes and limits](RELEASE_NOTES_v0.12.0.md)
 

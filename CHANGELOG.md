@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.12.0 - unreleased - what would readers misunderstand?
+## v0.12.0 - 2026-12-24 - what would readers misunderstand?
 
 - **VQS in the browser** (`web/`): choose a `.pbix`, read what readers may trip over, pick a look, download a new `.pbix`. The same Python code runs inside the page; nothing is uploaded.
 - **Ordinary `.pbix` files** for `restyle`, `fleet`, `learn`, `check`, `gate`, `look`, `xray` and the MCP tools. A `.pbix` in gives a new `.pbix` out, with its data model copied byte for byte. Unsafe, damaged, encrypted and older files are refused in plain words.
