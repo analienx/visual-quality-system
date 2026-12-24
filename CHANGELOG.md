@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.11.0 - 2026-12-23 - only what proved useful
+## v0.11.0 - 2026-12-24 - only what proved useful
 
 VQS now does two things: give reports a new look (`restyle`, `fleet`, `learn`, `theme`) and check whether a change did harm (`gate`, `look`, `reader`), with `xray` and `set` for the overview and exact edits. Apart from the fixes below, their results are the same as in v0.10.0.
 
