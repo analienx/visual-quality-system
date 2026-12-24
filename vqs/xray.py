@@ -35,6 +35,7 @@ from .pbir import (
     source_digest,
     source_inventory,
 )
+from .pbix import accepts_pbix
 from .source_paths import resolve_project_input
 from .visual.composition import composition_facts
 from .visual.spacing_audit import _audit_composition, _load_tmdl_measure_formats
@@ -609,6 +610,9 @@ def _check_overlaps_canvas(rects: list[tuple[str, float, float, float, float]],
     return hits
 
 
+@accepts_pbix("report", "baseline", blocked=lambda reason: {
+    "schema": SCHEMA, "tool": "vqs.xray", "verdict": "blocked", "status": "blocked", "reason": reason,
+    "limitations": list(LIMITATIONS)})
 def xray_report(
     report: str | Path,
     *,

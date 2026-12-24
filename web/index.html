@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'">
+<title>VQS report makeover</title>
+<meta name="description" content="Give a Power BI report your brand colours or dark mode, and see what its readers may misunderstand. Works on .pbix files, inside your browser. Nothing is uploaded.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <strong>VQS</strong>
+  <nav><a href="https://github.com/analienx/visual-quality-system">Source code</a> <a href="https://github.com/analienx/visual-quality-system/blob/main/docs/AI_AGENT_QUICKSTART.md">For AI agents</a></nav>
+</header>
+<main>
+  <section id="start">
+    <div>
+      <h1>Your Power BI report in your colours. Same numbers.</h1>
+      <p>Choose a .pbix file. See what readers may misunderstand, pick a new look, and download a new .pbix with all its data.</p>
+      <label id="drop" for="file"><b>Choose a .pbix file</b><span>or drop it here</span></label>
+      <input id="file" type="file" accept=".pbix">
+      <p class="small">Nothing is uploaded: the work happens in this browser, and your original file is not changed. <button id="sample" class="link">Try it with a sample report</button></p>
+    </div>
+    <div id="picture" aria-hidden="true"><img src="look-1.svg" alt=""><img src="look-2.svg" alt=""><img src="look-3.svg" alt=""></div>
+  </section>
+  <p id="status" role="status" aria-live="polite"></p>
+  <p id="error" role="alert" hidden></p>
+
+  <div id="work" hidden>
+    <section id="title"><h2 id="name" tabindex="-1"></h2><button id="other" class="link">Choose another file</button></section>
+    <section id="findings">
+      <h3 id="found"></h3>
+      <ol id="list"></ol>
+      <p class="small" id="note"></p>
+    </section>
+    <section id="look">
+      <form id="options">
+        <h3>New look</h3>
+        <fieldset id="modes"><legend>Background</legend>
+          <label><input type="radio" name="mode" value="light" id="light" checked> Light</label>
+          <label><input type="radio" name="mode" value="dark" id="dark"> Dark</label>
+        </fieldset>
+        <fieldset id="brand"><legend>Your brand colours</legend>
+          <label for="c1">Main <input type="color" id="c1" value="#0b5fff"></label>
+          <label for="c2"><input type="checkbox" id="u2" aria-label="Use a second colour"> Second <input type="color" id="c2" value="#ff7a00"></label>
+          <label for="hex">or type them <input type="text" id="hex" placeholder="#0B5FFF, #FF7A00" autocomplete="off" spellcheck="false"></label>
+        </fieldset>
+        <fieldset><legend>Or a ready-made palette</legend><div id="palettes"></div></fieldset>
+        <fieldset><legend>Or copy the look of another report</legend>
+          <label for="style" class="file">Choose a .pbix with the right look</label><input type="file" id="style" accept=".pbix">
+        </fieldset>
+      </form>
+      <div id="preview">
+        <label for="page">Page <select id="page"></select></label>
+        <div id="sketch"></div>
+        <p class="small">A sketch of your own layout in the new colours. It shows no data and is not a Power BI picture.</p>
+        <ul id="hints" class="small"></ul>
+        <button id="make" class="main">Make the new .pbix</button>
+      </div>
+    </section>
+    <section id="result" hidden>
+      <h3 id="verdict" tabindex="-1"></h3>
+      <p id="proof"></p>
+      <ul id="checks"></ul>
+      <p><a id="download" class="main" hidden>Download the new .pbix</a></p>
+      <p class="small">Open it in Power BI Desktop and look at every page before you share it. Microsoft's own file validator cannot run in a browser; the <a href="https://github.com/analienx/visual-quality-system">command line version</a> also runs that.</p>
+    </section>
+  </div>
+</main>
+<script type="module" src="page.js"></script>
+</body>
+</html>

@@ -1,0 +1,286 @@
+"""Will readers understand this report? A few findings in plain words, worst first.
+
+Reads how the report is set up, never its numbers, so it cannot tell whether figures are right. Every rule was
+kept only after reading its hits in public reports; when a rule cannot be sure, it stays silent.
+"""
+from __future__ import annotations
+
+import re
+from collections import defaultdict
+from pathlib import Path
+from typing import Any
+
+from vqs.meaning import _leaves, _visuals
+from vqs.pbix import accepts_pbix
+from vqs.restyle import _page_names
+from vqs.theme import _read_json
+from vqs.xray import _parse_pbi_num
+
+_CHART = re.compile(r"chart|pie|donut|treemap|funnel|map|scatter", re.IGNORECASE)
+_TEXT = {"textbox", "shape", "basicshape", "actionbutton"}
+_ID = re.compile(r"(?i:(?:^|[ _])(?:id|key|year|zip|postcode|day_of_\w+)$)|[a-z](?:ID|Id|Key|Year)$")
+_RATE = re.compile(r"(?i:(?:^|[ _])(?:rate|percent|percentage|pct|ratio|average|avg)$)|%|[a-z](?:Rate|Percent|Pct|Ratio|Average|Avg)$")
+_AUTO = re.compile(r"^(?:Sum|Count|Average|Min|Max|First|Last|Earliest|Latest|Count \(Distinct\)) of ")
+_RAW = re.compile(r"[A-Za-z0-9]_[A-Za-z0-9]")
+_TIME = re.compile(r"(?i)year|month|quarter|date|week|jahr|monat|datum|ano\b|año|année|mois|mes\b|period|season")
+_DEFAULT_PAGE = re.compile(r"(?i)(?:page|seite|página|pagina|strona|sida|side) ?\d+")
+_KINDS = {0: "=", 1: ">", 2: "≥", 3: "<", 4: "≤"}
+_SHOWN = 6  # places named per finding
+
+# rule: (what is wrong for the reader, how to fix it in Power BI Desktop); the order is the ranking.
+RULES = {
+    "hidden_filter": ("Readers see only part of the data and are not told",
+                      "Say it in the page title or a text box, or make the filter visible: View > Filters, eye icon on the filter."),
+    "adds_up_ids": ("A visual adds up IDs, years or codes, so its number means nothing",
+                    "In the visual's field list, open the field's menu and choose Count, Count (Distinct) or Don't summarize."),
+    "title_names_other_field": ("A title promises something the chart does not show",
+                                "Correct the title, or put the field it names into the chart."),
+    "bars_not_from_zero": ("Bars do not start at zero, so differences look bigger than they are",
+                           "Format visual > Y-axis or X-axis > Range > Minimum: 0 or Auto."),
+    "adds_up_rates": ("A big number is a sum of percentages or averages, which is rarely meaningful",
+                      "Use Average, or a measure that divides the two totals."),
+    "same_title": ("Visuals on one page have the same title but show different things",
+                   "Give each its own title that says what is different."),
+    "no_title": ("A chart has no title, and no text near it says what it shows",
+                 "Format visual > General > Title: turn it on and write what the reader should see."),
+    "technical_name": ("Readers see names from the database",
+                       "Double-click the field in the visual's field list and give it a normal name."),
+    "default_page_name": ("Page tabs still have their default name",
+                          "Double-click the tab and name what the page answers."),
+}
+
+
+def _properties(holder: Any, group: str) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    entries = holder.get(group) if isinstance(holder, dict) else None
+    for entry in entries if isinstance(entries, list) else []:
+        if isinstance(entry, dict) and isinstance(entry.get("properties"), dict) and "selector" not in entry:
+            out.update(entry["properties"])
+    return out
+
+
+def _literal(node: Any) -> str | None:
+    """A literal as text; None when absent or computed by a measure."""
+    for key in ("expr", "Literal", "Value"):
+        node = node.get(key) if isinstance(node, dict) else None
+    return node if isinstance(node, str) else None
+
+
+def _plain(value: Any) -> str:
+    text = str(value)
+    if match := re.fullmatch(r"datetime'(\d{4}-\d\d-\d\d)T[\d:.]+'", text):
+        return match[1]
+    return text[1:-1].replace("''", "'") if text[:1] == "'" == text[-1:] else re.sub(r"(?<=\d)[LDM]$", "", text)
+
+
+def _field(node: Any) -> tuple[str, str, int | None]:
+    """(kind, name, aggregation) of a field expression; empty strings when it is something else."""
+    node = node if isinstance(node, dict) else {}
+    function = None
+    if isinstance(node.get("Aggregation"), dict):
+        function = node["Aggregation"].get("Function")
+        node = node["Aggregation"].get("Expression") or {}
+    for kind, key in (("Column", "Property"), ("Measure", "Property"), ("HierarchyLevel", "Level")):
+        if isinstance(node.get(kind), dict):
+            return kind, str(node[kind].get(key) or ""), function if isinstance(function, int) else None
+    return "", "", None
+
+
+def _projections(visual: dict[str, Any]) -> list[dict[str, Any]]:
+    """[{kind, name, function, shown}] of the visual's fields."""
+    query = visual.get("query")
+    state = query.get("queryState") if isinstance(query, dict) else None
+    out = []
+    for role in state.values() if isinstance(state, dict) else []:
+        rows = role.get("projections") if isinstance(role, dict) else None
+        for row in rows if isinstance(rows, list) else []:
+            if isinstance(row, dict):
+                kind, name, function = _field(row.get("field"))
+                out.append({"kind": kind, "name": name, "function": function,
+                            "shown": str(row.get("displayName") or row.get("nativeQueryRef") or name)})
+    return out
+
+
+def _condition(node: Any, negated: bool = False) -> tuple[str, list[str], str] | None:
+    """(field, values, operator) of a simple filter condition; None when it is not simple."""
+    node = node if isinstance(node, dict) else {}
+    if isinstance(node.get("Not"), dict):
+        return _condition(node["Not"].get("Expression"), not negated)
+    if isinstance(node.get("In"), dict):
+        fields, rows = node["In"].get("Expressions"), node["In"].get("Values")
+        if not isinstance(fields, list) or len(fields) != 1 or not isinstance(rows, list):
+            return None
+        values = [_literal({"expr": row[0]}) for row in rows if isinstance(row, list) and row]
+        return (_field(fields[0])[1], [_plain(v) for v in values], "≠" if negated else "=") if all(values) else None
+    if isinstance(node.get("Comparison"), dict):
+        kind, value = node["Comparison"].get("ComparisonKind"), _literal({"expr": node["Comparison"].get("Right")})
+        if kind not in _KINDS or value is None or (negated and kind):
+            return None
+        return _field(node["Comparison"].get("Left"))[1], [_plain(value)], "≠" if negated else _KINDS[kind]
+    return None
+
+
+def _hidden_filters(doc: Any, pane_hidden: bool) -> list[tuple[str, list[str], str]]:
+    config = doc.get("filterConfig") if isinstance(doc, dict) else None
+    rows = config.get("filters") if isinstance(config, dict) else None
+    out = []
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict) or not (row.get("isHiddenInViewMode") or pane_hidden) or not isinstance(row.get("filter"), dict):
+            continue
+        where = row["filter"].get("Where")
+        found = _condition(where[0].get("Condition")) if isinstance(where, list) and len(where) == 1 and isinstance(where[0], dict) else None
+        # Flags, helper numbers and "not blank" are plumbing; readers do not miss them.
+        if found and found[0] and not all(v in ("null", "true", "false", "") or re.fullmatch(r"-?\d{1,2}", v) for v in found[1]):
+            out.append(found)
+    return out
+
+
+def _words(text: str) -> str:
+    return " ".join(re.findall(r"\w+", re.sub(r"([a-z])([A-Z])", r"\1 \2", text).replace("_", " ").casefold()))
+
+
+def _box(doc: dict[str, Any]) -> tuple[float, float, float, float] | None:
+    pos = doc.get("position") if isinstance(doc.get("position"), dict) else {}
+    values = [pos.get(k) for k in ("x", "y", "width", "height")]
+    return tuple(values) if all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in values) else None
+
+
+def _near(a: tuple | None, b: tuple | None, gap: float = 0) -> bool:
+    return bool(a and b and a[0] < b[0] + b[2] and b[0] < a[0] + a[2] and a[1] < b[1] + b[3] + gap and b[1] < a[1] + a[3] + gap)
+
+
+@accepts_pbix("report", blocked=lambda reason: {"tool": "vqs.check", "verdict": "blocked", "reason": reason})
+def check(report: str | Path) -> dict[str, Any]:
+    """Findings of one report, worst first; each names the places and the fix."""
+    from vqs.source_paths import resolve_project_input
+
+    try:
+        folder = Path(resolve_project_input(str(report))[0])
+        found, pages = _find(folder)
+    except FileNotFoundError as exc:
+        return {"tool": "vqs.check", "verdict": "blocked", "reason": f"the report is incomplete, {Path(str(exc.filename)).name} is missing"}
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        return {"tool": "vqs.check", "verdict": "blocked", "reason": f"this report cannot be read: {exc}"}
+    findings = [{"rule": rule, "problem": RULES[rule][0], "count": len(found[rule]), "where": found[rule][:_SHOWN], "fix": RULES[rule][1]}
+                for rule in RULES if found.get(rule)]
+    return {"tool": "vqs.check", "verdict": "needs_review" if findings else "pass", "report": str(report), "pages": pages,
+            "findings": findings,
+            "note": "VQS reads how the report is set up, not its numbers: it cannot tell whether the figures are right."}
+
+
+def _find(folder: Path) -> tuple[dict[str, list[str]], int]:
+    found: dict[str, list[str]] = defaultdict(list)
+    names, pages = _page_names(folder), {}
+    for file in sorted((folder / "definition" / "pages").glob("*/page.json")):
+        doc = _read_json(file)
+        if not isinstance(doc, dict):
+            raise ValueError(f"malformed page.json: {file.parent.name}")  # noqa: TRY004 - blocks as unreadable
+        if doc.get("visibility") != "HiddenInViewMode" and doc.get("type") not in ("Tooltip", "Drillthrough"):
+            pages[file.parent.name] = doc
+    if not pages:
+        raise ValueError("no visible page")
+    by_page: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for (page, _), doc in _visuals(folder).items():
+        if page in pages and not doc.get("isHidden"):
+            by_page[page].append(_facts(doc))
+    known = {_words(f["name"]) for rows in by_page.values() for v in rows for f in v["fields"] if len(f["name"]) > 3}
+    root = _read_json(folder / "definition" / "report.json")
+    pane = _properties(root.get("objects") if isinstance(root, dict) else None, "outspacePane")
+    pane_hidden = _literal(pane.get("visible")) == "false"
+    everything = " ".join([*names.values(), *(v["text"] for rows in by_page.values() for v in rows)]).casefold()
+    _filters(found, "All pages", _hidden_filters(root, pane_hidden), everything)
+    for page, doc in pages.items():
+        rows, name = by_page[page], names.get(page, page)
+        _filters(found, name, _hidden_filters(doc, pane_hidden), " ".join([name, *(v["text"] for v in rows)]).casefold())
+        if len(pages) > 1 and _DEFAULT_PAGE.fullmatch(name.strip()):
+            found["default_page_name"].append(name)
+        _titles(found, name, rows)
+        for visual in rows:
+            _visual(found, name, visual, rows, known)
+    return {rule: list(dict.fromkeys(places)) for rule, places in found.items()}, len(pages)
+
+
+def _facts(doc: dict[str, Any]) -> dict[str, Any]:
+    visual = doc.get("visual") if isinstance(doc.get("visual"), dict) else {}
+    kind, container = str(visual.get("visualType") or ""), visual.get("visualContainerObjects")
+    title = _properties(container, "title")
+    off, text = _literal(title.get("show")) == "false", _plain(_literal(title.get("text")) or "").strip()
+    fields = _projections(visual)
+    body = " ".join(_plain(value) for path, value in _leaves(visual.get("objects"))  # text boxes, shapes and buttons
+                    if isinstance(value, str) and ("textRuns" in path or ("text" in path and path[-1] == "Value")))
+    label = text or " by ".join(dict.fromkeys(f["shown"] for f in reversed(fields[:2]))) or kind
+    return {"kind": kind, "off": off, "title": "" if off else text, "computed": "text" in title and not text,
+            "fields": fields, "box": _box(doc), "text": f"{'' if off else text} {body}", "label": label[:70],
+            "objects": visual.get("objects")}
+
+
+def _filters(found: dict[str, list[str]], place: str, filters: list[tuple[str, list[str], str]], told: str) -> None:
+    rows = []
+    for field, values, operator in filters:
+        if any(v.casefold() in told for v in values):
+            continue  # the page says so itself
+        listed = ", ".join(values[:3]) + (f" and {len(values) - 3} more" if len(values) > 3 else "")
+        sign = "without {} =" if operator == "≠" else f"only {{}} {operator}"
+        rows.append((not _TIME.search(field), f"{place}: {sign.format(field)} {listed}"))
+    found["hidden_filter"] += [text for _, text in sorted(rows, key=lambda r: r[0])]
+
+
+def _titles(found: dict[str, list[str]], name: str, rows: list[dict[str, Any]]) -> None:
+    groups = defaultdict(list)
+    for visual in rows:
+        if visual["title"] and visual["fields"]:
+            groups[visual["title"]].append(visual)
+    for title, same in groups.items():
+        # Visuals on top of each other are switched by a button; the same fields in another form are a choice.
+        apart = [v for i, v in enumerate(same) if not any(_near(v["box"], o["box"]) for o in same[:i])]
+        if len(apart) > 1 and len({tuple(sorted(f["name"] for f in v["fields"])) for v in apart}) > 1:
+            found["same_title"].append(f"{name}: {len(apart)} × “{title}”")
+
+
+def _visual(found: dict[str, list[str]], name: str, visual: dict[str, Any], rows: list[dict[str, Any]], known: set[str]) -> None:
+    kind, fields, place = visual["kind"], visual["fields"], f"{name}: “{visual['label']}”"
+    if not fields or "slicer" in kind.casefold():
+        return
+    chart = bool(_CHART.search(kind))
+    for field in fields:
+        if field["kind"] == "Column" and field["function"] == 0:
+            if _ID.search(field["name"]):
+                found["adds_up_ids"].append(f"{place} adds up {field['name']}")
+            elif _RATE.search(field["name"]) and re.search("card|kpi|gauge", kind, re.IGNORECASE):  # one total, no parts
+                found["adds_up_rates"].append(f"{place} adds up {field['name']}")
+    if chart and visual["title"]:
+        after = re.search(r"\b(?:by|per)\s+(.+)$", visual["title"], re.IGNORECASE)
+        promised, own = _words(after[1]) if after else "", [_words(f"{f['name']} {f['shown']}") for f in fields]
+        # Only when the title names a field that this report has elsewhere, and nothing in the chart resembles it.
+        stems = {w[:5] for w in promised.split()}
+        if promised and promised in known and not any(stems & {w[:5] for w in o.split()} for o in own):
+            found["title_names_other_field"].append(f"{place} shows {', '.join(f['shown'] for f in fields[:3])}")
+    if chart and visual["off"] and not any(
+            v is not visual and (v["kind"].casefold() in _TEXT or v["title"]) and _near(visual["box"], v["box"], 60) for v in rows):
+        found["no_title"].append(place)
+    start = _parse_pbi_num(_literal(_properties(visual["objects"], "valueAxis").get("start")))
+    if start and start > 0 and re.search(r"bar|column", kind, re.IGNORECASE) and "line" not in kind.casefold():
+        found["bars_not_from_zero"].append(f"{place} starts at {start:g}")
+    # A chart without a title of its own shows its field names as the title; a table always shows them.
+    if re.search(r"table|pivot|card", kind, re.IGNORECASE) or not (visual["title"] or visual["computed"] or visual["off"]):
+        raw = [f["shown"] for f in fields if _RAW.search(f["shown"]) or _AUTO.search(f["shown"])]
+        if raw:
+            found["technical_name"].append(f"{name}: " + ", ".join(dict.fromkeys(raw[:3])))
+
+
+def render_text(result: dict[str, Any], limit: int = 5) -> str:
+    if result["verdict"] == "blocked":
+        return f"blocked: {result['reason']}"
+    rows = result["findings"]
+    lines = [f"{Path(result['report']).name}: {result['pages']} page{'s' * (result['pages'] > 1)}, "
+             + (f"{len(rows)} thing{'s' * (len(rows) > 1)} readers may trip over" + (f", the worst {limit} first" if len(rows) > limit else "")
+                if rows else "nothing found that would confuse readers")]
+    for n, row in enumerate(rows[:limit], 1):
+        lines += ["", f"{n}. {row['problem']}" + (f" ({row['count']} places)" if row["count"] > 1 else "")]
+        lines += [f"   - {place}" for place in row["where"]]
+        if row["count"] > len(row["where"]):
+            lines.append(f"   - and {row['count'] - len(row['where'])} more")
+        lines.append(f"   Fix: {row['fix']}")
+    if len(rows) > limit:
+        lines += ["", "Also: " + "; ".join(r["problem"].lower() for r in rows[limit:])]
+    return "\n".join([*lines, "", result["note"]])

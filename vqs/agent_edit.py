@@ -19,10 +19,13 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
+from vqs.pbix import accepts_pbix
 from vqs.powerbi.author import mscli
 
 GUIDE = """\
 VQS quick path for Power BI report formatting (PBIR); REPORT = the .pbip or *.Report folder.
+restyle, check, gate, look and xray also take a .pbix; restyle then writes a new .pbix with its data.
+Will readers understand it (hidden filters, wrong titles, meaningless sums)? vqs check REPORT
 vqs set edits REPORT in place: run it on a working copy or a committed project, never the only original.
 1. vqs xray REPORT --brief : every visual (id, type, box, title, fields, current formatting) + findings.
 2. vqs set REPORT --apply all --dry-run : the exact edits VQS makes for findings marked AUTO (cross-page
@@ -576,6 +579,7 @@ def brief(report: str | Path, limit: int = 30, pages: list[str] | None = None) -
     return brief_result(report, limit, pages)[0]
 
 
+@accepts_pbix("report")
 def brief_result(report: str | Path, limit: int = 30, pages: list[str] | None = None) -> tuple[str, str]:
     """(text, xray verdict of the whole report). One short read: every visual (id, type, box, title, fields, formatting) and the findings.
 

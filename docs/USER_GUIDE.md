@@ -4,6 +4,16 @@ VQS makes Power BI reports look better and more consistent, and checks that noth
 
 **On this page:** [Is it for you?](#is-it-for-you) · [Install](#start-with-the-published-release) · [Pick a job](#pick-a-job) · [Large reports](#large-reports) · [Read the results](#read-the-results) · [When something goes wrong](#when-something-goes-wrong) · [Privacy](#privacy)
 
+## The quickest way: in your browser
+
+[Open VQS](https://analienx.github.io/visual-quality-system/), choose a `.pbix`, and you get:
+
+1. **What readers may trip over**, in plain words, with the fix in Power BI.
+2. **A new look:** your brand colours, a ready-made palette or the look of another report, light or dark, sketched on your own layout.
+3. **A new `.pbix`** with all its data, compared with the original before you download it.
+
+The page runs VQS inside the browser. Your report is not uploaded, and the original is not changed. A 700 MB file took about a minute. Open the new file in Power BI Desktop and look at every page before you share it. The rest of this guide is for the command line, which can do more: many reports at once, pictures, pull requests and exact edits.
+
 ## Is it for you?
 
 | Your situation | Use VQS? |
@@ -15,7 +25,7 @@ VQS makes Power BI reports look better and more consistent, and checks that noth
 | One small report with few custom colours | Power BI's own theme switch may be enough |
 | You want a better story, other charts or a new layout | **No.** VQS does not judge taste and does not move visuals for you |
 
-Your report must be saved as a Power BI project (`.pbip`) in the enhanced report format (PBIR): in Power BI Desktop use **File > Save as > Power BI project**. A plain `.pbix` file does not work.
+**Files:** `restyle`, `fleet`, `check`, `gate`, `look`, `learn` and `xray` take ordinary `.pbix` files and Power BI projects (`.pbip` with PBIR files). `set` and `theme` need a project: in Power BI Desktop use **File > Save as > Power BI project**. A `.pbix` saved by an older Power BI must be opened and saved once in a current one. A `.pbix` that is encrypted (some sensitivity labels do that) cannot be read.
 
 <a id="setup"></a>
 
@@ -26,8 +36,8 @@ Your report must be saved as a Power BI project (`.pbip`) in the enhanced report
 3. In that folder, check the download, then install it and Microsoft's report validator:
 
 ```bash
-python -c "import hashlib; from pathlib import Path; print(hashlib.sha256(Path('visual_quality_system-0.11.0-py3-none-any.whl').read_bytes()).hexdigest())"
-python -m pip install ./visual_quality_system-0.11.0-py3-none-any.whl
+python -c "import hashlib; from pathlib import Path; print(hashlib.sha256(Path('visual_quality_system-0.12.0-py3-none-any.whl').read_bytes()).hexdigest())"
+python -m pip install ./visual_quality_system-0.12.0-py3-none-any.whl
 npm install --global @microsoft/powerbi-report-authoring-cli@0.5.0
 vqs doctor
 ```
@@ -47,7 +57,7 @@ vqs restyle "Sales.pbip" --brand "#0B5FFF,#FF7A00" --mode dark --out "C:/Work/da
 vqs restyle "Sales.pbip" --style "Best.pbip" --out "C:/Work/like-best"
 ```
 
-You get a **copy**. The original is never changed. Read three lines of the output:
+You get a **copy**: a project gives a project, a `.pbix` gives a new `.pbix` with its data. The original is never changed. Read three lines of the output:
 
 - `Custom colours left unchanged`: `0` means everything was covered.
 - `CHECK in Desktop`: places a person should look at, for example a reversed colour scale.
@@ -55,7 +65,15 @@ You get a **copy**. The original is never changed. Read three lines of the outpu
 
 Red, amber and green keep their meaning, and unreadable text colours are corrected. `--style` copies colours and theme fonts, not sizes, borders or layout.
 
-### 2. Make pages consistent
+### 2. See what readers may misunderstand
+
+```bash
+vqs check "Sales.pbix"
+```
+
+The worst findings come first, each with the places and the fix in Power BI. For example: a page shows only 2014 and nobody is told, a title says "by Product Category" but the chart shows continents, a big number adds up customer IDs. VQS reads how the report is set up, not its numbers, so it cannot say whether the figures are right. `0` nothing found, `1` findings, `2` could not be read. [All rules](CLI.md#check-what-readers-may-misunderstand-vqs-check)
+
+### 3. Make pages consistent
 
 ```bash
 vqs xray "Sales.pbip"                              # what differs between pages
@@ -67,7 +85,7 @@ vqs set "copy/Sales.pbip" --apply all              # make them
 
 Differences in position and size are reported but not changed.
 
-### 3. Check what a change did
+### 4. Check what a change did
 
 ```bash
 vqs gate "changed/Sales.pbip" --baseline "original/Sales.pbip" --style-only
@@ -76,7 +94,7 @@ vqs look "changed/Sales.pbip" --baseline "original/Sales.pbip"
 
 `gate` compares files: it fails on new inconsistencies, lost or unreadable warning colours, colours that contradict the page's text and, with `--style-only`, on changed fields, filters, sorting or model. `look` (Windows, Power BI Desktop) makes pictures of the changed pages, before and after, plus a `look.html` that shows them side by side. **Use both:** the gate cannot see how a page renders.
 
-### 4. Restyle many reports
+### 5. Restyle many reports
 
 ```bash
 vqs learn "Best.pbip" --out house-style.json       # once; review it and keep it in Git
@@ -85,7 +103,7 @@ vqs fleet "C:/Reports" --style house-style.json --out "C:/Work/restyled"
 
 `fleet` makes one checked copy per report and lists only those that need a person. `fleet.json` in the output folder has all of them.
 
-### 5. Guard pull requests
+### 6. Guard pull requests
 
 ```bash
 vqs gate head/Sales.pbip --baseline base/Sales.pbip --github
@@ -127,7 +145,9 @@ A pass is not an approval. VQS compares files and rules; whether the report is g
 
 | Message or problem | Reason and fix |
 |---|---|
-| `report must be an existing .pbip ...` | Wrong path, or a `.pbix`. Save as a Power BI project first |
+| `report must be an existing .pbip ...` | Wrong path |
+| `stored in an older format` | Open the `.pbix` in a current Power BI Desktop, save it and try again |
+| `waits at its sign-in window` | Power BI Desktop is not signed in. Sign in once, then repeat |
 | `not validated` | Microsoft's validator is missing, or its schema site cannot be reached (offline, or it refuses after very many requests). `vqs set` writes nothing. Run `vqs doctor`, wait, then repeat |
 | `has not published the file schemas` | Your Power BI is newer than Microsoft's public schemas. All other checks ran |
 | `version_missing` or `model is missing` | The project is incomplete. Open it in Power BI Desktop and save it again |
@@ -143,7 +163,7 @@ Still stuck? [Open an issue](https://github.com/analienx/visual-quality-system/i
 
 ## Privacy
 
-VQS sends nothing anywhere, except that Microsoft's validator may download its public schemas. Pictures from `vqs look` and files under `%LOCALAPPDATA%\VQS` can show business data: do not commit them and do not attach them to public issues. An AI agent that reads your report or its pictures sends them to its provider. Cloud submission of data or images requires explicit owner approval and must follow the applicable organization data-handling and privacy policies.
+VQS sends nothing anywhere, also not from the web page, except that Microsoft's validator may download its public schemas. Pictures from `vqs look` and files under `%LOCALAPPDATA%\VQS` can show business data: do not commit them and do not attach them to public issues. An AI agent that reads your report or its pictures sends them to its provider. Cloud submission of data or images requires explicit owner approval and must follow the applicable organization data-handling and privacy policies.
 
 ## More
 

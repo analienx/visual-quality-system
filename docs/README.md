@@ -1,6 +1,6 @@
 # VQS documentation
 
-The **latest release (v0.11.0)** restyles, checks and guards Power BI reports of any size. [Release notes](RELEASE_NOTES_v0.11.0.md) · [Release history](RELEASES.md) · [Download](https://github.com/analienx/visual-quality-system/releases/tag/v0.11.0) · [SHA-256 checksums](https://github.com/analienx/visual-quality-system/releases/download/v0.11.0/SHA256SUMS)
+The **latest release (v0.12.0)** restyles, checks and guards Power BI reports of any size, in the browser or on the command line. [Release notes](RELEASE_NOTES_v0.12.0.md) · [Release history](RELEASES.md) · [Download](https://github.com/analienx/visual-quality-system/releases/tag/v0.12.0) · [SHA-256 checksums](https://github.com/analienx/visual-quality-system/releases/download/v0.12.0/SHA256SUMS)
 
 <a id="start-here"></a>
 <a id="the-everyday-loop"></a>
@@ -9,6 +9,7 @@ The **latest release (v0.11.0)** restyles, checks and guards Power BI reports of
 
 | I want to | Read |
 |---|---|
+| Try it without installing anything | [VQS in your browser](https://analienx.github.io/visual-quality-system/) |
 | Install it and do a first job | [User guide](USER_GUIDE.md) |
 | Let my AI agent do it | [AI agent setup and prompts](AI_AGENT_QUICKSTART.md) |
 | Work with a very large report or many reports | [Large reports](USER_GUIDE.md#large-reports) |

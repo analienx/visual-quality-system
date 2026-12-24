@@ -24,6 +24,7 @@ from vqs.colours import readable_on as _readable_on
 from vqs.colours import rgb as _rgb
 from vqs.colours import to_hex as _hex
 from vqs.pbir import read_report_files
+from vqs.pbix import is_pbix, pack, unpack
 from vqs.powerbi.author import mscli
 from vqs.series_readability import MATRICES, categorical_series_findings, distance
 from vqs.theme import (
@@ -612,8 +613,22 @@ def request(report: str | Path, *, palette: str | None = None, brand: str | None
             style: str | Path | None = None, out: Path | None = None) -> dict[str, Any]:
     """Restyle from plain options (CLI, MCP, fleet); raises ThemeError and friends when refused."""
     colours, mode, label, adjusted, notes = resolve_palette(palette, brand, mode, style)
-    return restyle(report, colours, mode, out if out is not None else default_out(), label,
-                   adjusted=adjusted, notes=notes)
+    out = Path(out) if out is not None else default_out()
+    if not is_pbix(report):
+        return restyle(report, colours, mode, out, label, adjusted=adjusted, notes=notes)
+    target = out if is_pbix(out) else out / f"{Path(report).stem} {mode}.pbix"
+    if target.exists():
+        raise ThemeError(f"{target} already exists")
+    with tempfile.TemporaryDirectory(prefix="vqs-", ignore_cleanup_errors=True) as tmp:
+        root = Path(tmp).resolve()
+        result = restyle(unpack(report, root / "original"), colours, mode, root / "copy", label,
+                         adjusted=adjusted, notes=notes)
+        if result["integrity"] == "pass":
+            pack(report, resolve_report_dir(root / "copy"), target)
+        else:
+            target = "not written"
+    return {**result, "copy": str(target), "open": str(target),
+            "originalUnmodifiedProof": "the .pbix was only read; its data model was copied byte for byte"}
 
 
 def cli(args) -> int:

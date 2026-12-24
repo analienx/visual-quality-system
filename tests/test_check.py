@@ -1,0 +1,113 @@
+"""`vqs check`: every rule fires on its case, and stays silent on the look-alike next to it."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from vqs.check import RULES, check, render_text
+
+
+def lit(value: str) -> dict:
+    return {"expr": {"Literal": {"Value": value}}}
+
+
+def column(name: str, function: int | None = None, shown: str | None = None) -> dict:
+    field = {"Column": {"Expression": {"SourceRef": {"Entity": "T"}}, "Property": name}}
+    if function is not None:
+        field = {"Aggregation": {"Expression": field, "Function": function}}
+    return {"field": field, "queryRef": f"T.{name}", "nativeQueryRef": shown or name}
+
+
+def visual(kind: str = "barChart", fields=(), title: str | None = "A clear title", x: int = 0, y: int = 0, **objects) -> dict:
+    container = {} if title is None else {"title": [{"properties": {"show": lit("true"), "text": lit(f"'{title}'")}}]}
+    if title == "":
+        container = {"title": [{"properties": {"show": lit("false")}}]}
+    return {"position": {"x": x, "y": y, "z": 0, "width": 200, "height": 200},
+            "visual": {"visualType": kind, "query": {"queryState": {"Y": {"projections": list(fields)}}},
+                       "objects": {k: [{"properties": v}] for k, v in objects.items()}, "visualContainerObjects": container}}
+
+
+def hidden(name: str, *values: str, negated: bool = False, shown: bool = False) -> dict:
+    condition = {"In": {"Expressions": [column(name)["field"]], "Values": [[{"Literal": {"Value": v}}] for v in values]}}
+    return {"filterConfig": {"filters": [{"field": column(name)["field"], "isHiddenInViewMode": not shown, "filter": {
+        "Version": 2, "Where": [{"Condition": {"Not": {"Expression": condition}} if negated else condition}]}}]}}
+
+
+@pytest.fixture
+def report(tmp_path):
+    def build(*visuals: dict, page: dict | None = None, name: str = "Overview", root: dict | None = None, more: tuple[str, ...] = ()) -> dict:
+        folder = tmp_path / f"r{len(list(tmp_path.iterdir()))}" / "R.Report"
+        base = folder / "definition"
+        for n, title in enumerate((name, *more)):
+            (base / "pages" / f"p{n}").mkdir(parents=True)
+            (base / "pages" / f"p{n}" / "page.json").write_text(json.dumps(
+                {"name": f"p{n}", "displayName": title, "width": 1280, "height": 720, **((page or {}) if n == 0 else {})}), encoding="utf-8")
+        (base / "report.json").write_text(json.dumps(root or {}), encoding="utf-8")
+        for n, doc in enumerate(visuals):
+            place = base / "pages" / "p0" / "visuals" / f"v{n}"
+            place.mkdir(parents=True)
+            (place / "visual.json").write_text(json.dumps({"name": f"v{n}", **doc}), encoding="utf-8")
+        result = check(folder)
+        assert result["verdict"] != "blocked", result
+        return {f["rule"]: f["where"] for f in result["findings"]}
+    return build
+
+
+SALES = column("Sales")
+
+
+def test_hidden_filters(report):
+    assert report(page=hidden("Year", "2014L")) == {"hidden_filter": ["Overview: only Year = 2014"]}
+    assert report(root=hidden("Month", "'Dec'", negated=True)) == {"hidden_filter": ["All pages: without Month = Dec"]}
+    pane = {"objects": {"outspacePane": [{"properties": {"visible": lit("false")}}]}}
+    assert "hidden_filter" in report(page=hidden("Year", "2014L", shown=True), root=pane)
+    assert report(page=hidden("Year", "2014L", shown=True)) == {}  # readers can see it
+    assert report(page=hidden("Year", "2014L"), name="Results 2014") == {}  # the page says it
+    note = {"position": {}, "visual": {"visualType": "textbox", "objects": {"general": [{"properties": {"paragraphs": [
+        {"textRuns": [{"value": "Figures for the year "}, {"value": "2014 only"}]}]}}]}}}
+    assert report(note, page=hidden("Year", "2014L")) == {}
+    assert report(page=hidden("Is Current", "true")) == {} and report(page=hidden("Name", "null", negated=True)) == {}
+
+
+def test_numbers_that_mean_nothing(report):
+    assert report(visual("card", [column("Customer ID", 0)])) == {"adds_up_ids": ["Overview: “A clear title” adds up Customer ID"]}
+    assert report(visual("card", [column("Customer ID", 5)])) == {} and report(visual("card", [column("Paid", 0)])) == {}
+    assert "adds_up_rates" in report(visual("card", [column("Margin %", 0)]))
+    assert report(visual("barChart", [column("Margin %", 0)])) == {}  # one bar per category can be fine
+    assert "bars_not_from_zero" in report(visual("columnChart", [SALES], valueAxis={"start": lit("80D")}))
+    assert report(visual("columnChart", [SALES], valueAxis={"start": lit("0D")})) == {}
+    assert report(visual("lineChart", [SALES], valueAxis={"start": lit("80D")})) == {}
+
+
+def test_titles(report):
+    region, product = column("Region"), column("Product Category")
+    wrong = visual("barChart", [region, SALES], "Sales by Product Category")
+    assert "title_names_other_field" in report(wrong, visual("barChart", [product, SALES], "Range", x=300))
+    assert report(wrong) == {}  # nothing in the report is called that, so it may just be another word
+    assert report(visual("barChart", [column("Product Category Name"), SALES], "Sales by Product Category"), visual("table", [product], "x", x=300)) == {}
+    twins = [visual("barChart", [region], "Sales"), visual("barChart", [product], "Sales", x=300)]
+    assert report(*twins) == {"same_title": ["Overview: 2 × “Sales”"]}
+    twins[1]["position"]["x"] = 0
+    assert report(*twins) == {}  # one on top of the other: a button switches them
+    assert "no_title" in report(visual("pieChart", [SALES], ""))
+    assert report(visual("pieChart", [SALES], "", y=40), {"position": {"x": 0, "y": 0, "width": 200, "height": 35},
+                                                         "visual": {"visualType": "textbox"}}) == {}
+
+
+def test_names(report):
+    assert report(visual("tableEx", [column("cust_nm")])) == {"technical_name": ["Overview: cust_nm"]}
+    assert "technical_name" in report(visual("barChart", [column("Qty", 0, "Sum of Qty")], None))
+    assert report(visual("barChart", [column("cust_nm")], "Customers")) == {}
+    assert report(name="Page 1", more=("Details",)) == {"default_page_name": ["Page 1"]}
+    assert report(name="Page 1") == {}
+
+
+def test_the_text_is_for_people_and_ranked(tmp_path):
+    rows = [{"rule": r, "problem": RULES[r][0], "count": 9, "where": ["Page: x"], "fix": RULES[r][1]} for r in RULES]
+    text = render_text({"verdict": "needs_review", "report": "a/Sales.pbix", "pages": 2, "findings": rows, "note": "n"})
+    assert text.startswith("Sales.pbix: 2 pages, 9 things readers may trip over, the worst 5 first\n\n1. Readers see only part")
+    assert "and 8 more" in text and "\nAlso: " in text and not any(rule in text for rule in RULES if "_" in rule)
+    (tmp_path / "R.Report" / "definition" / "pages").mkdir(parents=True)
+    assert check(tmp_path / "R.Report")["verdict"] == "blocked" and check(Path("nowhere"))["verdict"] == "blocked"

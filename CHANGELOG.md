@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.12.0 - unreleased - no installation needed
+
+- **VQS in the browser** (`web/`): choose a `.pbix`, read what readers may trip over, pick a look, download a new `.pbix`. The same Python code runs inside the page; nothing is uploaded.
+- **Ordinary `.pbix` files** for `restyle`, `fleet`, `learn`, `check`, `gate`, `look`, `xray` and the MCP tools. A `.pbix` in gives a new `.pbix` out, with its data model copied byte for byte. Unsafe, damaged, encrypted and older files are refused in plain words.
+- **New `vqs check`** and MCP tool `vqs_check`: what readers may misunderstand, worst first, with the fix. The old `check` command, removed in v0.11.0, did something else.
+- `vqs look` says so when Power BI Desktop waits at its sign-in window.
+- The sketch in `--gallery` shows readable chart names.
+
 ## v0.11.0 - 2026-12-24 - only what proved useful
 
 VQS now does two things: give reports a new look (`restyle`, `fleet`, `learn`, `theme`) and check whether a change did harm (`gate`, `look`, `reader`), with `xray` and `set` for the overview and exact edits. Apart from the fixes below, their results are the same as in v0.10.0.

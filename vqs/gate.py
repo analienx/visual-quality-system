@@ -32,6 +32,7 @@ from typing import Any
 
 from vqs import __version__
 from vqs.config import SCHEMA_VERSION, policy_sha256
+from vqs.pbix import accepts_pbix
 
 BASELINE_SCHEMA = "vqs.gate-baseline/3"
 LEGACY_BASELINE_SCHEMA = "vqs.gate-baseline/1"
@@ -651,6 +652,8 @@ def github_annotations(result: dict[str, Any], root: Path) -> list[str]:
     return lines
 
 
+@accepts_pbix("head", "baseline", "style",
+              blocked=lambda reason: {"tool": "vqs.gate", "verdict": "blocked", "reason": reason})
 def run(head: str, *, baseline: Path | None = None, model: str | None = None,
         decisions: Any = None, config: dict[str, Any] | None = None,
         style_only: bool = False, style: str | Path | None = None) -> dict[str, Any]:
@@ -743,7 +746,7 @@ def run(head: str, *, baseline: Path | None = None, model: str | None = None,
             "baseline": (base_eval or {}).get("report"),
             "meaning": meaning,
             **({"model": "not checked: both reports name the same online model"} if same_online else
-               {"model": "compared as a whole file: VQS does not read the older model.bim format"} if unread else {}),
+               {"model": "compared as a whole: VQS does not read inside a .pbix or model.bim data model"} if unread else {}),
             "head_verdict": head_eval["verdict"],
             "counts": {key: len(result[key]) for key in
                        ("new", "unchanged", "waived", "fixed")},

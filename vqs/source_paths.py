@@ -43,6 +43,9 @@ def resolve_project_input(report: str, model: str | None = None) -> tuple[str, s
         if len(candidates) != 1:
             raise ValueError(f"project root has {len(candidates)} report folders; provide a *.Report path")
         selected = candidates[0]
+    elif raw.suffix.lower() == ".pbix":
+        raise ValueError("this works on Power BI projects only: open the .pbix in Power BI Desktop and use "
+                         "File > Save as > Power BI project (.pbip)")
     else:
         raise ValueError(f"report must be an existing .pbip, *.Report or project root: {raw}")
     if model:

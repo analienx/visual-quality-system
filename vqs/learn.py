@@ -7,6 +7,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
+from vqs.pbix import accepts_pbix
 from vqs.theme import (
     _CONTRAST_PAIRS,
     BUILTIN_PALETTES,
@@ -56,6 +57,7 @@ def _base_series(report_dir: Path) -> list[Any]:
     return []
 
 
+@accepts_pbix("report")
 def learn(report: str | Path) -> dict[str, Any]:
     from vqs.restyle import _BLACK, _INK, _PAPER, _mix, _readable_on, brand_palette
 
@@ -133,6 +135,7 @@ def learn(report: str | Path) -> dict[str, Any]:
             "colours": sorted({*seen, *(v for v in palette.values() if isinstance(v, str)), *palette["dataColors"]})}
 
 
+@accepts_pbix("path")
 def load_style(path: str | Path) -> dict[str, Any]:
     """A style file, checked because it may have been edited by hand; or a report to take the style from."""
     if Path(path).is_dir() or Path(path).suffix.casefold() == ".pbip":
