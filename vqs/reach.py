@@ -206,6 +206,7 @@ def _places(report: Path) -> dict[tuple[str | None, str | None], set[str]]:
     for place, doc in docs.items():
         texts = [value for _, value in _leaves(doc) if isinstance(value, str)]
         out[place] = {text.casefold() for text in texts}.union(*(_refs(text) for text in texts if "[" in text))  # a calculation made in a visual names formulas too
+        out[place] |= {part[1] for text in texts if (part := re.fullmatch(r"_(.+) (?:goal|status|trend)", text.casefold()))}  # hidden measures of a KPI
         if "qnavisual" in out[place]:  # its question can name any formula
             out[place].add("\0any")
     return out

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.test_check import by_measure, column, hidden, lit, visual
+from tests.test_check import by_measure, hidden, lit, visual
 from tests.test_reach import EVERY, _shot, change, number, of, own_formulas, pages, pair, reached, report  # noqa: F401 - fixtures
 from tests.test_trail import add, show
 from vqs import gate, look, reach, trail
@@ -272,5 +272,15 @@ def test_m6_only_addresses_and_paths_are_left_out(text, kept):
     assert (trail._private(text) == text) is kept and ("x\\" not in trail._private(text))
 
 
-def test_the_helpers_stay_used():
-    assert column and own_formulas
+def test_goal_status_and_trend_of_a_kpi(pair):  # noqa: F811
+    """They are formulas of their own, under names Power BI makes up; found while the reader was mended."""
+    for folder in pair:
+        change(folder, "\tmeasure Orders =", "\tmeasure Won = 1\n\t\tformatString: 0\n\n\t\tkpi\n\t\t\ttargetExpression = [Orders] + 1\n\t\t\tstatusExpression =\n\t\t\t\t\tVAR a = [Net Sales]\n\t\t\t\t\tRETURN a\n\n\tmeasure Orders =")
+        show(folder, "Orders", visual("card", [number("_Won Status")], title="Only the status"))
+    text = trail.about(pair[0], ["_Won Status"])
+    assert "_Won Status = VAR a = [Net Sales] RETURN a" in text and "Net Sales = CALCULATE" in text and "Orders =" not in text
+    assert "“Only the status”" in trail.about(pair[0], ["Net Sales"])
+    assert "_Won Goal" not in trail.about(pair[0], ["Won"]).split("TABLES")[0]
+    change(pair[1], "VAR a = [Net Sales]", "VAR a = [Net Sales] * 2")
+    pages_, every = reached(*pair)
+    assert every is None and len(pages_) == 1

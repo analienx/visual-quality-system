@@ -26,6 +26,7 @@ _ORIGINS = (("Excel.Workbook", "an Excel file"), ("Csv.Document", "a text file")
 _LONG = 4000
 _CUT = "\n(CUT HERE, the answer is too long: ask for fewer names, or for one page)"
 _SPAN = re.compile(r""""(?:[^"]|"")*"|'(?:[^'\n]|'')*'|\[[^\]\n]*\]""")
+_KPI = {"targetExpression": "Goal", "statusExpression": "Status", "trendExpression": "Trend"}
 _PERIODS = {"day", "month", "quarter", "year"}  # words of DATEADD and the like
 _PROPERTY = re.compile(r"(?:formatString|dataType|sortByColumn|summarizeBy|sourceColumn|dataCategory|encodingHint|ordinal|variation|extendedProperty|isHidden|"
                        r"isKey|isUnique|isNullable|isDataTypeInferred|isNameInferred|isDefaultLabel|isDefaultImage|isAvailableInMdx|defaultHierarchy)\b")
@@ -45,7 +46,7 @@ def _dax(value: str, body: list[str]) -> str:
 
 
 def _empty() -> dict[str, Any]:
-    return {"functions": {}, "tables": {}, "links": [], "roles": {}, "unseen": {}, "queries": {}}
+    return {"functions": {}, "tables": {}, "links": [], "roles": {}, "unseen": {}, "queries": {}, "kpis": {}}
 
 
 def _table(model: dict[str, Any], name: str) -> dict[str, Any]:
@@ -59,6 +60,7 @@ def _from_tmdl(folder: Path) -> dict[str, Any]:
             kind, name, value = _named(header)
             if kind == "table":
                 _tmdl_table(_table(model, name), body)
+                model["kpis"].update(_kpis(body))
             elif kind == "relationship":
                 props = dict(m.groups() for line in body if (m := re.match(r"\s*(\w+):\s*(.+?)\s*$", line)))
                 ends = [_split_field(props.get(end, "")) for end in ("fromColumn", "toColumn")]
@@ -77,6 +79,21 @@ def _from_tmdl(folder: Path) -> dict[str, Any]:
                             model["roles"].setdefault(name, {})[table] = " ".join(text.split())
                         model["unseen"].setdefault(name, []).extend(_barred(table, more))
     return model
+
+
+def _kpis(body: list[str]) -> dict[str, str]:
+    """Goal, status and trend of a measure, under the names of the hidden measures Power BI makes of them."""
+    out = {}
+    for header, more in _blocks(body):
+        kind, name, _ = _named(header)
+        at = next((i for i, line in enumerate(more) if line.strip() == "kpi"), None)
+        if kind != "measure" or at is None:
+            continue
+        for line, dax in _blocks(more[at + 1:]):
+            part, equals, value = _split_declaration(line)
+            if equals and part.strip() in _KPI:
+                out[f"_{name} {_KPI[part.strip()]}"] = sheets._one_line(_dax(value.strip(), dax))
+    return out
 
 
 def _barred(table: str, body: list[str]) -> list[str]:
@@ -157,6 +174,9 @@ def _from_schema(file: Path) -> dict[str, Any]:
         entry["columns"] = {str(column.get("name")): text(column) for column in _rows(row, "columns")}
         for source in (part["source"] for part in _rows(row, "partitions") if isinstance(part.get("source"), dict)):
             _loaded(entry, str(source.get("type") or ""), text(source))
+        for measure in _rows(row, "measures"):
+            kpi = measure.get("kpi") if isinstance(measure.get("kpi"), dict) else {}
+            model["kpis"].update({f"_{measure.get('name')} {part}": sheets._one_line(text(kpi, key)) for key, part in _KPI.items() if text(kpi, key)})
         if row.get("calculationGroup"):
             entry["items"] = {str(item.get("name")): text(item) for item in _rows(row["calculationGroup"], "calculationItems")}
     return model
@@ -332,7 +352,9 @@ def about(report: str | Path, names: list[str], limit: int = 60_000) -> str:
         view = sheets.View(Path(source), model_dir, whole=True)
     except FileNotFoundError as exc:
         raise ValueError(f"the report is incomplete, {Path(str(exc.filename)).name} is missing") from exc
-    graph = _Graph(view.dax, _model(model_dir, Path(source).parent))
+    model = _model(model_dir, Path(source).parent)
+    view.dax = {**model["kpis"], **view.dax}
+    graph = _Graph(view.dax, model)
     answers = [_about(view, graph, name) for name in dict.fromkeys(n.strip() for n in names)]
     if sum(len(text) + 2 for text in answers) > limit:
         answers = [_shorter(text, limit // len(answers) - 2) for text in answers]
