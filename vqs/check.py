@@ -528,7 +528,7 @@ def _schema(file: Path) -> tuple[dict[str, Any], set[str]]:
     """Tables and related tables of a model.bim; templates (.pbit) hold their model this way too."""
     try:
         doc = _read_json(file) if file.is_file() else None
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return {}, set()
     model = doc.get("model") if isinstance(doc, dict) else None
 

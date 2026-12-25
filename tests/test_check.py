@@ -321,3 +321,11 @@ def test_a_long_formula_shows_its_result(tmp_path):
                         {"T": f"\tmeasure Long = VAR a = 1 {'+ 1 ' * 400} RETURN a * [Rate]\n\tmeasure Rate = 0.5\n"})
     text = sheet(folder)
     assert "RETURN a * [Rate]" in text and "Rate = 0.5" in text and len(text) < 1200
+
+
+@pytest.mark.parametrize("body", ["", "[]", '{"model": 3}', '{"model": {"tables": {"a": 1}, "relationships": [4]}}', "[" * 200_000, "\x00"])
+def test_a_damaged_model_file_is_only_unreadable(tmp_path, body):
+    folder = _project(tmp_path, {"Overview": {}}, {"Overview": [visual("card", [{"field": by_measure("Goal")["expr"], "queryRef": "T.Goal"}])]})
+    (tmp_path / "S.SemanticModel").mkdir()
+    (tmp_path / "S.SemanticModel" / "model.bim").write_text(body, encoding="utf-8")
+    assert check(folder)["verdict"] == "pass" and "not readable here" in sheet(folder)
