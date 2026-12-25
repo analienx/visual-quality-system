@@ -159,7 +159,7 @@ def test_a_damaged_model_never_crashes(report, broken):  # noqa: F811
     assert "judge measures by their names only" in text and "Net Sales = " not in text
 
 
-# Each of these was missing from the first version, see "Unreleased" in CHANGELOG.md.
+# Each of these was missing from the first version, see v0.14.0 in CHANGELOG.md.
 
 def test_visuals_that_show_it_inside_another_formula(report):  # noqa: F811
     add(report, "\tmeasure Gap = [Net Sales] - 5\n\n\tmeasure Words = \"Gap: \" & [Gap]")

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.14.0 - 2026-12-25 - where a number comes from, and what a change reaches
 
 - **`vqs check REPORT --about "NAME"`**: where a number comes from. Every page and visual that shows it, also inside another formula, the filters and slicers there and which slicers cannot change it, the complete formulas, functions, tables, relationships and the security roles that reach it. It warns when every row of a chart may show the same number, checked against Power BI Desktop. Data sources are named by kind only, never by server, address or path; formulas are printed as written, and so are the row filters of security roles and queries (`Table.SelectRows`), except texts in them that look like an address, a path or an e-mail. What is printed may still contain private values. `about` in `vqs_check`.
 - **`vqs gate` names changed formulas**, before and after, and where readers see them. Notes about fields, filters and sorting say what was and what is. It now also notes changed words (titles, text boxes), and `--style-only` fails on them.
