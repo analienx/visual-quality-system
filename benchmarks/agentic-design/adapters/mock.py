@@ -176,7 +176,7 @@ class MockAgentAdapter(AgentAdapter):
 
         vqs_adopted = arm == "B" and mode != "b_declines_vqs"
         if vqs_adopted:
-            events.append({"type": "tool_call", "tool": "vqs_design", "args": {"propose": True}})
+            events.append({"type": "tool_call", "tool": "vqs_check", "args": {}})
 
         if mode == "opaque_harness":
             usage = UsageAccounting(

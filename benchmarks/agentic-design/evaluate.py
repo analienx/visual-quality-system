@@ -34,7 +34,7 @@ from common import (
 
 _LEAK_PATTERNS = [
     re.compile(r"\bvqs\b", re.IGNORECASE),
-    re.compile(r"vqs[-_]mcp|vqs[-_]design|vqs_adopted|vqs_calls", re.IGNORECASE),
+    re.compile(r"\bvqs[-_]\w+", re.IGNORECASE),
     re.compile(r"\barm_[ab]\b|\brealistic_baseline\b|\bvqs_available\b", re.IGNORECASE),
     re.compile(r"\btreatment\b|\bcontrol_arm\b", re.IGNORECASE),
     re.compile(r"[A-Za-z]:\\[^\s\"']+"),

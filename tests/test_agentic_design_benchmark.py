@@ -139,7 +139,7 @@ def test_claude_and_codex_adapters_isolate_arm_a_and_parse_usage(tmp_path: Path)
                     "type": "assistant",
                     "message": {
                         "model": "claude-opus-5-5",
-                        "content": [{"type": "tool_use", "name": "mcp__vqs__vqs_design", "input": {}}],
+                        "content": [{"type": "tool_use", "name": "mcp__vqs__vqs_check", "input": {}}],
                     },
                 }
             ),
@@ -181,7 +181,7 @@ def test_claude_and_codex_adapters_isolate_arm_a_and_parse_usage(tmp_path: Path)
 
     jsonl = "\n".join(
         [
-            json.dumps({"type": "item.completed", "item": {"type": "command_execution", "command": "vqs design"}}),
+            json.dumps({"type": "item.completed", "item": {"type": "command_execution", "command": "vqs check"}}),
             json.dumps({"type": "turn.completed", "usage": {"input_tokens": 800, "output_tokens": 200, "cached_input_tokens": 100}}),
         ]
     )
@@ -403,6 +403,7 @@ def test_live_dax_oracle_passes_within_tol_and_fails_outside_tol(tmp_path: Path)
         {"packet_id": "pkt-1", "brief": {"design_intent": r"Open C:\Users\alice\report.pbip"}},
         {"packet_id": "pkt-1", "brief": {"design_intent": "token sk-ant-secret1234567890"}},
         {"packet_id": "pkt-1", "vqs_adopted": True},
+        {"packet_id": "pkt-1", "brief": {"design_intent": "Checked with vqs_check first"}},
     ],
 )
 def test_blind_packet_leak_scanner_rejects_every_leak(bad_packet: dict[str, Any]) -> None:
