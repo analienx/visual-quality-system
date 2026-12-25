@@ -272,7 +272,7 @@ class _Graph:
 # ---------------------------------------------------------------- where a number comes from
 
 @accepts_pbix("report")
-def about(report: str | Path, names: list[str], limit: int | None = None) -> str:
+def about(report: str | Path, names: list[str], limit: int = 60_000) -> str:
     """Each named number, visual or page with everything that decides what it shows."""
     from vqs.source_paths import resolve_project_input
 
@@ -284,10 +284,23 @@ def about(report: str | Path, names: list[str], limit: int | None = None) -> str
     except FileNotFoundError as exc:
         raise ValueError(f"the report is incomplete, {Path(str(exc.filename)).name} is missing") from exc
     graph = _Graph(view.dax, _model(model_dir, Path(source).parent))
-    text = "\n\n".join(_about(view, graph, name.strip()) for name in dict.fromkeys(names))
-    if limit and len(text) > limit:
-        text = text[:limit].rsplit("\n", 1)[0] + "\n(CUT HERE: ask for fewer names at once)"
-    return text
+    answers = [_about(view, graph, name.strip()) for name in dict.fromkeys(names)]
+    if sum(map(len, answers)) > limit:
+        answers = [_shorter(text, limit // len(answers)) for text in answers]
+    return "\n\n".join(answers)
+
+
+def _shorter(text: str, limit: int) -> str:
+    """Within the limit; the list of pages gives way first, the formulas after it last."""
+    if len(text) <= limit:
+        return text
+    pages, mark, rest = text.partition("\n\nFORMULAS\n")
+    rest = mark + rest
+    room = max(limit - len(rest), limit // 4)
+    out = []
+    for part, size in ((pages, room), (rest, limit - min(len(pages), room))):
+        out.append(part if len(part) <= size else part[:size].rsplit("\n", 1)[0] + "\n(CUT HERE, the answer is too long: ask for fewer names, or for one page)")
+    return "".join(out)
 
 
 def _find(view: Any, name: str) -> tuple[dict[str, list[tuple[dict[str, Any], list[str]]]], set[str], set[str]]:
@@ -337,7 +350,7 @@ def _about(view: Any, graph: _Graph, name: str) -> str:
     lines, used, tables, way = [f"ABOUT “{name}”"], sorted(formulas), set(), graph.above(formulas) if formulas else {}
     through: dict[str, None] = {}
     if not places and not any(set(view.measures(v)) & way.keys() for rows in view.rows.values() for v in rows):
-        lines.append("  no page shows it")
+        lines.append("  no number is shown there" if whole else "  no page shows it")
     alike: dict[tuple[str, ...], list[str]] = {}  # what is on a page: the pages where exactly that is
     for page, doc in view.pages.items():
         start = len(lines)

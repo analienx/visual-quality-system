@@ -84,6 +84,14 @@ def test_a_role_on_a_connected_table_and_a_switched_off_relationship(report):  #
     assert "NO RELATIONSHIP" not in trail.about(report, ["By region"])
 
 
+def test_a_long_answer_keeps_its_formulas(report):  # noqa: F811
+    whole = trail.about(report, ["Net Sales"])
+    _, formulas = whole.split("\n\nFORMULAS\n")
+    short = trail.about(report, ["Net Sales"], limit=len(whole) - 100)
+    assert short.count("CUT HERE") == 1 and short.endswith(formulas) and len(short) < len(whole)
+    assert trail.about(report, ["Net Sales", "Orders"], limit=400).count("CUT HERE") >= 2
+
+
 def test_hidden_columns_are_no_row_filter(report):  # noqa: F811
     add(report, "\n\ttablePermission Sales\n\t\tcolumnPermission Amount\n\t\t\tmetadataPermission: none\n", "roles/North.tmdl")
     text = trail.about(report, ["Net Sales"])

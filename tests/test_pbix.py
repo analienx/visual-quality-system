@@ -15,6 +15,7 @@ from vqs.gate import run as gate
 from vqs.mcp.server import _dispatch
 from vqs.pbix import PbixError, pack, unpack
 from vqs.powerbi.author import mscli
+from vqs.trail import about
 
 EXAMPLE = next((Path(__file__).parents[1] / "examples" / "contoso-retail-verified").glob("*.Report"))
 TYPES = ('\ufeff<?xml version="1.0" encoding="utf-8"?><Types><Default Extension="json" ContentType=""/>'
@@ -59,6 +60,11 @@ def test_restyle_changes_only_the_report(pbix, tmp_path, capsys):
         assert not {n for n in now.namelist() if n.endswith((".pbir", ".bim"))}
     result = gate(str(new), baseline=pbix, style_only=True)
     assert result["verdict"] == "pass" and result["report"] == str(new) and result["baseline"] == str(pbix)
+
+
+def test_a_closed_data_model_is_said_when_a_number_is_followed(pbix):
+    text = about(pbix, ["Executive overview"])
+    assert "PAGE Executive overview" in text and "not readable here" in text
 
 
 def test_unpack_and_pack_give_back_the_same_report(pbix, tmp_path):
@@ -190,7 +196,12 @@ def test_a_template_works_like_a_file_and_shows_its_formulas(pbix, tmp_path, sch
     assert find_reports(tmp_path) == [pbix, template]
     assert formulas(unpack(template, tmp_path / "x")) == ({"Goal": "[Won] * 0.6", "Won": "SUM(T[Sales])"} if known else {})
     assert check(template)["verdict"] in ("pass", "needs_review") and question(template)
+    try:
+        assert "PAGE Executive overview" in about(template, ["Executive overview"])
+    except ValueError as exc:
+        assert not known and "malformed" in str(exc)
     if known:
+        assert "Goal = [Won] * 0.6" in about(template, ["Goal"])
         assert main(["restyle", str(template), "--brand", "#7A1FA2", "--out", str(tmp_path / "out")]) == 2  # not validated
         new = tmp_path / "out" / "Sales light.pbit"
         with zipfile.ZipFile(new) as now:

@@ -2,12 +2,12 @@
 
 ## Unreleased
 
-- **`vqs check REPORT --about "NAME"`**: where a number comes from. Every page and visual that shows it, also inside another formula, the filters and slicers there and which slicers cannot change it, the complete formulas, functions, tables, relationships and security roles. It warns when every row of a chart may show the same number, checked against Power BI Desktop. In a small test on three public reports (one run each, Haiku) an agent needed 59 look-ups instead of 113 and named 48 of 51 facts instead of 45; for reviewing a whole report it saved no look-ups. Server names and paths are never printed. `about` in `vqs_check`.
+- **`vqs check REPORT --about "NAME"`**: where a number comes from. Every page and visual that shows it, also inside another formula, the filters and slicers there and which slicers cannot change it, the complete formulas, functions, tables, relationships and security roles. It warns when every row of a chart may show the same number, checked against Power BI Desktop. Data sources are named by kind only, never by server, address or path; formulas are printed as written. `about` in `vqs_check`.
 - **`vqs gate` names changed formulas**, before and after, and where readers see them. Notes about fields, filters, sorting and words say what was and what is.
 - **`vqs look --baseline` shows fewer pages:** after a formula change only the pages that show it. Anything VQS cannot follow means every page, with the reason. It also names the visuals that look different, and those that do so without a reason in the files.
 - **Fixed: `vqs gate --style-only` passed a copy with a changed formula in the report itself** (`reportExtensions.json`, common with shared online models). It fails now, and names the formula. `vqs check --ask` shows these formulas too.
 - **Fixed:** formulas that write a name in other upper or lower case than the model were not followed (38 links in 9 of 253 public reports).
-- **Fixed: formulas could be missing in every command.** Three quotation marks in a row inside a text (`"""`) hid the formulas after it, 161 in 9 of 214 public reports, and a text that looked like a comment or a setting cut a formula short. Small lines in table cells, "percent of total", grouped fields and calculations made in a visual are read now too.
+- **Fixed: `vqs check` and `vqs gate` could miss formulas.** Three quotation marks in a row inside a text (`"""`) hid the formulas after it, 161 in 9 of 214 public reports, and a text that looked like a comment or a setting cut a formula short. Small lines in table cells, "percent of total", grouped fields and calculations made in a visual are read now too.
 - **Fixed:** the order of pages missing from `pages.json` changed from run to run.
 
 ## v0.13.0 - 2026-12-25 - templates, and the formulas behind the words

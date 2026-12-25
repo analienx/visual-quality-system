@@ -85,7 +85,7 @@ def _dispatch_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             from vqs.trail import about
 
             try:
-                return {"tool": "vqs.check", "verdict": "pass", "about": about(arguments["report_dir"], arguments["about"], limit=60_000)}
+                return {"tool": "vqs.check", "verdict": "pass", "about": about(arguments["report_dir"], arguments["about"])}
             except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
                 return _blocked("vqs.check", str(exc))
         result = check(arguments["report_dir"])
