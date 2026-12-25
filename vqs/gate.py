@@ -772,7 +772,7 @@ def _meaning(head: str, model: str | None, head_eval: dict[str, Any], base: str,
         "subject": ":".join(filter(None, (f"meaning.{f['rule']}", f["page"], f["visual"]))),
         "check": f"meaning.{f['rule']}", "status": "fail", "page": f["page"], "visual": f["visual"],
         "message": f"meaning.{f['rule']}: {f['message']}"[:600]} for f in failing]
-    return {"status": "checked", "notes": [n["message"] for n in kept]}
+    return {"status": "checked", "notes": [n["message"] for n in kept], **({"formulas": found["formulas"]} if found["formulas"] else {})}
 
 
 def compact(result: dict[str, Any], limit: int = 50) -> dict[str, Any]:
@@ -782,6 +782,8 @@ def compact(result: dict[str, Any], limit: int = 50) -> dict[str, Any]:
     if "meaning" in result:
         notes = result["meaning"]["notes"]
         out["meaning"] = {**result["meaning"], "notes": notes[:limit], "notes_total": len(notes)}
+        if formulas := result["meaning"].get("formulas"):
+            out["meaning"] |= {"formulas": formulas[:limit], "formulas_total": len(formulas)}
     out["new"] = [{key: item[key] for key in (
         "check", "subject", "message", "classification", "before", "after", "decision_id")
         if key in item} for item in result.get("new", [])][:limit]

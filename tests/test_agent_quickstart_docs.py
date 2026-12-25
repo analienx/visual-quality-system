@@ -51,7 +51,7 @@ def test_premium_homepage_has_working_agent_navigation_and_real_theme_gallery():
 
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     first = readme.split("## Real Power BI showcase", 1)[0]
-    assert "New in v0.13.0:" in first
+    assert "New in v0.14.0:" in first
     assert "## How VQS works" in first
     assert "vqs-mcp" in first and "vqs gate" in first
     assert "Missing evidence is reported" in first

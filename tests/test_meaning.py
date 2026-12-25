@@ -62,7 +62,7 @@ def test_scale_must_agree_with_the_text(pair):
     _edit(head, MAP, *swap)
     assert _rules(meaning.compare(base, head)) == (["scale_contradicts_text"], [])
     _edit(head, MAP, ("darker = higher", "lighter = higher"))  # the text was corrected with it
-    assert _rules(meaning.compare(base, head)) == ([], ["scale_reversed"])
+    assert _rules(meaning.compare(base, head)) == ([], ["scale_reversed", "words_changed"])
 
 
 def _page_goes_dark(monkeypatch, head):

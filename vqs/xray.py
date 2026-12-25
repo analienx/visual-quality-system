@@ -503,6 +503,8 @@ def _diff_against_baseline(
     baseline_report: Path,
 ) -> dict[str, Any]:
     """Compare current report + referenced model against baseline to list pages needing recapture."""
+    from vqs.reach import reach
+
     base_read = read_report_files(baseline_report)
     base_fatal = [
         i for i in (base_read.get("issues") or [])
@@ -539,7 +541,10 @@ def _diff_against_baseline(
     )
     cur_g, cur_pages = _extract_page_fingerprints(current_read)
     base_g, base_pages = _extract_page_fingerprints(base_read)
-    global_changed = (cur_g != base_g) or model_changed
+    # Only formulas changed: the pages that can show them, and no others. Anything unsure means every page.
+    found = reach(baseline_report, base_inv.get("model_dir"), current_report, cur_inv.get("model_dir"))
+    reached = {page for places in found["visuals"].values() for page, _ in places} if found and found["every"] is None else set()
+    global_changed = (cur_g != base_g) or bool(found and found["every"])
 
     cur_order = list(current_read.get("order") or sorted(cur_pages))
     base_set = set(base_pages)
@@ -552,7 +557,7 @@ def _diff_against_baseline(
     for p in cur_order:
         if p not in base_set:
             continue
-        if global_changed or cur_pages.get(p) != base_pages.get(p):
+        if global_changed or p in reached or cur_pages.get(p) != base_pages.get(p):
             changed.append(p)
         else:
             unchanged.append(p)
@@ -561,6 +566,7 @@ def _diff_against_baseline(
         "baseline_source_sha256": str(base_inv["digest"]),
         "model_scope": model_scope,
         "model_changed": model_changed,
+        **({"every_page_because": found["every"]} if found and found["every"] else {}),
         "global_changed": global_changed,
         "added_pages": added,
         "removed_pages": removed,

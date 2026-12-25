@@ -36,8 +36,8 @@ The page runs VQS inside the browser. Your report is not uploaded, and the origi
 3. In that folder, check the download, then install it and Microsoft's report validator:
 
 ```bash
-python -c "import hashlib; from pathlib import Path; print(hashlib.sha256(Path('visual_quality_system-0.13.0-py3-none-any.whl').read_bytes()).hexdigest())"
-python -m pip install ./visual_quality_system-0.13.0-py3-none-any.whl
+python -c "import hashlib; from pathlib import Path; print(hashlib.sha256(Path('visual_quality_system-0.14.0-py3-none-any.whl').read_bytes()).hexdigest())"
+python -m pip install ./visual_quality_system-0.14.0-py3-none-any.whl
 npm install --global @microsoft/powerbi-report-authoring-cli@0.5.0
 vqs doctor
 ```
@@ -74,6 +74,8 @@ vqs check "Sales.pbix"
 The worst findings come first, each with the places and the fix in Power BI. For example: a page shows only 2014 and nobody is told, a title says "by Product Category" but the chart shows continents, a big number adds up customer IDs. VQS reads how the report is set up, not its numbers, so it cannot say whether the figures are right.
 
 **Rules find only part of it.** `vqs check "Sales.pbix" --ask` prints a question for any AI assistant, together with a short description of what every page shows and hides. Paste it into the assistant you use, or let your agent answer it. It holds page texts, field names, filter values and, where readable, formulas; it holds no data tables. Check that you may share those with that assistant.
+
+**Where does this number come from?** `vqs check "Sales.pbip" --about "Net sales"` lists every filter that reaches it, the complete formulas and the tables behind them. Works with a number, a visual's title or a page name. A `.pbix` hides its formulas, so save it as a project (`.pbip`) or template (`.pbit`) first.
 
 `0` nothing found, `1` findings, `2` could not be read. [All rules](CLI.md#check-what-readers-may-misunderstand-vqs-check)
 

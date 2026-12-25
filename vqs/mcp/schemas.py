@@ -39,7 +39,7 @@ TOOL_SPECS: tuple[dict[str, Any], ...] = (
     {"name": "vqs_look", "tool": "vqs.look",
      "description": (
          "See the report: renders pages in Power BI Desktop and returns cropped pictures, before and after when "
-         "baseline is given (then only changed pages). Windows only, about 12 seconds per picture. Works on "
+         "baseline is given (then only pages the change can reach, with the visuals that look different). Windows only, about 12 seconds per picture. Works on "
          "temporary copies. Open the pictures and compare them; VQS does not judge them."),
      "inputSchema": {"type": "object", "additionalProperties": False, "required": ["report_dir"],
                      "properties": {"report_dir": {"type": "string"}, "baseline": {"type": "string"},
@@ -48,7 +48,8 @@ TOOL_SPECS: tuple[dict[str, Any], ...] = (
      "description": (
          "Did a change make the report worse? Read-only comparison of report_dir with the original (baseline). "
          "Fails on new consistency problems, lost or unreadable red/amber/green signals and colour scales that "
-         "contradict the page text; meaning.notes lists changed fields, filters, sorting, visuals and model. "
+         "contradict the page text; meaning.notes lists changed words, fields, filters, sorting, visuals and model, "
+         "meaning.formulas every changed formula with the visuals that show it. "
          "style_only=true fails on those too. style = a report or `vqs learn` file whose colours are allowed."),
      "inputSchema": {"type": "object", "additionalProperties": False, "required": ["report_dir", "baseline"],
                      "properties": {"report_dir": {"type": "string"}, "baseline": {"type": "string"},
@@ -58,9 +59,11 @@ TOOL_SPECS: tuple[dict[str, Any], ...] = (
          "What would readers of this report misunderstand? Read-only. `findings` are certain rule hits (hidden filters, "
          "titles that name another field, cut bar axes, ...). `judge` is a short sheet of what every page shows, how it is "
          "made and what it hides: answer the question at its top yourself, because rules miss most misunderstandings. "
-         "Use it instead of reading the report's JSON. Reads the set-up, not the numbers."),
+         "Use it instead of reading the report's JSON. Reads the set-up, not the numbers. about=[names of numbers, visuals or "
+         "pages] answers instead where a number comes from and how it is calculated: every page, visual, filter and slicer "
+         "it depends on, the complete formulas step by step, tables, relationships and security roles."),
      "inputSchema": {"type": "object", "additionalProperties": False, "required": ["report_dir"],
-                     "properties": {"report_dir": {"type": "string"}}}},
+                     "properties": {"report_dir": {"type": "string"}, "about": _STRINGS}}},
     {"name": "vqs_xray", "tool": "vqs.xray",
      "description": (
          "Read-only static PBIR whole-report map: page layout overview, cross-page style/gridline "

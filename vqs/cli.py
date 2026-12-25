@@ -243,6 +243,9 @@ def _main(argv: list[str] | None = None) -> int:
     check_cmd.add_argument("--format", choices=("text", "json"), default="text")
     check_cmd.add_argument("--ask", action="store_true",
                            help="Print a ready question for any AI: what each page shows, how it is made and what it hides")
+    check_cmd.add_argument("--about", action="append", metavar="NAME", default=None,
+                           help="Where does it come from? A number, a visual's title or a page: filters, slicers, formulas "
+                                "step by step, tables and their relationships; repeatable")
     learn_cmd = commands.add_parser(
         "learn", help="Write down a good report's colours and fonts as a house style")
     learn_cmd.add_argument("report", type=Path, help="The report whose look others should follow")
@@ -365,6 +368,15 @@ def _main(argv: list[str] | None = None) -> int:
         from vqs.check import check, question
         from vqs.check import render_text as check_text
 
+        if args.about:
+            from vqs.trail import about
+
+            try:
+                print(about(args.report, args.about))
+            except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError) as exc:
+                print(f"blocked: {exc}")
+                return 2
+            return 0
         result = check(args.report)
         if args.ask and result["verdict"] != "blocked":
             print(question(args.report))

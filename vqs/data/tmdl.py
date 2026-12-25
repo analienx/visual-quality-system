@@ -27,6 +27,9 @@ KNOWN_PROPERTIES = frozenset({
 })
 
 _PROPERTY = re.compile(r"^([A-Za-z][\w]*)\s*:\s*(.*)$")
+#: Lines at the depth of a property that are no formula; what is deeper belongs to them.
+_PART = re.compile(r"(?:annotation|variation|extendedProperty|kpi|changedProperty|relatedColumnDetails|alternateOf|dataCoverageDefinition)\b|is[A-Z]\w*$")
+_SPANS = re.compile(r"""("(?:[^"]|"")*"|'(?:[^'\n]|'')*'|\[[^\]\n]*\])|--[^\n]*|//[^\n]*|/\*.*?\*/""", re.DOTALL)
 
 
 def _unquote(name: str) -> str:
@@ -38,9 +41,8 @@ def _unquote(name: str) -> str:
 
 
 def _strip_comment(line: str) -> str:
-    """Remove a // comment outside any quoted span (single-quote, double,
-    or triple-double). Triple-quote state does not leak across lines here;
-    multiline values are joined before this runs."""
+    """Remove a // comment outside any quoted span. Three double quotes are
+    no span of their own: in DAX they are a quotation mark inside a text."""
     out: list[str] = []
     index, size = 0, len(line)
     quote: str | None = None
@@ -56,17 +58,6 @@ def _strip_comment(line: str) -> str:
             out.append('```')
             index += 3
         elif quote == '```':
-            out.append(line[index])
-            index += 1
-        elif quote is None and line.startswith('"""', index):
-            quote = '"""'
-            out.append('"""')
-            index += 3
-        elif quote == '"""' and line.startswith('"""', index):
-            quote = None
-            out.append('"""')
-            index += 3
-        elif quote == '"""':
             out.append(line[index])
             index += 1
         elif quote is None and line[index] in ("'", '"'):
@@ -89,15 +80,10 @@ def _strip_comment(line: str) -> str:
     return "".join(out)
 
 
-def _span_opener(text: str) -> str | None:
-    """First multiline-span opener on a line: ``` or triple-quote."""
-    tick = text.find("```")
-    quote = text.find('"""')
-    if tick == -1:
-        return '"""' if quote != -1 else None
-    if quote == -1:
-        return "```"
-    return "```" if tick < quote else '"""'
+def without_comments(dax: str) -> str:
+    """A whole DAX formula without its comments; "--" and "//" inside
+    a text or a name are none, also when the text runs over many lines."""
+    return _SPANS.sub(lambda m: m[1] or " ", dax)
 
 
 def _strip_backticks(expr: str) -> tuple[str, bool]:
@@ -117,7 +103,7 @@ def _strip_backticks(expr: str) -> tuple[str, bool]:
 
 
 def _join_triples(lines: list[str]) -> tuple[list[str], list[int], list[int]]:
-    """Join \"\"\"-quoted spans into logical lines (F12: triple-backtick and triple-quote).
+    """Join triple-backtick spans into logical lines.
 
     Returns (logical lines, 1-based start line per logical line,
     unterminated span starts). Unterminated spans keep their gathered
@@ -130,11 +116,10 @@ def _join_triples(lines: list[str]) -> tuple[list[str], list[int], list[int]]:
     while index < len(lines):
         start = index + 1
         text = lines[index]
-        opener = _span_opener(text)
-        if opener is not None and text.count(opener) % 2 == 1:
+        if text.count("```") % 2 == 1:
             gathered = [text]
             index += 1
-            while index < len(lines) and opener not in lines[index]:
+            while index < len(lines) and "```" not in lines[index]:
                 gathered.append(lines[index])
                 index += 1
             if index < len(lines):
@@ -195,7 +180,7 @@ def extract_objects(text: str) -> dict:
     Handles tab- or space-indented files, `measure`/`column` declarations
     with `=` expressions (single- or multi-line via deeper-indented
     continuation), `expression:` calculated-column properties,
-    triple-quoted values, and `//` comments. Malformed lines become
+    triple-backtick values, and `//` comments. Malformed lines become
     issues, never raises. Non-table top-level objects are skipped.
     """
     tables: dict[str, dict] = {}
@@ -207,29 +192,35 @@ def extract_objects(text: str) -> dict:
     seen_top = False
     member: tuple[str, str] | None = None
     member_indent = 0
-    annotation_indent: int | None = None
+    closed_at: int | None = None  # depth of the line that ended the formula; what is deeper belongs to that line
+    ended = False
     continuation: list[str] = []
 
     def flush() -> None:
         nonlocal continuation
         if member is not None and continuation and current is not None:
             kind, name = member
-            extra = "\n".join(continuation).strip()
-            if extra:
-                prior = tables[current][kind + "s"][name]
-                tables[current][kind + "s"][name] = (
-                    f"{prior}\n{extra}" if prior else extra)
+            text = without_comments("\n".join([tables[current][kind + "s"][name], *continuation]))
+            tables[current][kind + "s"][name] = "\n".join(x.strip() for x in text.splitlines() if x.strip())
         continuation = []
 
+    def inside_a_text() -> bool:
+        """Whether the formula so far ends within a text that runs over several lines."""
+        kind, name = member
+        return '"' in _SPANS.sub("", "\n".join([tables[current][kind + "s"][name], *continuation]))
+
     for lineno, raw in zip(starts, logical):
-        line = _strip_comment(raw).rstrip()
+        # A formula ends at the first line as deep as a property, unless a text is still open there. Its lines are
+        # cleaned together, in flush().
+        formula = member is not None and not ended and _indent_of(raw) > member_indent and (
+            _indent_of(raw) > 2 * member_indent or inside_a_text())
+        line = (raw if formula else _strip_comment(raw)).rstrip()
         if not line.strip():
             continue
         indent = _indent_of(line)
         if indent == 0:
             flush()
             member = None
-            annotation_indent = None
             seen_top = True
             stripped = line.strip()
             if _is_table(stripped):
@@ -250,28 +241,28 @@ def extract_objects(text: str) -> dict:
             continue
         stripped = line.strip()
         if member is not None and indent > member_indent:
-            if stripped == "annotation" or stripped.startswith(
-                    ("annotation ", "annotation\t")):
-                annotation_indent = indent
+            if formula:
+                continuation.append(stripped)
                 continue
-            if annotation_indent is not None:
-                if indent > annotation_indent:
-                    continue
-                annotation_indent = None
+            if closed_at is not None and indent > closed_at:
+                continue
+            closed_at = None
             match = _PROPERTY.match(stripped)
-            if match:
-                if match.group(1) in KNOWN_PROPERTIES:
+            if match or _PART.match(stripped):
+                ended = True
+                if match and match.group(1) in KNOWN_PROPERTIES:
                     flush()
                     _record_prop(tables[current], member, match.group(1),
                                  match.group(2).strip())
                 # Any other `name:` line is a (possibly unknown)
                 # property, never DAX expression text.
+                if not (match and match.group(1) == "expression"):
+                    closed_at = indent
                 continue
-            continuation.append(stripped)
+            continuation.append(stripped)  # such as formatStringDefinition, which decides how the value is shown
             continue
         flush()
-        member = None
-        annotation_indent = None
+        member, closed_at, ended = None, None, False
         if _is_member(stripped):
             kind = ("measure" if stripped[:8].casefold() == "measure "
                     else "column")

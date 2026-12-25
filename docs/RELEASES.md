@@ -6,7 +6,13 @@
 
 ## Published versions
 
-### v0.13.0 — latest
+### v0.14.0 — latest
+
+**Published 25 December 2026.** `vqs check --about` shows where a number comes from, `vqs gate` names changed formulas and `vqs look` pictures only the pages a change can reach. Reviewed independently; the version and notes change after that review was not.
+
+[Download v0.14.0](https://github.com/analienx/visual-quality-system/releases/tag/v0.14.0) · [SHA-256 checksums](https://github.com/analienx/visual-quality-system/releases/download/v0.14.0/SHA256SUMS) · [Release notes and limits](RELEASE_NOTES_v0.14.0.md)
+
+### v0.13.0
 
 **Published 25 December 2026.** Templates (`.pbit`) work, `vqs check --ask` names the formulas behind titles, texts and colours, and restyles stay true to the page. Found by running every command on 22 large public reports. The owner accepted author-side review alone.
 
