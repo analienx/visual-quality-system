@@ -503,7 +503,7 @@ def _diff_against_baseline(
     baseline_report: Path,
 ) -> dict[str, Any]:
     """Compare current report + referenced model against baseline to list pages needing recapture."""
-    from vqs.trail import reach
+    from vqs.reach import reach
 
     base_read = read_report_files(baseline_report)
     base_fatal = [
@@ -542,7 +542,7 @@ def _diff_against_baseline(
     cur_g, cur_pages = _extract_page_fingerprints(current_read)
     base_g, base_pages = _extract_page_fingerprints(base_read)
     # Only formulas changed: the pages that can show them, and no others. Anything unsure means every page.
-    found = reach(base_inv.get("model_dir"), cur_inv.get("model_dir"), current_report) if model_changed else None
+    found = reach(baseline_report, base_inv.get("model_dir"), current_report, cur_inv.get("model_dir"))
     reached = {page for places in found["visuals"].values() for page, _ in places} if found and found["every"] is None else set()
     global_changed = (cur_g != base_g) or bool(found and found["every"])
 

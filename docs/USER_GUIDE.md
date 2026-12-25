@@ -75,8 +75,6 @@ The worst findings come first, each with the places and the fix in Power BI. For
 
 **Rules find only part of it.** `vqs check "Sales.pbix" --ask` prints a question for any AI assistant, together with a short description of what every page shows and hides. Paste it into the assistant you use, or let your agent answer it. It holds page texts, field names, filter values and, where readable, formulas; it holds no data tables. Check that you may share those with that assistant.
 
-**Where does this number come from?** `vqs check "Sales.pbip" --about "Net sales"` lists every filter that reaches it, the complete formulas and the tables behind them. Works with a number, a visual's title or a page name. A `.pbix` hides its formulas, so save it as a project (`.pbip`) or template (`.pbit`) first.
-
 `0` nothing found, `1` findings, `2` could not be read. [All rules](CLI.md#check-what-readers-may-misunderstand-vqs-check)
 
 ### 3. Make pages consistent

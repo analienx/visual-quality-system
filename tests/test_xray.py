@@ -337,7 +337,7 @@ def test_xray_model_only_change_recaptures_the_pages_it_can_reach(tmp_path: Path
     assert res["status"] != "blocked"
     bdiff = res["baseline_diff"]
     assert bdiff["model_changed"] is True
-    assert bdiff["recommended_recapture_pages"] == []  # no page shows this measure; tests/test_trail.py has the rest
+    assert bdiff["recommended_recapture_pages"] == []  # no page shows this measure; tests/test_reach.py has the rest
     (edited_dir / "Demo.SemanticModel" / "definition" / "tables" / "Sales.tmdl").write_text(
         "table Sales\n\tmeasure Margin = 0.5\n\t\tformatString: 0\n\tcolumn Amount\n", encoding="utf-8")
     bdiff = xray_report(edited_dir / "Demo.Report", baseline=rep_base)["baseline_diff"]

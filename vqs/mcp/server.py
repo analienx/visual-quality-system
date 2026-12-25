@@ -81,13 +81,6 @@ def _dispatch_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     if name == "vqs_check":
         from vqs.check import check, question
 
-        if arguments.get("about"):
-            from vqs.trail import about
-
-            try:
-                return {"tool": "vqs.check", "verdict": "pass", "about": about(arguments["report_dir"], arguments["about"], limit=60_000)}
-            except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
-                return _blocked("vqs.check", str(exc))
         result = check(arguments["report_dir"])
         return result if result["verdict"] == "blocked" else {**result, "judge": question(arguments["report_dir"], limit=60_000)}
     if name == "vqs_gate":

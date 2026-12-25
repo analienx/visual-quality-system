@@ -131,7 +131,7 @@ def compare(base: str | Path, head: str | Path, base_model: str | Path | None = 
     """{"problems": [...], "notes": [...]}; each entry has rule, page, visual, message."""
     base, head = Path(base), Path(head)
     from vqs import check as sheets
-    from vqs.trail import changed_formulas, reach
+    from vqs.reach import changed_formulas, reach
 
     before, after = _visuals(base), _visuals(head)
     names = {**_page_names(base), **_page_names(head)}
@@ -247,10 +247,9 @@ def compare(base: str | Path, head: str | Path, base_model: str | Path | None = 
         add(notes, "filters_changed", None, None, "report-level filters changed"
             + moved(*([line.strip() for line in sheets._filter_lines(r, False)] for r in reports)))
     formulas = []
-    if base_model and head_model and _model_digest(base_model) != _model_digest(head_model):
-        found = reach(base_model, head_model, head)
+    if found := reach(base, base_model, head, head_model):
         formulas = changed_formulas(found, head)
         why = [f"{len(formulas)} formula{'s' * (len(formulas) > 1)} ({', '.join(f['formula'] for f in formulas[:5])}{', ...' * (len(formulas) > 5)})"] if formulas else []
         why += [f"every page may show something else: {found['every']}"] if found["every"] else [] if formulas else ["nothing readers can see"]
-        add(notes, "model_changed", None, None, f"semantic model files changed: {'; '.join(why)}")
+        add(notes, "model_changed", None, None, f"{'semantic model files' if _model_digest(base_model) != _model_digest(head_model) else 'formulas written in the report'} changed: {'; '.join(why)}")
     return {"problems": problems, "notes": notes, "formulas": formulas}

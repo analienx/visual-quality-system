@@ -2,9 +2,9 @@
 
 ## Unreleased
 
-- **`vqs check REPORT --about "NAME"`**: where a number comes from. Every filter and slicer that reaches it, the complete formulas, functions, tables, relationships and roles, without server names or paths. `about` in `vqs_check`.
 - **`vqs gate` names changed formulas**, before and after, and where readers see them. Notes about fields, filters, sorting and words say what was and what is.
 - **`vqs look --baseline` shows fewer pages:** after a formula change only the pages that show it. Anything VQS cannot follow means every page, with the reason. It also names the visuals that look different, and those that do so without a reason in the files.
+- **Fixed: `vqs gate --style-only` passed a copy with a changed formula in the report itself** (`reportExtensions.json`, common with shared online models). It fails now, and names the formula. `vqs check --ask` shows these formulas too.
 - **Fixed:** formulas that write a name in other upper or lower case than the model were not followed (38 links in 9 of 253 public reports).
 
 ## v0.13.0 - 2026-12-25 - templates, and the formulas behind the words

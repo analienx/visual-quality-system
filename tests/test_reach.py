@@ -1,4 +1,4 @@
-"""Where a number comes from (`check --about`), and what a changed formula can reach (`gate`, `look`)."""
+"""What a changed formula can reach (`gate`, `look`, `xray`)."""
 from __future__ import annotations
 
 import json
@@ -8,10 +8,8 @@ from pathlib import Path
 import pytest
 
 from tests.test_check import _project, by_measure, column, hidden, lit, visual, with_model
-from vqs import gate, look, trail
+from vqs import gate, look, reach
 from vqs.check import sheet
-from vqs.cli import main
-from vqs.mcp.server import _dispatch
 from vqs.meaning import compare
 from vqs.xray import xray_report
 
@@ -70,70 +68,6 @@ def report(tmp_path):
 
 def pages(folder: Path) -> dict[str, str]:
     return {json.loads(f.read_text(encoding="utf-8"))["displayName"]: f.parent.name for f in folder.glob("definition/pages/*/page.json")}
-
-
-# ---------------------------------------------------------------- where a number comes from
-
-def test_a_number_is_followed_to_its_data(report):
-    text = trail.about(report, ["turnover"])  # the name readers see, in any case
-    assert "PAGE Overview" in text and "PAGE Areas" not in text and "READERS CANNOT SEE: shows only Year = 2014" in text and "- slicer" in text
-    for line in ("Net Sales = CALCULATE([gross]", "Gross = Money.Clean(", "Money.Clean = ( x : NUMERIC ) => ROUND",
-                 'the query keeps only rows where [Status] <> "Cancelled" and [Path] <> "..."', "Sales[Area] → Region[Name], SWITCHED OFF",
-                 'readers in role North see only Region where Region[Name] = "North"'):
-        assert line in text, line
-    assert "secret" not in text and "private" not in text and "Orders" not in text and "lineageTag" not in text
-
-
-def test_a_page_a_title_and_a_formula_nobody_shows_directly(report):
-    assert "PAGE Orders" in (text := trail.about(report, ["Orders"])) and "Orders = COUNTROWS(Sales)" in text and "Net Sales" not in text
-    assert "NO RELATIONSHIP connects Loose" in trail.about(report, ["Sales by kind"])
-    assert "NO RELATIONSHIP" not in trail.about(report, ["Overview"])
-    sales = report.parent / "R.SemanticModel" / "definition" / "tables" / "Sales.tmdl"
-    text = sales.read_text(encoding="utf-8")
-    for formula, warned in (("COUNTROWS(Sales) + MAX(Loose[Kind])", False), ("SUMX(Sales, 1) + MAX([Kind])", False), ("SELECTEDVALUE(Choice[Choice])", False), ("SUM([Amount])", True)):
-        sales.write_text(text.replace('CALCULATE([gross], Region[Name] <> "Test")', formula), encoding="utf-8")
-        assert ("NO RELATIONSHIP" in trail.about(report, ["Sales by kind"])) is warned, formula
-    sales.write_text(text, encoding="utf-8")
-    found = trail.about(report, ["Gross"])
-    assert "PAGE Overview" in found and "PAGE Areas" in found and "Net Sales = " not in found
-
-
-def test_pages_opened_another_way_are_followed_too(report):
-    page = report / "definition" / "pages" / pages(report)["Areas"] / "page.json"
-    for more, said in (({"type": "Drillthrough"}, "Areas (drill-through"), ({"type": "Tooltip"}, "Areas (shown when pointing"), ({"visibility": "HiddenInViewMode"}, "Areas (hidden)")):
-        page.write_text(json.dumps({**json.loads(page.read_text(encoding="utf-8")), "type": None, **more}), encoding="utf-8")
-        assert f"PAGE {said}" in trail.about(report, ["Net Sales"])
-        assert "Areas" not in sheet(report)  # the question about the whole report leaves them out, as before
-
-
-def test_a_slicer_that_does_not_reach_a_visual(report):
-    page = report / "definition" / "pages" / pages(report)["Overview"] / "page.json"
-    names = [json.loads(f.read_text(encoding="utf-8")) for f in sorted(page.parent.glob("visuals/*/visual.json"))]
-    ids = {d["visual"]["visualType"]: d.get("name") for d in names}
-    page.write_text(json.dumps({**json.loads(page.read_text(encoding="utf-8")), "visualInteractions": [
-        {"source": ids["slicer"], "target": ids["card"], "type": "NoFilter"}]}), encoding="utf-8")
-    assert ids["slicer"] and "THIS SLICER DOES NOT CHANGE IT" in trail.about(report, ["Turnover"])
-
-
-def test_an_unknown_name_is_refused_with_close_names(report, capsys):
-    assert main(["check", str(report), "--about", "Turnovr"]) == 2 and "Turnover" in capsys.readouterr().out
-    assert main(["check", str(report), "--about", "Turnover", "--about", "Orders"]) == 0 and capsys.readouterr().out.count("ABOUT “") == 2
-    assert _dispatch("vqs_check", {"report_dir": str(report), "about": ["nothing like it"]})["verdict"] == "blocked"
-    assert "Net Sales = " in _dispatch("vqs_check", {"report_dir": str(report), "about": ["Turnover"]})["about"]
-
-
-def test_formulas_written_in_the_report_and_an_older_model_file(report):
-    (report / "definition" / "reportExtensions.json").write_text(json.dumps({"entities": [{"name": "Sales", "measures": [
-        {"name": "Orders", "expression": "[Net Sales] * 2"}]}, 7]}), encoding="utf-8")
-    assert "Orders = [Net Sales] * 2" in trail.about(report, ["Orders"])
-    model = report.parent / "R.SemanticModel"
-    shutil.rmtree(model / "definition")
-    model.joinpath("model.bim").write_text(json.dumps({"model": {
-        "tables": [{"name": "Sales", "measures": [{"name": "Net Sales", "expression": ["SUM(", "Sales[Amount])"]}], "columns": [{"name": "Amount"}],
-                    "partitions": [{"name": "p", "source": {"type": "m", "expression": "Csv.Document(\"C:\\\\x.csv\")"}}]}],
-        "relationships": [{"name": "r", "fromTable": "Sales", "fromColumn": "Day", "toTable": "Dates", "toColumn": "Day"}]}}), encoding="utf-8")
-    text = trail.about(report, ["Turnover"])
-    assert "Net Sales = SUM( Sales[Amount])" in text and "Sales: loaded from a text file" in text and "x.csv" not in text
 
 
 # ---------------------------------------------------------------- what a change can reach
@@ -218,13 +152,83 @@ def test_a_damaged_model_never_narrows_nor_crashes(pair, body):
     path = pair[1].parent / "R.SemanticModel" / "definition" / "tables" / "Sales.tmdl"
     path.write_text(body, encoding="utf-8")
     assert reached(*pair)[0] == EVERY
-    trail.about(pair[1], ["Overview"])
 
 
 def test_a_model_that_cannot_be_read_means_every_page(pair):
-    (pair[1].parent / "R.SemanticModel" / "definition" / "functions.tmdl").write_bytes(b"\xff\xfe\x00bad")
-    found = trail.reach(*(f.parent / "R.SemanticModel" / "definition" for f in pair), pair[1])
-    assert "cannot be read" in found["every"] and not found["only_formulas"]
+    models = [f.parent / "R.SemanticModel" / "definition" for f in pair]
+    (models[1] / "functions.tmdl").write_bytes(b"\xff\xfe\x00bad")
+    assert "cannot be read" in reach.reach(pair[0], models[0], pair[1], models[1])["every"]
+    assert "only one" in reach.reach(pair[0], models[0], pair[1], None)["every"]
+
+
+@pytest.mark.parametrize("group, where", [(False, {"Orders"}), (True, EVERY)])
+def test_a_dynamic_format_belongs_to_its_formula_and_a_calculation_item_to_every_page(pair, group, where):
+    more = "\n\tcalculationGroup\n\n\t\tcalculationItem Now = SELECTEDMEASURE()\n" if group else ""
+    for folder in pair:
+        change(folder, "\tcolumn Kind\n", "\tcolumn Kind\n" + more, "tables/Loose.tmdl")
+        change(folder, "COUNTROWS(Sales)\n", "COUNTROWS(Sales)\n\n\t\tformatStringDefinition = \"0\"\n")
+    change(pair[1], *(("SELECTEDMEASURE()", "SELECTEDMEASURE() * 2", "tables/Loose.tmdl") if group else ('Definition = "0"', 'Definition = "0.0"')))
+    assert reached(*pair)[0] == where
+
+
+def own_formulas(folder: Path, body: object) -> None:
+    (folder / "definition" / "reportExtensions.json").write_text(json.dumps(body), encoding="utf-8")
+
+
+def in_report(formula: str, name: str = "Orders") -> dict:
+    return {"name": "extension", "entities": [{"name": "Sales", "measures": [{"name": name, "dataType": "Double", "expression": formula}]}]}
+
+
+def test_formulas_written_in_the_report_count_too(pair):
+    for folder in pair:
+        change(folder, "\tmeasure Orders = COUNTROWS(Sales)\n", "")
+        own_formulas(folder, in_report("[NET SALES] * 2"))
+    assert "Orders = [NET SALES] * 2" in sheet(pair[1])
+    assert reached(*pair) == (set(), None)
+    own_formulas(pair[1], in_report("[NET SALES] * 3"))  # the model is the same: `gate` passed this up to v0.13.0
+    assert reached(*pair) == (EVERY, None)  # a changed report-wide file
+    result = gate.run(str(pair[1]), baseline=pair[0], style_only=True)
+    assert result["verdict"] == "fail" and result["meaning"]["formulas"][0]["now"].endswith("* 3 dataType: Double")
+    own_formulas(pair[1], in_report("[NET SALES] * 2"))
+    change(pair[1], "SUM(Sales[Amount])", "SUM(Sales[Amount]) * 2")
+    assert reached(*pair) == (EVERY, None)  # model formula -> formula in the report -> visual
+
+
+@pytest.mark.parametrize("body", [[], {"entities": 7}, {"entities": [7]}, {"entities": [{"name": "Sales", "measures": {"name": "x"}}]}, {"entities": [{"name": "Sales", "measures": [None]}]}])
+def test_damaged_formulas_in_the_report_never_narrow_nor_crash(pair, body):
+    own_formulas(pair[1], body)
+    assert reached(*pair)[0] == EVERY
+    sheet(pair[1])
+
+
+def test_an_older_model_file_is_followed_and_blocks_narrowing_when_damaged(pair, tmp_path):
+    def models(change: object = None) -> list[Path]:
+        out = []
+        for side, amount in (("a", "SUM(Sales[Amount])"), ("b", "SUM(Sales[Amount]) * 2")):
+            folder = tmp_path / side
+            folder.mkdir(exist_ok=True)
+            doc = {"model": {"tables": [{"name": "Sales", "measures": [
+                {"name": "Gross", "expression": [amount]}, {"name": "Net Sales", "expression": "[gross]"}, {"name": "Orders", "expression": "1"}],
+                "columns": [{"name": "Amount"}], "partitions": [{"name": "p", "source": {"type": "m", "expression": "x"}}]}]}}
+            if change and side == "b":
+                doc = change(doc)
+            (folder / "model.bim").write_text(json.dumps(doc), encoding="utf-8")
+            out.append(folder)
+        return out
+
+    def found(change: object = None) -> dict:
+        a, b = models(change)
+        return reach.reach(pair[0], a, pair[1], b)
+
+    good = found()
+    assert good["every"] is None and set(good["formulas"]) == {"Gross"}
+    assert {page for page, _ in good["visuals"]["Gross"]} == {pages(pair[1])[n] for n in ("Overview", "Areas")}
+    def table(doc: dict, **more: object) -> dict:
+        return {"model": {"tables": [{**doc["model"]["tables"][0], **more}]}}
+
+    for damage in (lambda d: [], lambda d: {"model": []}, lambda d: {"model": {"tables": {}}}, lambda d: {"model": {"tables": [3]}}, lambda d: table(d, measures=[3]),
+                   lambda d: table(d, columns=7), lambda d: table(d, columns=[{"name": "Amount", "expression": "[Orders]"}]), lambda d: {"model": {**d["model"], "relationships": [{"name": "r"}]}}):
+        assert found(damage)["every"]
 
 
 # ---------------------------------------------------------------- what the gate says

@@ -17,7 +17,6 @@ VQS is a command line tool (`vqs`). With the `vqs-mcp` server connected, use the
 | To choose a look first | `vqs restyle REPORT --gallery`, give them the HTML page, wait for the choice |
 | The same look on many reports | `vqs fleet FOLDER` with the same options; open only the reports it lists |
 | "Is this report clear?", "review it", "does it make sense?" | `vqs check REPORT --ask`, then answer it (see below) |
-| "Where does this number come from?", "is it calculated right?", "what filters it?" | `vqs check REPORT --about "NAME"`: a number, a visual's title or a page |
 | "Polish it", "make it consistent" | `vqs xray` and `vqs set`, see below |
 | A few named formatting changes | `vqs set COPY "VISUAL object.property=value" ...` in one call |
 | "Did this change break anything?", a pull request | `vqs gate CHANGED --baseline ORIGINAL` |
@@ -29,8 +28,8 @@ REPORT is a `.pbix`, a template (`.pbit`), a `.pbip`, its folder or a `*.Report`
 
 1. **Protect the original.** `restyle` and `fleet` write copies; put `--out` outside the project folder. `set` edits in place, so give it a copy or a committed project.
 2. **Change.** For both a new look and a clean-up: `restyle` first, then `set` on its copy.
-3. **Gate.** `vqs gate RESULT --baseline ORIGINAL --style-only`. Leave out `--style-only` only if the task was to change fields, filters, sorting, visuals or the model. Always compare with the untouched original, not with an intermediate copy.
-4. **Look**, after the last edit and never in parallel with it. `vqs look RESULT --baseline ORIGINAL` (Windows with Power BI Desktop, about 25 seconds per page, so allow several minutes). It prints where the pictures are. Open the after picture of **every** listed page and its before picture where something looks different. Without Desktop, say that nobody has seen the pages yet.
+3. **Gate.** `vqs gate RESULT --baseline ORIGINAL --style-only`. Leave out `--style-only` only if the task was to change fields, filters, sorting, visuals or the model. Always compare with the untouched original, not with an intermediate copy. After a formula was changed, `meaning.formulas` lists each one before and after and the visuals that show it: tell the person.
+4. **Look**, after the last edit and never in parallel with it. `vqs look RESULT --baseline ORIGINAL` (Windows with Power BI Desktop, about 25 seconds per page, so allow several minutes). It prints where the pictures are. Only pages the change can reach are listed. Open the after picture of **every** listed page, and its before picture where `looks_different` names a visual. Explain every visual under `without_a_reason_in_the_files`. Without Desktop, say that nobody has seen the pages yet.
 5. **Report** what changed, where the copy is, every `CHECK` line and what you could not check. The person decides whether the copy replaces the original.
 
 ## Polishing a report
@@ -50,15 +49,13 @@ Use the cheapest level that can answer. Always do 1 and 2, one `vqs` command per
 |---|---|---|
 | 1. Facts | `vqs check REPORT`, no AI | Hidden filters, bars not from zero, summed IDs or percentages, unmentioned top 10 or logarithmic axis, missing or repeated titles |
 | 2. Meaning | Any model, for ordinary reports a small one is enough, with `vqs check REPORT --ask` | Titles, labels and axis names that say something else than the chart shows, odd sorting, a goal made from its own results |
-| 3. Numbers | A strong model with `vqs check REPORT --about "NAME"`, for the figures themselves the data | Whether calculations are right: running totals called monthly, a profit that leaves out a cost, a rate whose two halves count different dates, made-up categories, rows the query leaves out |
+| 3. Numbers | A strong model with the model files or the data | Whether calculations are right: running totals called monthly, a profit that leaves out a cost, made-up categories, stale or missing data |
 | 4. Intent | The person | Whether a filter is deliberate, which goal is the real one |
-
-If the sheet is too long to read at once, ask page by page: `--about "PAGE NAME"`.
 
 1. **Facts.** Rule hits are few but certain: do not leave one out without a reason.
 2. **Meaning.** `--ask` (MCP: `judge` in `vqs_check`) prints a question and a short sheet of the report. Answer it yourself. If the sheet lists formulas, read them too: a goal, a percentage or a profit is often not what its name says, and a title "written by measure X" says what X returns. **Several reports:** run `--ask` for one report, write down its findings under its name, and only then open the next. Small models mix reports up otherwise: with a small model, take at most five large reports in one session and offer the rest for a new one. Do not read the report's JSON files for this.
 3. **Prove every finding**, yours or a subagent's: find the line in the sheet that shows it. Read filters slowly: "shows only X" and "leaves out X" are opposites. No line, no finding. If a text on that page already says it, drop it for that page. If it depends on the numbers, make it a question.
-4. **Go to level 3 only if** big decisions depend on the report, a finding or question depends on a calculation or the numbers, or the sheet says formulas are not readable and the person wants certainty. Check only the numbers in question, all in **one call**: `vqs check REPORT --about "Net sales" --about "Margin %"` (MCP: `about`). It prints every filter and slicer that reaches them, the complete formulas step by step, functions, where each table is loaded from, the rows its query leaves out, relationships and security roles. Do not open `.tmdl` or `visual.json` files for this; they add nothing but length. A `.pbix` usually hides its formulas: ask the person for a template (File > Export > Power BI template, `.pbit`: no data, but queries and server names stay in it) or a project (`.pbip`), and ask before you install anything. If you stop at level 2, say that the calculations were not checked.
+4. **Go to level 3 only if** big decisions depend on the report, a finding or question depends on a calculation or the numbers, or the sheet says formulas are not readable and the person wants certainty. Check only the measures in question. In a project, read them in the `.tmdl` files. A `.pbix` usually hides them: ask the person for a template (File > Export > Power BI template, `.pbit`: no data, but queries and server names stay in it) or a project (`.pbip`), and ask before you install anything. If you stop at level 2, say that the calculations were not checked.
 5. **Report** the worst first, in the person's language: page, visual, what readers would wrongly believe, the fix. Then what you could not judge, and the questions only the person can answer. The usual fix for a deliberate filter is to say it on the page ("2014 only").
 6. Change titles, labels or filters only if the person asked for changes, and run `vqs gate` without `--style-only` afterwards.
 

@@ -100,7 +100,7 @@ The skill teaches the agent this split. You choose the model.
 |---|---|
 | Is something hidden, cut off or added up wrongly? | VQS alone (`vqs check`), free |
 | Do titles and labels say what the charts show? | A small model such as Haiku with `vqs check --ask`, one to five reports per session |
-| Are the calculations right? Do big decisions depend on it? | A stronger model such as Sonnet, or Opus for one report behind a big decision, with a project (`.pbip`) and `vqs check --about "NAME"`, which prints the filters and complete formulas behind a number |
+| Are the calculations right? Do big decisions depend on it? | A stronger model such as Sonnet, or Opus for one report behind a big decision, with a project (`.pbip`) so that it can read the formulas |
 | Is that filter deliberate? | You |
 
 Tried with the skill on Microsoft's public sample reports, one or two runs each, effort high, at API prices:

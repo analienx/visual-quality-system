@@ -60,7 +60,7 @@ def _changed(report: Path, baseline: Path) -> dict[str, Any]:
 
 def _expected(sides: dict[str, tuple[str, str | None]], everything: bool) -> dict[str, set[str]] | None:
     """{page: visuals that may look different}, by their own files and the formulas they show; None when all may."""
-    from vqs.trail import reach
+    from vqs.reach import reach
 
     if everything:
         return None
@@ -70,10 +70,9 @@ def _expected(sides: dict[str, tuple[str, str | None]], everything: bool) -> dic
     for page, visual in docs[0].keys() | docs[1].keys():
         if docs[0].get((page, visual)) != docs[1].get((page, visual)):
             out.setdefault(page, set()).add(visual)
-    if base_model and head_model and _model_digest(base_model) != _model_digest(head_model):
-        for places in reach(base_model, head_model, head)["visuals"].values():
-            for page, visual in places:
-                out.setdefault(page, set()).add(visual)
+    for places in (reach(base, base_model, head, head_model) or {"visuals": {}})["visuals"].values():
+        for page, visual in places:
+            out.setdefault(page, set()).add(visual)
     return out
 
 
@@ -323,8 +322,7 @@ def _look(files: dict[str, str | Path], sides: dict[str, tuple[str, str | None]]
         else:
             notes.append(f"could not delete the temporary copy, which contains report data: {tmp}")
     if baseline is not None:
-        everything = not diff.get("model_changed") and diff.get("global_changed") or "every_page_because" in diff
-        _differences(rows, reports, {p: i["canvas"] for p, i in wanted.items()}, _expected(sides, bool(everything)))
+        _differences(rows, reports, {p: i["canvas"] for p, i in wanted.items()}, _expected(sides, bool(diff.get("global_changed"))))
     done = list(rows.values())
     prompts = write_prompts(out, done, reports["before"]) if baseline is not None else []
     return {"tool": "vqs.look", "verdict": "pass", "html": str(_write_html(out, reports["after"].stem, done)),
