@@ -3,4 +3,4 @@
 Versioned distribution: importing this module does not imply a report passed visual review.
 """
 
-__version__ = "0.12.1"
+__version__ = "0.13.0"

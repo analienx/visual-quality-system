@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.13.0 - 2026-12-25 - templates, and the formulas behind the words
 
 Found by running every command on 22 large, recent public reports (up to 28 pages and 1,200 visuals):
 
