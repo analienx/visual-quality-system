@@ -224,10 +224,10 @@ def test_m4_a_part_of_a_name_finds_the_page_and_the_numbers(report):  # noqa: F8
 def test_m4_a_slicer_is_told_once(report):  # noqa: F811
     slicer = visual("slicer", [of("Dates", "Day")], x=500)
     slicer["visual"]["visualContainerObjects"]["title"] = [{"properties": {"show": lit("true"), "text": by_measure("Words")}}]
-    add(report, "\tmeasure Words = \"All \" & [Orders]")
-    show(report, "Orders", slicer)
-    rewrite(report, "Orders", {"displayName": "Cover"})
-    assert trail.about(report, ["Orders"]).split("FORMULAS")[0].count("- slicer") == 1
+    add(report, "\tmeasure Words = \"All \" & [Net Sales]")
+    show(report, "Orders", slicer)  # a page whose name is not the number asked for, or all of it is meant
+    on_it = trail.about(report, ["Net Sales"]).split("FORMULAS")[0].split("PAGE Orders")[1].split("PAGE ")[0]
+    assert on_it.count("- slicer") == 1 and "shows it through Words" in on_it
 
 
 def test_m4_every_partition_and_a_calculation_group(report):  # noqa: F811
