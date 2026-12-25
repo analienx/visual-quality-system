@@ -20,14 +20,13 @@ from vqs.theme import _read_json
 
 _ORIGINS = (("Excel.Workbook", "an Excel file"), ("Csv.Document", "a text file"), ("Folder.Files", "a folder of files"), ("SharePoint.", "SharePoint"),
             ("PowerPlatform.Dataflows", "a dataflow"), ("PowerBI.Dataflows", "a dataflow"), ("AnalysisServices.", "another model"), ("Lakehouse.", "a lakehouse"),
-            ("OData.Feed", "a web service"), ("Web.Contents", "a web address"), ("Json.Document(Binary.Decompress", "values typed into the report"),
+            ("OData.Feed", "a web service"), ("Web.Contents", "a web address"), ("Dynamics365BusinessCentral.", "Business Central"), ("Parquet.Document", "a Parquet file"), ("Json.Document(Binary.Decompress", "values typed into the report"),
             ("#table", "values typed into the report"), ("Table.FromRows", "values typed into the report"), ("Table.FromRecords", "values typed into the report"),
             ("Databricks.", "a database"), ("Snowflake.", "a database"), ("GoogleBigQuery.", "a database"), (".Database", "a database"), ("Odbc.", "a database"))
 _LONG = 4000
 _PROPERTY = re.compile(r"(?:formatString|dataType|sortByColumn|summarizeBy|sourceColumn|dataCategory|encodingHint|ordinal|variation|extendedProperty|isHidden|"
                        r"isKey|isUnique|isNullable|isDataTypeInferred|isNameInferred|isDefaultLabel|isDefaultImage|isAvailableInMdx|defaultHierarchy)\b")
 _LOADER = re.compile(r"\[(?:Kind|Schema|Item|Folder|Folder Path|Extension|Hidden|Content|Attributes)\]|\bRange(?:Start|End)\b")
-
 
 
 # ---------------------------------------------------------------- the model
