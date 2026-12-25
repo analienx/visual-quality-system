@@ -54,7 +54,7 @@ def _from_tmdl(folder: Path) -> dict[str, Any]:
             elif kind == "relationship":
                 props = dict(m.groups() for line in body if (m := re.match(r"\s*(\w+):\s*(.+?)\s*$", line)))
                 ends = [_split_field(props.get(end, "")) for end in ("fromColumn", "toColumn")]
-                model["links"].append((*ends, props.get("isActive") != "false", props.get("crossFilteringBehavior") == "bothDirections"))
+                model["links"].append((*ends, props.get("isActive") != "false", props.get("crossFilteringBehavior") == "bothDirections", props.get("securityFilteringBehavior")))
             elif kind == "function":
                 model["functions"][name] = _dax(value, body)
             elif kind == "expression":
@@ -63,13 +63,13 @@ def _from_tmdl(folder: Path) -> dict[str, Any]:
                 for line, more in _blocks(body):
                     what, table, rule = _named(line)
                     if what == "tablePermission":
-                        text, *barred = re.split(r"(?m)^(?=columnPermission |metadataPermission:)", _clean(rule, more))
+                        clean = _clean(rule, more)
+                        text = re.split(r"(?m)^(?:columnPermission |metadataPermission:)", clean)[0]
                         if text.strip():
                             model["roles"].setdefault(name, {})[table] = " ".join(text.split())
-                        columns = [_named(part.splitlines()[0])[1] for part in barred if part.startswith("columnPermission ")]
-                        if barred and barred[0].startswith("metadataPermission: none"):
-                            model["unseen"].setdefault(name, []).append(table)
-                        model["unseen"].setdefault(name, []).extend(f"{table}[{column}]" for column in columns)
+                        columns = [_named(part.splitlines()[0])[1] for part in re.split(r"(?m)^(?=columnPermission )", clean)[1:] if re.search(r"[=:]\s*none\b", part)]
+                        whole = [table] if clean[len(text):].startswith("metadataPermission: none") else []
+                        model["unseen"].setdefault(name, []).extend([*whole, *(f"{table}[{column}]" for column in columns)])
     return model
 
 
@@ -115,7 +115,7 @@ def _from_schema(file: Path) -> dict[str, Any]:
 
     for row in _rows(doc, "relationships"):
         model["links"].append(((str(row.get("fromTable")), str(row.get("fromColumn"))), (str(row.get("toTable")), str(row.get("toColumn"))),
-                               row.get("isActive") is not False, row.get("crossFilteringBehavior") == "bothDirections"))
+                               row.get("isActive") is not False, row.get("crossFilteringBehavior") == "bothDirections", row.get("securityFilteringBehavior")))
     model["functions"] = {str(row.get("name")): text(row) for row in _rows(doc, "functions")}
     model["queries"] = {str(row.get("name")): text(row) for row in _rows(doc, "expressions")}
     model["roles"] = {str(row.get("name")): {str(p.get("name")): " ".join(text(p, "filterExpression").split()) for p in _rows(row, "tablePermissions") if p.get("filterExpression")}
@@ -224,10 +224,11 @@ class _Graph:
                     todo.append((user, user[1] if user[0] == "measure" else last))
         return way
 
-    def path(self, table: str, goals: set[str], any_way: bool = False, off_too: bool = True) -> list[Any] | None:
+    def path(self, table: str, goals: set[str], any_way: bool = False, off_too: bool = True, role: bool = False) -> list[Any] | None:
         """The relationships that carry a filter from a table to the nearest of `goals`, those in use first; None when none does.
 
         A filter runs from the "to" table to the "from" table, and back only where the relationship says both ways.
+        The rule of a security role has a setting of its own for that.
         """
         goals = {g.casefold() for g in goals}
         for only_on in (True, False) if off_too else (True,):
@@ -238,7 +239,8 @@ class _Graph:
                     return way
                 for link in self.model["links"]:
                     ends = [end[0].casefold() for end in link[:2]]
-                    there = ends[0] if here == ends[1] else ends[1] if here == ends[0] and (link[3] or any_way) else None
+                    back = link[4] == "bothDirections" if role else link[3] or any_way
+                    there = ends[0] if here == ends[1] and not (role and link[4] == "none") else ends[1] if here == ends[0] and back else None
                     if there is not None and there not in seen and (link[2] or not only_on):
                         seen.add(there)
                         todo.append((there, [*way, link]))
@@ -451,9 +453,12 @@ def _origins(view: Any, graph: _Graph, used: list[str], tables: set[str], throug
               for t in sorted(groups & set(all_["table"]))]
     base = set(below["table"]) - groups
     lines += _links(graph, set(behind), base)
-    # A rule on a connected table takes rows away here too.
-    rules = [f"  readers in role {role} see only {table} where {_private(rule)[:200]}" + ("" if table in base else f" (reaches {way[-1][0][0]} through a relationship)" if (way := graph.path(table, base)) else "")
-             for role, rows in model["roles"].items() for table, rule in rows.items() if table in behind or graph.path(table, base) is not None]
+    rules = []
+    for role, table, rule in ((role, *row) for role, rows in model["roles"].items() for row in rows.items()):
+        way = graph.path(table, base, off_too=False, role=True)  # a rule on a connected table takes rows away here too
+        if way is not None or table in behind:
+            note = " (through a relationship)" if way else " (no relationship takes this rule to the number)" if way is None and base else ""
+            rules.append(f"  readers in role {role} see only {table} where {_private(rule)}{note}")
     rules += [f"  readers in role {role} cannot see {', '.join(hidden[:6])}" for role, names in model["unseen"].items()
               if (hidden := [n for n in names if n.split("[")[0] in behind])]
     if rules:
@@ -502,13 +507,14 @@ def _kept_rows(query: str) -> list[str]:
             end += 1
         inside = query[start.end():end - 1]
         if (rule := re.search(r"\beach\b(.+)$", inside, re.DOTALL)) and not _LOADER.search(rule[1]):
-            out.append(_private(" ".join(rule[1].split()))[:200])
+            out.append(_private(" ".join(rule[1].split())))
     return list(dict.fromkeys(out))
 
 
 def _private(text: str) -> str:
-    """Without texts that look like an address, a path or a person's e-mail."""
-    return re.sub(r'"[^"]*"', lambda m: '"..."' if re.search(r"[\\/@]|\.\w{2,}", m[0]) else m[0], text)
+    """Without texts that look like an address, a path or a person's e-mail; a long one is cut."""
+    text = re.sub(r'"[^"]*"', lambda m: '"..."' if re.search(r"[\\/@]|\.\w{2,}", m[0]) else m[0], text)
+    return text if len(text) <= 200 else text[:200] + " ..."
 
 
 def _links(graph: _Graph, tables: set[str], base: set[str]) -> list[str]:
@@ -518,5 +524,5 @@ def _links(graph: _Graph, tables: set[str], base: set[str]) -> list[str]:
     for table in sorted(tables - base):
         wanted += [link for link in graph.path(table, base) or [] if link not in wanted]
     lines = [f"  {a[0]}[{a[1]}] → {b[0]}[{b[1]}]" + (", filters both ways" if both else "") + ("" if on else ", SWITCHED OFF unless a formula turns it on")
-             for a, b, on, both in wanted]
+             for a, b, on, both, _ in wanted]
     return ["", "RELATIONSHIPS (the table after → filters the one before it)", *lines] if lines else []

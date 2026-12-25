@@ -72,9 +72,28 @@ def test_a_drill_through_page_names_the_value_it_is_opened_for(report):  # noqa:
     assert main(["check", str(report), "--about", "Net Sales"]) == 2
 
 
-def test_a_role_on_a_connected_table_and_a_switched_off_relationship(report):  # noqa: F811
-    text = trail.about(report, ["Orders"])  # counts Sales, the role is on Region
-    assert "role North see only Region where" in text and "(reaches Sales through a relationship)" in text
+def test_a_role_works_only_through_relationships_that_carry_it(report):  # noqa: F811
+    def rule(name: str = "Orders") -> str:  # counts Sales, the role is on Region
+        return next((line.split('"North"')[1] for line in trail.about(report, [name]).splitlines() if "readers in role North see only Region" in line), "not told")
+
+    links = "relationships.tmdl"
+    assert rule() == "not told"  # the relationship is switched off
+    assert rule("Net Sales") == ""  # its formula uses Region itself
+    show(report, "Orders", visual("barChart", [of("Region", "Name"), number("Orders")], title="By region"))
+    cut = " (no relationship takes this rule to the number)"
+    assert rule() == cut
+    change(report, "\tisActive: false\n", "", links)
+    assert rule() == " (through a relationship)"
+    change(report, "fromColumn: Sales.Area\n\ttoColumn: Region.Name", "securityFilteringBehavior: none\n\tfromColumn: Sales.Area\n\ttoColumn: Region.Name", links)
+    assert rule() == cut
+    # The other way round only when the relationship says so for roles, not just for filters.
+    change(report, "securityFilteringBehavior: none\n\tfromColumn: Sales.Area\n\ttoColumn: Region.Name", "crossFilteringBehavior: bothDirections\n\tfromColumn: Region.Name\n\ttoColumn: Sales.Area", links)
+    assert rule() == cut
+    change(report, "crossFilteringBehavior: bothDirections\n\tfromColumn: Region.Name", "crossFilteringBehavior: bothDirections\n\tsecurityFilteringBehavior: bothDirections\n\tfromColumn: Region.Name", links)
+    assert rule() == " (through a relationship)"
+
+
+def test_a_chart_split_by_a_table_no_filter_comes_from(report):  # noqa: F811
     show(report, "Orders", visual("barChart", [of("Region", "Name"), number("Orders")], title="By region"))
     assert "NO RELATIONSHIP connects Region" in trail.about(report, ["By region"])  # every bar shows the same number in Power BI
     # The same with a detour through another table, which no filter takes.
@@ -93,9 +112,9 @@ def test_a_long_answer_keeps_its_formulas(report):  # noqa: F811
 
 
 def test_hidden_columns_are_no_row_filter(report):  # noqa: F811
-    add(report, "\n\ttablePermission Sales\n\t\tcolumnPermission Amount\n\t\t\tmetadataPermission: none\n", "roles/North.tmdl")
+    add(report, "\n\ttablePermission Sales\n\t\tcolumnPermission Amount\n\t\t\tmetadataPermission: none\n\t\tcolumnPermission Area = none\n\t\tcolumnPermission Day = read\n", "roles/North.tmdl")
     text = trail.about(report, ["Net Sales"])
-    assert "readers in role North cannot see Sales[Amount]" in text and "see only Sales" not in text
+    assert "readers in role North cannot see Sales[Amount], Sales[Area]\n" in text + "\n" and "see only Sales" not in text
 
 
 def test_a_slicer_that_does_not_reach_a_visual(report):  # noqa: F811
