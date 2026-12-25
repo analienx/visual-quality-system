@@ -57,9 +57,37 @@ def test_a_page_a_title_and_a_formula_nobody_shows_directly(report):  # noqa: F8
 def test_pages_opened_another_way_are_followed_too(report):  # noqa: F811
     page = report / "definition" / "pages" / pages(report)["Areas"] / "page.json"
     for more, said in (({"type": "Drillthrough"}, "Areas (drill-through"), ({"type": "Tooltip"}, "Areas (shown when pointing"), ({"visibility": "HiddenInViewMode"}, "Areas (hidden)")):
-        page.write_text(json.dumps({**json.loads(page.read_text(encoding="utf-8")), "type": None, **more}), encoding="utf-8")
+        page.write_text(json.dumps({**json.loads(page.read_text(encoding="utf-8")), "type": None, "pageBinding": {}, **more}), encoding="utf-8")
         assert f"PAGE {said}" in trail.about(report, ["Net Sales"])
         assert "Areas" not in sheet(report)  # the question about the whole report leaves them out, as before
+
+
+def test_a_drill_through_page_names_the_value_it_is_opened_for(report):  # noqa: F811
+    page = report / "definition" / "pages" / pages(report)["Areas"] / "page.json"
+    before = json.loads(page.read_text(encoding="utf-8"))
+    page.write_text(json.dumps({**before, "pageBinding": {"type": "Drillthrough", "parameters": [{"fieldExpr": of("Region", "Name")["field"]}]}}), encoding="utf-8")
+    text = trail.about(report, ["Net Sales"])
+    assert "opened from another page for one selected Name)" in text and "Sales[Area] → Region[Name]" in text
+    page.write_text(json.dumps({**before, "pageBinding": {"type": "Drillthrough", "parameters": 7}}), encoding="utf-8")
+    assert main(["check", str(report), "--about", "Net Sales"]) == 2
+
+
+def test_a_role_on_a_connected_table_and_a_switched_off_relationship(report):  # noqa: F811
+    text = trail.about(report, ["Orders"])  # counts Sales, the role is on Region
+    assert "role North see only Region where" in text and "(reaches Sales through a relationship)" in text
+    show(report, "Orders", visual("barChart", [of("Region", "Name"), number("Orders")], title="By region"))
+    assert "NO RELATIONSHIP connects Region" in trail.about(report, ["By region"])  # every bar shows the same number in Power BI
+    # The same with a detour through another table, which no filter takes.
+    add(report, "\nrelationship r4\n\tfromColumn: Loose.Area\n\ttoColumn: Region.Name\n\nrelationship r5\n\tfromColumn: Loose.Day\n\ttoColumn: Dates.Day\n", "relationships.tmdl")
+    assert "NO FILTER runs from Region" in trail.about(report, ["By region"])
+    change(report, "COUNTROWS(Sales)", "CALCULATE(COUNTROWS(Sales), USERELATIONSHIP(Sales[Area], Region[Name]))")
+    assert "NO RELATIONSHIP" not in trail.about(report, ["By region"])
+
+
+def test_hidden_columns_are_no_row_filter(report):  # noqa: F811
+    add(report, "\n\ttablePermission Sales\n\t\tcolumnPermission Amount\n\t\t\tmetadataPermission: none\n", "roles/North.tmdl")
+    text = trail.about(report, ["Net Sales"])
+    assert "readers in role North cannot see Sales[Amount]" in text and "see only Sales" not in text
 
 
 def test_a_slicer_that_does_not_reach_a_visual(report):  # noqa: F811
@@ -130,6 +158,9 @@ def test_the_tables_in_between_and_the_direction_of_a_filter(report):  # noqa: F
     show(report, "Orders", visual("slicer", [of("Zones", "Zone")], x=500), visual("slicer", [of("Loose", "Kind")], x=700))
     text = trail.about(report, ["Orders"])
     assert "Region[Zone] → Zones[Zone]" in text and "Sales[Area] → Region[Name], SWITCHED OFF" in text
+    assert text.count("DOES NOT CHANGE THESE NUMBERS: no relationship") == 2  # Zones only through a relationship that is switched off
+    change(report, "\tisActive: false\n", "", "relationships.tmdl")
+    text = trail.about(report, ["Orders"])
     assert text.count("DOES NOT CHANGE THESE NUMBERS: no relationship") == 1 and "PROBABLY" not in text
     show(report, "Overview", visual("table", [of("Loose", "Kind"), number("Orders")], x=900), visual("slicer", [of("Loose", "Kind")], x=700))
     assert "DOES NOT CHANGE" not in trail.about(report, ["Orders"]).split("PAGE Overview")[1].split("PAGE ")[0]  # it takes rows away

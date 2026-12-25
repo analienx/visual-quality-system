@@ -13,6 +13,7 @@ from typing import Any
 from vqs import check as sheets
 from vqs.colours import measures_in
 from vqs.data.tmdl import _split_declaration, _unquote
+from vqs.meaning import _leaves
 from vqs.pbix import accepts_pbix
 from vqs.reach import _NOISE, _blocks, _clean, _named, _refs, _rows
 from vqs.theme import _read_json
@@ -37,7 +38,7 @@ def _dax(value: str, body: list[str]) -> str:
 
 
 def _empty() -> dict[str, Any]:
-    return {"functions": {}, "tables": {}, "links": [], "roles": {}, "queries": {}}
+    return {"functions": {}, "tables": {}, "links": [], "roles": {}, "unseen": {}, "queries": {}}
 
 
 def _table(model: dict[str, Any], name: str) -> dict[str, Any]:
@@ -63,7 +64,13 @@ def _from_tmdl(folder: Path) -> dict[str, Any]:
                 for line, more in _blocks(body):
                     what, table, rule = _named(line)
                     if what == "tablePermission":
-                        model["roles"].setdefault(name, {})[table] = " ".join(_clean(rule, more).split())
+                        text, *barred = re.split(r"(?m)^(?=columnPermission |metadataPermission:)", _clean(rule, more))
+                        if text.strip():
+                            model["roles"].setdefault(name, {})[table] = " ".join(text.split())
+                        columns = [_named(part.splitlines()[0])[1] for part in barred if part.startswith("columnPermission ")]
+                        if barred and barred[0].startswith("metadataPermission: none"):
+                            model["unseen"].setdefault(name, []).append(table)
+                        model["unseen"].setdefault(name, []).extend(f"{table}[{column}]" for column in columns)
     return model
 
 
@@ -114,6 +121,11 @@ def _from_schema(file: Path) -> dict[str, Any]:
     model["queries"] = {str(row.get("name")): text(row) for row in _rows(doc, "expressions")}
     model["roles"] = {str(row.get("name")): {str(p.get("name")): " ".join(text(p, "filterExpression").split()) for p in _rows(row, "tablePermissions") if p.get("filterExpression")}
                       for row in _rows(doc, "roles")}
+    for role in _rows(doc, "roles"):
+        for table in _rows(role, "tablePermissions"):
+            model["unseen"].setdefault(str(role.get("name")), []).extend(
+                [*([str(table.get("name"))] if table.get("metadataPermission") == "none" else []),
+                 *(f"{table.get('name')}[{c.get('name')}]" for c in _rows(table, "columnPermissions") if c.get("metadataPermission") == "none")])
     for row in _rows(doc, "tables"):
         entry = _table(model, str(row.get("name")))
         entry["columns"] = {str(column.get("name")): text(column) for column in _rows(row, "columns")}
@@ -213,13 +225,13 @@ class _Graph:
                     todo.append((user, user[1] if user[0] == "measure" else last))
         return way
 
-    def path(self, table: str, goals: set[str], any_way: bool = False) -> list[Any] | None:
+    def path(self, table: str, goals: set[str], any_way: bool = False, off_too: bool = True) -> list[Any] | None:
         """The relationships that carry a filter from a table to the nearest of `goals`, those in use first; None when none does.
 
         A filter runs from the "to" table to the "from" table, and back only where the relationship says both ways.
         """
         goals = {g.casefold() for g in goals}
-        for only_on in (True, False):
+        for only_on in (True, False) if off_too else (True,):
             todo, seen = deque([(table.casefold(), [])]), {table.casefold()}
             while todo:
                 here, way = todo.popleft()
@@ -232,6 +244,11 @@ class _Graph:
                         seen.add(there)
                         todo.append((there, [*way, link]))
         return None
+
+    def crosses(self, names: list[str]) -> bool:
+        """Whether a formula changes the direction of a relationship itself."""
+        below = self.below(names)
+        return any("CROSSFILTER" in self.text((kind, n)).upper() for kind in ("measure", "function") for n in below[kind])
 
     def apart(self, names: list[str], tables: set[str], also: set[str] = frozenset(), any_way: bool = True) -> list[str]:
         """Those of `tables` that no formula of these numbers uses and no relationship connects with their data.
@@ -247,8 +264,10 @@ class _Graph:
         named = {t for t, e in self.model["tables"].items() if t in own | also or words & {_word(c) for c in e["columns"]}}
         data = {t for t in named if t.casefold() in linked or self.model["tables"][t]["how"] != "calculated"}  # the others only hold a setting
         rows = {self.tables[t.casefold()] for t in tables if t.casefold() in self.tables} - named
+        turned_on = any("USERELATIONSHIP" in self.text(node).upper() for node in nodes)
         # A calculation group or a choice of fields works without either.
-        return sorted(t for t in rows if data and not (e := self.model["tables"][t])["items"] and "NAMEOF" not in e["text"].upper() and self.path(t, data, any_way) is None)
+        return sorted(t for t in rows if data and not (e := self.model["tables"][t])["items"] and "NAMEOF" not in e["text"].upper()
+                      and self.path(t, data, any_way, turned_on) is None)
 
 
 # ---------------------------------------------------------------- where a number comes from
@@ -301,7 +320,17 @@ def _find(view: Any, name: str) -> tuple[dict[str, list[tuple[dict[str, Any], li
     raise ValueError(f"nothing in this report is called “{name}”" + (f"; close names: {', '.join(near)}" if near else ""))
 
 
-_KIND = {"Drillthrough": " (drill-through: opened from another page for one selected value)", "Tooltip": " (shown when pointing at a visual)"}
+def _kind(doc: dict[str, Any]) -> tuple[str, set[str]]:
+    """How readers get to a page that is not a normal tab, and the tables whose selected value it is opened for."""
+    bound = doc.get("pageBinding") if isinstance(doc.get("pageBinding"), dict) else {}
+    kind = str(doc.get("type") or bound.get("type"))
+    if kind == "Tooltip":
+        return " (shown when pointing at a visual)", set()
+    if kind != "Drillthrough":
+        return " (hidden)" if doc.get("visibility") == "HiddenInViewMode" else "", set()
+    fields = [f["fieldExpr"] for f in _rows(bound, "parameters") if isinstance(f.get("fieldExpr"), dict)]
+    chosen = ", ".join(dict.fromkeys(name for f in fields if (name := sheets._field(f)[1])))
+    return f" (drill-through: opened from another page for one selected {chosen or 'value'})", {v for f in fields for p, v in _leaves(f) if p[-1] == "Entity" and isinstance(v, str)}
 
 
 def _about(view: Any, graph: _Graph, name: str) -> str:
@@ -322,7 +351,8 @@ def _about(view: Any, graph: _Graph, name: str) -> str:
         more = [(v, hits) for v in view.rows[page] if id(v) not in listed and (hits := [n for n in dict.fromkeys(view.measures(v)) if n in way])]
         if not rows and not more:
             continue
-        kind = _KIND.get(str(doc.get("type"))) or (" (hidden)" if doc.get("visibility") == "HiddenInViewMode" else "")
+        kind, chosen = _kind(doc)
+        tables |= chosen
         lines += [*(f"{line} (all pages)" for line in view.everywhere), *sheets._filter_lines(doc, view.pane_hidden)]
         if page in whole:
             lines += view.page_text(page)
@@ -339,6 +369,7 @@ def _about(view: Any, graph: _Graph, name: str) -> str:
             off = {link.get("source") for link in _rows({"x": doc.get("visualInteractions") or []}, "x") if link.get("target") == visual["id"] and link.get("type") == "NoFilter"}
             if deaf := [s["label"] for s in slicers if s["id"] in off]:
                 lines.append(f"    THIS SLICER DOES NOT CHANGE IT: {', '.join(deaf)}")
+            tables |= {f["table"] for f in visual["fields"] if f["kind"] != "Measure" and f["table"]}
             if id(visual) not in listed:
                 lines.append(f"    shows it through {', '.join(own[:4])}")
                 for step in own:
@@ -347,11 +378,13 @@ def _about(view: Any, graph: _Graph, name: str) -> str:
                         step = way[step]
                 continue
             used += [*own, *visual["kept_by"]]
-            tables |= {f["table"] for f in visual["fields"] if f["kind"] != "Measure" and f["table"]}
             split = {f["table"] for f in visual["fields"] if f["kind"] in ("Column", "HierarchyLevel") and f["function"] is None}
             numbers_here = [f["name"] for f in visual["fields"] if f["kind"] == "Measure"]
-            if "slicer" not in visual["kind"].casefold() and numbers_here and (loose := graph.apart(numbers_here, split)):
-                lines.append(f"    NO RELATIONSHIP connects {', '.join(loose)} with the tables of its number: every row or bar may show the same number")
+            if "slicer" not in visual["kind"].casefold() and numbers_here:
+                if loose := graph.apart(numbers_here, split):
+                    lines.append(f"    NO RELATIONSHIP connects {', '.join(loose)} with the tables of its number: every row or bar may show the same number")
+                elif not graph.crosses(numbers_here) and (loose := graph.apart(numbers_here, split, any_way=False)):
+                    lines.append(f"    NO FILTER runs from {', '.join(loose)} to the tables of its number (switched off, or only the other way): every row or bar may show the same number")
         alike.setdefault(tuple(lines[start:]), []).append(f"{view.names.get(page, page)}{kind}")
         del lines[start:]
     for body, names in alike.items():
@@ -366,7 +399,7 @@ def _idle(view: Any, graph: _Graph, slicer: dict[str, Any], numbers: list[str], 
         return []
     if len(graph.apart(numbers, its, fields)) == len(its):
         return ["    DOES NOT CHANGE THESE NUMBERS: no relationship or formula connects them"]
-    if len(graph.apart(numbers, its, fields, any_way=False)) == len(its) and not any("CROSSFILTER" in view.dax[n].upper() for n in graph.below(numbers)["measure"]):
+    if len(graph.apart(numbers, its, fields, any_way=False)) == len(its) and not graph.crosses(numbers):
         return ["    PROBABLY DOES NOT CHANGE THESE NUMBERS: the relationships between them filter only the other way"]
     return []
 
@@ -404,8 +437,13 @@ def _origins(view: Any, graph: _Graph, used: list[str], tables: set[str], throug
         lines += ["", "TABLES BEHIND IT", *(f"  {t}: {_told(model, t, columns[t])}" for t in behind)]
     lines += [f"  {t} (calculation group) can change every measure: " + "; ".join(f"{n} = {sheets._one_line(d)[:160]}" for n, d in list(model["tables"][t]["items"].items())[:12])
               for t in sorted(groups & set(all_["table"]))]
-    lines += _links(graph, set(behind), set(below["table"]) - groups)
-    rules = [f"  readers in role {role} see only {table} where {_private(rule)[:200]}" for role, rows in model["roles"].items() for table, rule in rows.items() if table in behind]
+    base = set(below["table"]) - groups
+    lines += _links(graph, set(behind), base)
+    # A rule on a connected table takes rows away here too.
+    rules = [f"  readers in role {role} see only {table} where {_private(rule)[:200]}" + ("" if table in base else f" (reaches {way[-1][0][0]} through a relationship)" if (way := graph.path(table, base)) else "")
+             for role, rows in model["roles"].items() for table, rule in rows.items() if table in behind or graph.path(table, base) is not None]
+    rules += [f"  readers in role {role} cannot see {', '.join(hidden[:6])}" for role, names in model["unseen"].items()
+              if (hidden := [n for n in names if n.split("[")[0] in behind])]
     if rules:
         lines += ["", "SECURITY ROLES", *rules[:8], *([f"  and {len(rules) - 8} more rules"] if len(rules) > 8 else [])]
     return lines

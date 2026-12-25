@@ -6,7 +6,7 @@ description: Improve how Power BI reports look, find what readers may misunderst
 
 # VQS: better-looking Power BI reports, checked
 
-VQS is a command line tool (`vqs`). With the `vqs-mcp` server connected, use the tools of the same name (`vqs_restyle`, `vqs_set`, ...) and the same order. `vqs COMMAND --help` lists every option.
+VQS is a command line tool (`vqs`). With the `vqs-mcp` server connected, use the tools of the same name (`vqs_restyle`, `vqs_set`, ...) and the same order. `vqs COMMAND --help` lists every option. Run the command you need right away, without first testing whether `vqs` is installed. If it does not start, say so.
 
 ## Pick the shortest route
 
