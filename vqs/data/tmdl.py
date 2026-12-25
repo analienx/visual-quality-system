@@ -27,6 +27,9 @@ KNOWN_PROPERTIES = frozenset({
 })
 
 _PROPERTY = re.compile(r"^([A-Za-z][\w]*)\s*:\s*(.*)$")
+#: Lines at the depth of a property that are no formula; what is deeper belongs to them.
+_PART = re.compile(r"(?:annotation|variation|extendedProperty|kpi|changedProperty|relatedColumnDetails|alternateOf|dataCoverageDefinition)\b|is[A-Z]\w*$")
+_SPANS = re.compile(r"""("(?:[^"]|"")*"|'(?:[^'\n]|'')*'|\[[^\]\n]*\])|--[^\n]*|//[^\n]*|/\*.*?\*/""", re.DOTALL)
 
 
 def _unquote(name: str) -> str:
@@ -80,8 +83,7 @@ def _strip_comment(line: str) -> str:
 def without_comments(dax: str) -> str:
     """A whole DAX formula without its comments; "--" and "//" inside
     a text or a name are none, also when the text runs over many lines."""
-    return re.sub(r"""("(?:[^"]|"")*"|'(?:[^'\n]|'')*'|\[[^\]\n]*\])|--[^\n]*|//[^\n]*|/\*.*?\*/""",
-                  lambda m: m[1] or " ", dax, flags=re.DOTALL)
+    return _SPANS.sub(lambda m: m[1] or " ", dax)
 
 
 def _strip_backticks(expr: str) -> tuple[str, bool]:
@@ -190,24 +192,28 @@ def extract_objects(text: str) -> dict:
     seen_top = False
     member: tuple[str, str] | None = None
     member_indent = 0
-    annotation_indent: int | None = None
+    closed_at: int | None = None  # depth of the line that ended the formula; what is deeper belongs to that line
+    ended = False
     continuation: list[str] = []
 
     def flush() -> None:
         nonlocal continuation
         if member is not None and continuation and current is not None:
             kind, name = member
-            text = without_comments("\n".join(continuation))
-            extra = "\n".join(x.strip() for x in text.splitlines() if x.strip())
-            if extra:
-                prior = tables[current][kind + "s"][name]
-                tables[current][kind + "s"][name] = (
-                    f"{prior}\n{extra}" if prior else extra)
+            text = without_comments("\n".join([tables[current][kind + "s"][name], *continuation]))
+            tables[current][kind + "s"][name] = "\n".join(x.strip() for x in text.splitlines() if x.strip())
         continuation = []
 
+    def inside_a_text() -> bool:
+        """Whether the formula so far ends within a text that runs over several lines."""
+        kind, name = member
+        return '"' in _SPANS.sub("", "\n".join([tables[current][kind + "s"][name], *continuation]))
+
     for lineno, raw in zip(starts, logical):
-        # A formula's lines are cleaned together, in flush().
-        formula = member is not None and _indent_of(raw) > 2 * member_indent
+        # A formula ends at the first line as deep as a property, unless a text is still open there. Its lines are
+        # cleaned together, in flush().
+        formula = member is not None and not ended and _indent_of(raw) > member_indent and (
+            _indent_of(raw) > 2 * member_indent or inside_a_text())
         line = (raw if formula else _strip_comment(raw)).rstrip()
         if not line.strip():
             continue
@@ -215,7 +221,6 @@ def extract_objects(text: str) -> dict:
         if indent == 0:
             flush()
             member = None
-            annotation_indent = None
             seen_top = True
             stripped = line.strip()
             if _is_table(stripped):
@@ -236,30 +241,28 @@ def extract_objects(text: str) -> dict:
             continue
         stripped = line.strip()
         if member is not None and indent > member_indent:
-            if stripped == "annotation" or stripped.startswith(
-                    ("annotation ", "annotation\t")):
-                annotation_indent = indent
+            if formula:
+                continuation.append(stripped)
                 continue
-            if annotation_indent is not None:
-                if indent > annotation_indent:
-                    continue
-                annotation_indent = None
-            # Deeper lines belong to the formula, also when they look like
-            # `color: red` inside a text. Members sit one level deep.
-            match = None if formula else _PROPERTY.match(stripped)
-            if match:
-                if match.group(1) in KNOWN_PROPERTIES:
+            if closed_at is not None and indent > closed_at:
+                continue
+            closed_at = None
+            match = _PROPERTY.match(stripped)
+            if match or _PART.match(stripped):
+                ended = True
+                if match and match.group(1) in KNOWN_PROPERTIES:
                     flush()
                     _record_prop(tables[current], member, match.group(1),
                                  match.group(2).strip())
                 # Any other `name:` line is a (possibly unknown)
                 # property, never DAX expression text.
+                if not (match and match.group(1) == "expression"):
+                    closed_at = indent
                 continue
-            continuation.append(stripped)
+            continuation.append(stripped)  # such as formatStringDefinition, which decides how the value is shown
             continue
         flush()
-        member = None
-        annotation_indent = None
+        member, closed_at, ended = None, None, False
         if _is_member(stripped):
             kind = ("measure" if stripped[:8].casefold() == "measure "
                     else "column")

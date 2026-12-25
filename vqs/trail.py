@@ -12,10 +12,10 @@ from typing import Any
 
 from vqs import check as sheets
 from vqs.colours import measures_in
-from vqs.data.tmdl import _split_declaration, _unquote
+from vqs.data.tmdl import _split_declaration, _unquote, without_comments
 from vqs.meaning import _leaves
 from vqs.pbix import accepts_pbix
-from vqs.reach import _NOISE, _blocks, _clean, _named, _refs, _rows
+from vqs.reach import _NOISE, _blocks, _clean, _formula_of, _named, _refs, _rows
 from vqs.theme import _read_json
 
 _ORIGINS = (("Excel.Workbook", "an Excel file"), ("Csv.Document", "a text file"), ("Folder.Files", "a folder of files"), ("SharePoint.", "SharePoint"),
@@ -24,6 +24,9 @@ _ORIGINS = (("Excel.Workbook", "an Excel file"), ("Csv.Document", "a text file")
             ("#table", "values typed into the report"), ("Table.FromRows", "values typed into the report"), ("Table.FromRecords", "values typed into the report"),
             ("Databricks.", "a database"), ("Snowflake.", "a database"), ("GoogleBigQuery.", "a database"), (".Database", "a database"), ("Odbc.", "a database"))
 _LONG = 4000
+_CUT = "\n(CUT HERE, the answer is too long: ask for fewer names, or for one page)"
+_SPAN = re.compile(r""""(?:[^"]|"")*"|'(?:[^'\n]|'')*'|\[[^\]\n]*\]""")
+_PERIODS = {"day", "month", "quarter", "year"}  # words of DATEADD and the like
 _PROPERTY = re.compile(r"(?:formatString|dataType|sortByColumn|summarizeBy|sourceColumn|dataCategory|encodingHint|ordinal|variation|extendedProperty|isHidden|"
                        r"isKey|isUnique|isNullable|isDataTypeInferred|isNameInferred|isDefaultLabel|isDefaultImage|isAvailableInMdx|defaultHierarchy)\b")
 _LOADER = re.compile(r"\[(?:Kind|Schema|Item|Folder|Folder Path|Extension|Hidden|Content|Attributes)\]|\bRange(?:Start|End)\b")
@@ -32,8 +35,13 @@ _LOADER = re.compile(r"\[(?:Kind|Schema|Item|Folder|Folder Path|Extension|Hidden
 # ---------------------------------------------------------------- the model
 
 def _dax(value: str, body: list[str]) -> str:
-    """Only the formula, without the properties below it."""
-    return "\n".join(line for line in _clean(value, body).splitlines() if not _PROPERTY.match(line))
+    """Only the formula: it ends at the first property, which is less deep than its own lines."""
+    kept, depth = [value], min((len(line.expandtabs(4)) - len(line.expandtabs(4).lstrip()) for line in body if line.strip()), default=0)
+    for line in body:
+        if len(line.expandtabs(4)) - len(line.expandtabs(4).lstrip()) == depth and (_PROPERTY.match(line.strip()) or _NOISE.match(line.strip())):
+            break
+        kept.append(line)
+    return _clean(kept[0], kept[1:])
 
 
 def _empty() -> dict[str, Any]:
@@ -67,10 +75,22 @@ def _from_tmdl(folder: Path) -> dict[str, Any]:
                         text = re.split(r"(?m)^(?:columnPermission |metadataPermission:)", clean)[0]
                         if text.strip():
                             model["roles"].setdefault(name, {})[table] = " ".join(text.split())
-                        columns = [_named(part.splitlines()[0])[1] for part in re.split(r"(?m)^(?=columnPermission )", clean)[1:] if re.search(r"[=:]\s*none\b", part)]
-                        whole = [table] if clean[len(text):].startswith("metadataPermission: none") else []
-                        model["unseen"].setdefault(name, []).extend([*whole, *(f"{table}[{column}]" for column in columns)])
+                        model["unseen"].setdefault(name, []).extend(_barred(table, more))
     return model
+
+
+def _barred(table: str, body: list[str]) -> list[str]:
+    """What a role cannot see: the table, or columns of it. How deep a line is tells which of them it is about."""
+    out, column, depth = [], "", 0
+    for line in body:
+        text, indent = line.strip(), len(line.expandtabs(4)) - len(line.expandtabs(4).lstrip())
+        if text.startswith("columnPermission "):
+            _, column, value = _named(text)
+            depth = indent
+            out += [f"{table}[{column}]"] if value == "none" else []
+        elif re.match(r"metadataPermission\s*:\s*none\b", text):
+            out.append(f"{table}[{column}]" if column and indent > depth else table)
+    return [table] if table in out else out
 
 
 def _split_field(text: str) -> tuple[str, str]:
@@ -85,14 +105,21 @@ def _tmdl_table(entry: dict[str, Any], body: list[str]) -> None:
         if _NOISE.match(header):
             continue
         if kind == "column":
-            entry["columns"][name] = _dax(value, more) if _split_declaration(header)[1] else ""
+            entry["columns"][name] = _dax(value, more) if _split_declaration(header)[1] else _formula_of(header, more)
         elif kind == "partition":
-            entry["how"], entry["text"] = value, _source(more)
+            _loaded(entry, value, _source(more))
         elif kind == "calculationGroup":
             for line, item in _blocks(more):
                 what, called, dax = _named(line)
                 if what == "calculationItem":
                     entry["items"][called] = _dax(dax, item)
+
+
+def _loaded(entry: dict[str, Any], how: str, text: str) -> None:
+    """Adds a partition; a table can have several, each with a query of its own."""
+    entry["how"] = entry["how"] or how
+    if text not in entry["text"]:
+        entry["text"] = f"{entry['text']}\n{text}".strip()
 
 
 def _source(body: list[str]) -> str:
@@ -129,7 +156,7 @@ def _from_schema(file: Path) -> dict[str, Any]:
         entry = _table(model, str(row.get("name")))
         entry["columns"] = {str(column.get("name")): text(column) for column in _rows(row, "columns")}
         for source in (part["source"] for part in _rows(row, "partitions") if isinstance(part.get("source"), dict)):
-            entry["how"], entry["text"] = str(source.get("type") or ""), text(source)
+            _loaded(entry, str(source.get("type") or ""), text(source))
         if row.get("calculationGroup"):
             entry["items"] = {str(item.get("name")): text(item) for item in _rows(row["calculationGroup"], "calculationItems")}
     return model
@@ -139,7 +166,12 @@ def _model(model: str | Path | None, project: Path) -> dict[str, Any]:
     if model and any(Path(model).rglob("*.tmdl")):
         return _from_tmdl(Path(model))
     found = [Path(model) / "model.bim"] if model else list(project.glob("*.SemanticModel/model.bim"))
-    return _from_schema(found[0]) if len(found) == 1 and found[0].is_file() and "model" in _read_json(found[0]) else _empty()
+    if len(found) != 1 or not found[0].is_file():
+        return _empty()
+    root = _read_json(found[0])
+    if not isinstance(root, dict) or not isinstance(root.get("model", {}), dict):
+        raise ValueError("malformed model.bim")  # noqa: TRY004 - blocks as unreadable
+    return _from_schema(found[0]) if "model" in root else _empty()  # a .pbix keeps its data model closed
 
 
 # ---------------------------------------------------------------- what stands on what
@@ -153,10 +185,17 @@ def _word(name: str) -> str:
     return re.sub(r"\s+", " ", name).casefold()  # a space at the end makes another name
 
 
-def _mentions(name: str, text: str) -> bool:
-    """A table or function used in DAX, with or without quotes."""
-    quoted = re.escape(name.replace("'", "''"))
-    return re.search(rf"(?i)'{quoted}'|(?<![\w'\[.]){re.escape(name)}(?=\s*[\[,)(])", text) is not None
+def _bare(dax: str) -> str:
+    """A formula without comments and without what stands inside a text."""
+    return _SPAN.sub(lambda m: '""' if m[0][0] == '"' else m[0], without_comments(dax))
+
+
+def _tables_in(bare: str) -> set[str]:
+    """Names in 'quotes', and single words that call nothing: DATE( is a function, also next to a table Date."""
+    quoted = {m[0][1:-1].replace("''", "'").casefold() for m in _SPAN.finditer(bare) if m[0][0] == "'"}
+    rest = _SPAN.sub(lambda m: "[]" if m[0][0] == "[" else " ", bare)
+    return quoted | {word.casefold() for word, after in re.findall(r"(?<![\w.])([^\W\d]\w*)(?![\w.])\s*([\[(]?)", rest)
+                     if after != "(" and (after or word.casefold() not in _PERIODS)}
 
 
 class _Graph:
@@ -166,8 +205,14 @@ class _Graph:
         self.dax, self.model, self.tables = dax, model, {t.casefold(): t for t in model["tables"]}
         self.measures = {_word(n): n for n in dax}
         self.known: dict[tuple[str, str], list[tuple[str, str]]] = {}
+        self.bare: dict[tuple[str, str], str] = {}
 
     def text(self, node: tuple[str, str]) -> str:
+        if node not in self.bare:
+            self.bare[node] = _bare(self.formula(node))
+        return self.bare[node]
+
+    def formula(self, node: tuple[str, str]) -> str:
         kind, name = node
         if kind == "table":
             entry = self.model["tables"][name]
@@ -180,16 +225,18 @@ class _Graph:
     def next(self, node: tuple[str, str]) -> list[tuple[str, str]]:
         """Everything the text of one formula names itself."""
         if node not in self.known:
-            text = self.text(node)
-            refs = _words(text)
-            tables = [t for t in self.model["tables"] if _mentions(t, text)]
-            home = [node[1].split("\0")[0]] if node[0] in ("column", "table") else []  # its own columns need no table name
-            self.known[node] = [*(("measure", self.measures[r]) for r in sorted(refs) if r in self.measures),
-                                *(("function", f) for f in self.model["functions"] if _mentions(f, text)),
-                                *(("table", t) for t in tables),
-                                *(("column", f"{t}\0{c}") for t in dict.fromkeys([*tables, *home])
-                                  for c, dax in self.model["tables"][t]["columns"].items() if dax and _word(c) in refs)]
+            # Its own columns need no table name.
+            self.known[node] = self.named(self.text(node), [node[1].split("\0")[0]] if node[0] in ("column", "table") else [])
         return self.known[node]
+
+    def named(self, bare: str, home: list[str] = ()) -> list[tuple[str, str]]:
+        refs, words = _words(bare), _tables_in(bare)
+        tables = [t for t in self.model["tables"] if t.casefold() in words]
+        return [*(("measure", self.measures[r]) for r in sorted(refs) if r in self.measures),
+                *(("function", f) for f in self.model["functions"] if re.search(rf"(?i)(?<![\w.]){re.escape(f)}'?\s*\(", bare)),
+                *(("table", t) for t in tables),
+                *(("column", f"{t}\0{c}") for t in dict.fromkeys([*tables, *home])
+                  for c, dax in self.model["tables"][t]["columns"].items() if dax and _word(c) in refs)]
 
     def below(self, names: list[str], tables: set[str] = frozenset()) -> dict[str, list[str]]:
         """What the named formulas stand on, nearest first: {"measure": [...], "function": [...], "table": [...], "column": [...]}."""
@@ -286,23 +333,20 @@ def about(report: str | Path, names: list[str], limit: int = 60_000) -> str:
     except FileNotFoundError as exc:
         raise ValueError(f"the report is incomplete, {Path(str(exc.filename)).name} is missing") from exc
     graph = _Graph(view.dax, _model(model_dir, Path(source).parent))
-    answers = [_about(view, graph, name.strip()) for name in dict.fromkeys(names)]
-    if sum(map(len, answers)) > limit:
-        answers = [_shorter(text, limit // len(answers)) for text in answers]
+    answers = [_about(view, graph, name) for name in dict.fromkeys(n.strip() for n in names)]
+    if sum(len(text) + 2 for text in answers) > limit:
+        answers = [_shorter(text, limit // len(answers) - 2) for text in answers]
     return "\n\n".join(answers)
 
 
 def _shorter(text: str, limit: int) -> str:
-    """Within the limit; the list of pages gives way first, the formulas after it last."""
+    """Within the limit; the list of pages gives way first, the formulas and what follows them last."""
     if len(text) <= limit:
         return text
-    pages, mark, rest = text.partition("\n\nFORMULAS\n")
-    rest = mark + rest
-    room = max(limit - len(rest), limit // 4)
-    out = []
-    for part, size in ((pages, room), (rest, limit - min(len(pages), room))):
-        out.append(part if len(part) <= size else part[:size].rsplit("\n", 1)[0] + "\n(CUT HERE, the answer is too long: ask for fewer names, or for one page)")
-    return "".join(out)
+    start = re.search(r"\n\n(?=(?:FORMULAS|FUNCTIONS THEY|TABLES BEHIND|CALCULATION GROUPS|RELATIONSHIPS|SECURITY ROLES)\b)", text)
+    pages, rest = (text[:start.start()], text[start.start():]) if start else (text, "")
+    room = min(len(pages), max(limit - len(rest), limit // 4))
+    return "".join(part if len(part) <= size else part[:max(0, size - len(_CUT))].rsplit("\n", 1)[0] + _CUT for part, size in ((pages, room), (rest, limit - room)))
 
 
 def _find(view: Any, name: str) -> tuple[dict[str, list[tuple[dict[str, Any], list[str]]]], set[str], set[str]]:
@@ -310,7 +354,8 @@ def _find(view: Any, name: str) -> tuple[dict[str, list[tuple[dict[str, Any], li
     wanted = name.casefold()
     for same in (lambda text: text.casefold() == wanted, lambda text: wanted in text.casefold()):
         whole = {p for p in view.pages if same(view.names.get(p, p)) or p.casefold() == wanted}
-        if whole and not any(n.casefold() == wanted for n in view.dax):
+        numbers = {*view.dax, *(n for p in view.pages for v in view.rows[p] for f in v["fields"] if f["kind"] == "Measure" for n in (f["name"], f["shown"]))}
+        if whole and not any(map(same, numbers)):
             return {p: [(v, view.measures(v)) for v in view.rows[p] if v["fields"]] for p in whole}, set(), whole
         # A page can have the name of its main number: then both are meant.
         found, formulas = defaultdict(list), {n for n in view.dax if same(n)}
@@ -351,6 +396,7 @@ def _about(view: Any, graph: _Graph, name: str) -> str:
     places, formulas, whole = _find(view, name)
     lines, used, tables, way = [f"ABOUT “{name}”"], sorted(formulas), set(), graph.above(formulas) if formulas else {}
     through: dict[str, None] = {}
+    summed: set[str] = set()  # tables whose columns a visual adds up without a formula
     if not places and not any(set(view.measures(v)) & way.keys() for rows in view.rows.values() for v in rows):
         lines.append("  no number is shown there" if whole else "  no page shows it")
     alike: dict[tuple[str, ...], list[str]] = {}  # what is on a page: the pages where exactly that is
@@ -363,7 +409,9 @@ def _about(view: Any, graph: _Graph, name: str) -> str:
         listed = {id(v) for v, _ in rows}
         # Visuals that show the number inside another one, such as a difference or a sentence.
         more = [(v, hits) for v in view.rows[page] if id(v) not in listed and (hits := [n for n in dict.fromkeys(view.measures(v)) if n in way])]
-        if not rows and not more:
+        if page in whole:  # a sentence written by a formula has no fields
+            used += [n for v in view.rows[page] if not v["fields"] for n in v["writes"]]
+        if not rows and not more and page not in whole:
             continue
         kind, chosen = _kind(doc)
         tables |= chosen
@@ -372,10 +420,12 @@ def _about(view: Any, graph: _Graph, name: str) -> str:
             lines += view.page_text(page)
         slicers = [v for v in view.rows[page] if "slicer" in v["kind"].casefold() and v["fields"]]
         kept = list(dict.fromkeys(measures_in([doc.get("filterConfig"), view.root.get("filterConfig")])))  # a formula can decide which rows stay
+        used += kept
+        tables |= sheets._kept_tables(doc) | sheets._kept_tables(view.root)
         numbers = [*(n for v, own in (*rows, *more) for n in (*own, *v["kept_by"])), *kept]
         # Column totals and what the rows are split by: a slicer changes those as well.
         fields = {graph.tables.get(f["table"].casefold(), "") for v, _ in (*rows, *more) if v not in slicers for f in v["fields"] if f["kind"] != "Measure"}
-        for slicer in (s for s in slicers if id(s) not in listed):
+        for slicer in (s for s in slicers if id(s) not in listed | {id(v) for v, _ in more}):
             tables |= {f["table"] for f in slicer["fields"] if f["table"]}
             lines += [_line(view, slicer), *_idle(view, graph, slicer, numbers, fields)]
         for visual, own in sorted((*rows, *more), key=lambda r: (r[0]["box"] or (0, 0))[1::-1]):
@@ -383,7 +433,9 @@ def _about(view: Any, graph: _Graph, name: str) -> str:
             off = {link.get("source") for link in _rows({"x": doc.get("visualInteractions") or []}, "x") if link.get("target") == visual["id"] and link.get("type") == "NoFilter"}
             if deaf := [s["label"] for s in slicers if s["id"] in off]:
                 lines.append(f"    THIS SLICER DOES NOT CHANGE IT: {', '.join(deaf)}")
-            tables |= {f["table"] for f in visual["fields"] if f["kind"] != "Measure" and f["table"]}
+            tables |= {f["table"] for f in visual["fields"] if f["kind"] != "Measure" and f["table"]} | visual["kept_tables"]
+            used += visual["kept_by"]
+            lines += _same_in_every_row(graph, visual, own)
             if id(visual) not in listed:
                 lines.append(f"    shows it through {', '.join(own[:4])}")
                 for step in own:
@@ -391,19 +443,30 @@ def _about(view: Any, graph: _Graph, name: str) -> str:
                         through[step] = None
                         step = way[step]
                 continue
-            used += [*own, *visual["kept_by"]]
-            split = {f["table"] for f in visual["fields"] if f["kind"] in ("Column", "HierarchyLevel") and f["function"] is None}
-            numbers_here = [f["name"] for f in visual["fields"] if f["kind"] == "Measure"]
-            if "slicer" not in visual["kind"].casefold() and numbers_here:
-                if loose := graph.apart(numbers_here, split):
-                    lines.append(f"    NO RELATIONSHIP connects {', '.join(loose)} with the tables of its number: every row or bar may show the same number")
-                elif not graph.crosses(numbers_here) and (loose := graph.apart(numbers_here, split, any_way=False)):
-                    lines.append(f"    NO FILTER runs from {', '.join(loose)} to the tables of its number (switched off, or only the other way): every row or bar may show the same number")
+            used += own
+            summed |= {f["table"] for f in visual["fields"] if f["function"] is not None}
         alike.setdefault(tuple(lines[start:]), []).append(f"{view.names.get(page, page)}{kind}")
         del lines[start:]
     for body, names in alike.items():
         lines += ["", f"PAGE {names[0]}", *([f"  exactly the same on: {', '.join(names[1:])}"] if names[1:] else []), *body]
-    return "\n".join([*lines, *_origins(view, graph, used, tables, through)])
+    return "\n".join([*lines, *_origins(view, graph, used, tables, through, summed)])
+
+
+def _same_in_every_row(graph: _Graph, visual: dict[str, Any], asked: list[str]) -> list[str]:
+    """Warns when a chart splits one of its numbers by a table that no filter carries over to it."""
+    if "slicer" in visual["kind"].casefold():
+        return []
+    split = {f["table"] for f in visual["fields"] if f["kind"] in ("Column", "HierarchyLevel") and f["function"] is None}
+    every = list(dict.fromkeys(f["name"] for f in visual["fields"] if f["kind"] == "Measure"))
+    added = {graph.tables.get(f["table"].casefold(), "") for f in visual["fields"] if f["function"] is not None}
+    out: dict[tuple[str, str, str], list[str]] = {}
+    for names, also, called in (*(([n], set(), n) for n in every if n in asked), *([([], added, "the figures it adds up")] if added else [])):
+        if loose := graph.apart(names, split, also):
+            out.setdefault(("NO RELATIONSHIP connects", f"{', '.join(loose)} with", ""), []).append(called)
+        elif not graph.crosses(names) and (loose := graph.apart(names, split, also, any_way=False)):
+            out.setdefault(("NO FILTER runs from", f"{', '.join(loose)} to", " (switched off, or only the other way)"), []).append(called)
+    alone = len(every) + bool(added) == 1
+    return [f"    {what} {tables} the tables of {'its number' if alone else ', '.join(numbers[:5])}{why}: every row or bar may show the same number" for (what, tables, why), numbers in out.items()]
 
 
 def _idle(view: Any, graph: _Graph, slicer: dict[str, Any], numbers: list[str], fields: set[str]) -> list[str]:
@@ -422,11 +485,14 @@ def _line(view: Any, visual: dict[str, Any]) -> str:
     return sheets._line(visual, view.fixed) + (" (hidden until a button shows it)" if visual["later"] else "")
 
 
-def _origins(view: Any, graph: _Graph, used: list[str], tables: set[str], through: dict[str, None]) -> list[str]:
+def _origins(view: Any, graph: _Graph, used: list[str], tables: set[str], through: dict[str, None], summed: set[str]) -> list[str]:
     """Formulas step by step, then what they stand on: functions, tables, relationships and security roles."""
     model, lines = graph.model, []
     shown = {graph.tables[t.casefold()] for t in tables if t.casefold() in graph.tables}
     below, all_ = graph.below(used), graph.below(used, shown)
+    groups = {t: graph.named(_bare("\n".join(model["tables"][t]["items"].values()))) for t in sorted(all_["table"]) if model["tables"][t]["items"]}
+    if near := {name for found in groups.values() for kind, name in found if kind == "table"} - groups.keys():
+        all_ = graph.below(used, shown | near)
 
     def formula(name: str, long: int) -> str:
         dax = view.dax[name]
@@ -445,13 +511,18 @@ def _origins(view: Any, graph: _Graph, used: list[str], tables: set[str], throug
     for one in all_["column"]:
         table, column = one.split("\0")
         columns[table].add(column)
-    groups = {t for t, entry in model["tables"].items() if entry["items"]}
-    behind = [t for t in sorted(set(all_["table"]) - groups) if model["tables"][t]["columns"] or model["tables"][t]["text"]]
+    behind = [t for t in sorted(set(all_["table"]) - groups.keys()) if model["tables"][t]["columns"] or model["tables"][t]["text"]]
     if behind:
         lines += ["", "TABLES BEHIND IT", *(f"  {t}: {_told(model, t, columns[t])}" for t in behind)]
-    lines += [f"  {t} (calculation group) can change every measure: " + "; ".join(f"{n} = {sheets._one_line(d)[:160]}" for n, d in list(model["tables"][t]["items"].items())[:12])
-              for t in sorted(groups & set(all_["table"]))]
-    base = set(below["table"]) - groups
+    if groups:
+        lines += ["", "CALCULATION GROUPS (each can change every formula)"]
+    for t, found in groups.items():
+        items = [f"{n} = {dax if len(dax := sheets._one_line(d)) <= 300 else dax[:300] + ' ...'}" for n, d in model["tables"][t]["items"].items()]
+        uses = [name for kind, name in found if kind == "measure"]
+        lines.append(f"  {t}: {'; '.join(items[:12])}" + (f"; and {len(items) - 12} more" if len(items) > 12 else "")
+                     + (f"; formulas they use: {', '.join(uses[:40])}" + (f" and {len(uses) - 40} more" if len(uses) > 40 else "") if uses else ""))
+    data = {graph.tables[t.casefold()] for t in summed if t.casefold() in graph.tables}
+    base = (set(below["table"]) - groups.keys() | data) or set(behind)
     lines += _links(graph, set(behind), base)
     rules = []
     for role, table, rule in ((role, *row) for role, rows in model["roles"].items() for row in rows.items()):
@@ -513,7 +584,7 @@ def _kept_rows(query: str) -> list[str]:
 
 def _private(text: str) -> str:
     """Without texts that look like an address, a path or a person's e-mail; a long one is cut."""
-    text = re.sub(r'"[^"]*"', lambda m: '"..."' if re.search(r"[\\/@]|\.\w{2,}", m[0]) else m[0], text)
+    text = re.sub(r'"(?:[^"]|"")*"', lambda m: '"..."' if re.search(r'\\|@|//|"/|/.*/|\w\.[A-Za-z]{2,}|\d\.\d+\.\d', m[0]) else m[0], text)
     return text if len(text) <= 200 else text[:200] + " ..."
 
 

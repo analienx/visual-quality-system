@@ -192,7 +192,7 @@ Two reports that name the same online model can be compared; `model` in the resu
 checked. If the online models differ or cannot be read, the gate blocks. A model in the older `model.bim` format is compared as
 a whole file.
 
-Changed fields, filters, sorting, interactions, units and decimals, visuals or model files are listed under
+Changed words, fields, filters, sorting, interactions, units and decimals, visuals or model files are listed under
 `meaning.notes` with the old and the new value, because they are often the purpose of the change. `meaning.formulas` names every
 changed formula with its text before and after and where readers see it. For work that should only change styling,
 `--style-only` fails on them too, except units, decimals and a colour scale that turned because the page went from light to dark or back. `--style REPORT_OR_FILE` also fails on colours

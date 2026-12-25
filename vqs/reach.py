@@ -51,6 +51,12 @@ def _clean(header: str, body: list[str]) -> str:
     return "\n".join([header, *(line.strip() for line in body if line.strip() and not _NOISE.match(line.strip()) and not line.strip().startswith("///"))])
 
 
+def _formula_of(header: str, body: list[str]) -> str:
+    """The formula of a calculated column, after the = or as a property; empty for a column that is loaded."""
+    _, equals, value = _split_declaration(header)
+    return _clean(value, body) if equals else next((line.strip().partition(":")[2].strip() for line in body if line.strip().startswith("expression:")), "")
+
+
 def _add(texts: dict[str, str], key: str, text: str) -> None:
     texts[key] = f"{texts[key]}\n{text}" if key in texts else text  # a repeated name hides nothing
 
@@ -72,7 +78,7 @@ def _tmdl_table(model: dict[str, dict[str, str]], table: str, body: list[str]) -
         if kind == "measure":
             _add(model["measures"], name, _clean(value, more))
         elif not _NOISE.match(header):
-            loaded = kind == "column" and not _split_declaration(header)[1] or kind == "partition" and value != "calculated"
+            loaded = kind == "column" and not _formula_of(header, more) or kind == "partition" and value != "calculated"
             for part in ("rest",) if loaded or kind in ("hierarchy", "refreshPolicy") else ("rest", "dax"):
                 _add(model[part], f"table {table}, {kind} {name}".strip(), _clean(header, more))
 
@@ -94,6 +100,8 @@ def _from_schema(model: dict[str, dict[str, str]], file: Path) -> None:
     """The same from a model.bim, which templates and older projects have."""
     root = _read_json(file)
     doc = root.get("model") if isinstance(root, dict) else None
+    if isinstance(root, dict) and "model" not in root:
+        raise ValueError("this file keeps its data model closed")
     kinds = {"relationships": "relationship", "roles": "role", "expressions": "expression", "functions": "function"}
     for plural, kind in kinds.items():
         for row in _rows(doc, plural):
@@ -196,7 +204,8 @@ def _places(report: Path) -> dict[tuple[str | None, str | None], set[str]]:
     docs[(None, None)] = _read_json(report / "definition" / "report.json")
     out = {}
     for place, doc in docs.items():
-        out[place] = {value.casefold() for _, value in _leaves(doc) if isinstance(value, str)}
+        texts = [value for _, value in _leaves(doc) if isinstance(value, str)]
+        out[place] = {text.casefold() for text in texts}.union(*(_refs(text) for text in texts if "[" in text))  # a calculation made in a visual names formulas too
         if "qnavisual" in out[place]:  # its question can name any formula
             out[place].add("\0any")
     return out

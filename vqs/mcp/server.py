@@ -86,7 +86,7 @@ def _dispatch_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
 
             try:
                 return {"tool": "vqs.check", "verdict": "pass", "about": about(arguments["report_dir"], arguments["about"])}
-            except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+            except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError) as exc:
                 return _blocked("vqs.check", str(exc))
         result = check(arguments["report_dir"])
         return result if result["verdict"] == "blocked" else {**result, "judge": question(arguments["report_dir"], limit=60_000)}

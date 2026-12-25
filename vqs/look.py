@@ -25,6 +25,7 @@ from vqs.pbix import is_pbix, unpack
 from vqs.reader import write_prompts
 from vqs.repair.runtime import BridgeUnavailable, LocalBridgePort, _same_path
 from vqs.source_paths import resolve_project_input
+from vqs.theme import _read_json
 from vqs.visual.canvas import CanvasUnproven, crop_canvas, locate_desktop_canvas
 
 _TRIES, _PAUSE = 8, 3.0  # a page is ready when two captures in a row are identical
@@ -59,7 +60,10 @@ def _changed(report: Path, baseline: Path) -> dict[str, Any]:
 
 
 def _expected(sides: dict[str, tuple[str, str | None]], everything: bool) -> dict[str, set[str]] | None:
-    """{page: visuals that may look different}, by their own files and the formulas they show; None when all may."""
+    """{page: visuals that may look different}, by their own files and the formulas they show; None when all may.
+
+    None among a page's visuals means any of them: its filters, a slicer or its other settings changed.
+    """
     from vqs.reach import reach
 
     if everything:
@@ -69,7 +73,14 @@ def _expected(sides: dict[str, tuple[str, str | None]], everything: bool) -> dic
     docs = [_visuals(Path(r)) for r in (base, head)]
     for page, visual in docs[0].keys() | docs[1].keys():
         if docs[0].get((page, visual)) != docs[1].get((page, visual)):
-            out.setdefault(page, set()).add(visual)
+            changed = out.setdefault(page, set())
+            changed.add(visual)
+            if any("slicer" in str((d.get((page, visual), {}).get("visual") or {}).get("visualType")).casefold() for d in docs):
+                changed.add(None)
+    files = [{f.parent.name: _read_json(f) for f in (Path(r) / "definition" / "pages").glob("*/page.json")} for r in (base, head)]
+    for page in files[0].keys() | files[1].keys():
+        if files[0].get(page) != files[1].get(page):
+            out.setdefault(page, set()).add(None)
     for places in (reach(base, base_model, head, head_model) or {"visuals": {}})["visuals"].values():
         for page, visual in places:
             out.setdefault(page, set()).add(visual)
@@ -105,7 +116,7 @@ def _moved(before: Path, after: Path, canvas: tuple[Any, Any], boxes: list[tuple
 
 def _differences(rows: dict[str, dict[str, Any]], reports: dict[str, Path], canvases: dict[str, tuple[Any, Any]], expected: dict[str, set[str]] | None) -> None:
     """Say on each row which visuals look different, and which of them have no reason in the files."""
-    docs = _visuals(reports["after"])
+    docs, was = _visuals(reports["after"]), _visuals(reports["before"])
     for page, row in rows.items():
         if "before" not in row or "after" not in row:
             continue
@@ -117,6 +128,12 @@ def _differences(rows: dict[str, dict[str, Any]], reports: dict[str, Path], canv
                 boxes.append((visual, (at["x"], at["y"], at["width"], at["height"])))
                 facts = _facts(doc)
                 labels[visual] = f"“{facts['label']}” ({facts['kind']})" if facts["label"] != facts["kind"] else facts["kind"]
+        gone = {visual: doc for (p, visual), doc in was.items() if p == page and visual not in here}
+        for visual, doc in gone.items():  # what it covered shows up now
+            place = resolve_visual_canvas_geometry(gone, visual)
+            if (at := place["canvas_position"]) and not place["effective_hidden"] and not is_visual_group(doc):
+                boxes.append((visual, (at["x"], at["y"], at["width"], at["height"])))
+                labels[visual] = f"“{_facts(doc)['label']}” (removed)"
         moved = _moved(Path(row["before"]), Path(row["after"]), canvases[page], boxes)
         if moved is None:
             row["looks_different"] = "not compared: the pictures differ in size or show the whole window"
@@ -124,7 +141,7 @@ def _differences(rows: dict[str, dict[str, Any]], reports: dict[str, Path], canv
         row["looks_different"] = [labels[v] for v in moved] if len(moved) < len(boxes) or len(boxes) < 2 else "every visual"
         if expected is not None:
             may = expected.get(page, set())
-            if odd := [labels[v] for v in moved if v not in may]:
+            if None not in may and (odd := [labels[v] for v in moved if v not in may]):
                 row["without_a_reason_in_the_files"] = odd
             if same := [labels[v] for v in sorted(may & labels.keys()) if v not in moved]:
                 row["changed_but_looks_the_same"] = same

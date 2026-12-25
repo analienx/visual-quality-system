@@ -373,7 +373,7 @@ def _main(argv: list[str] | None = None) -> int:
 
             try:
                 print(about(args.report, args.about))
-            except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+            except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError) as exc:
                 print(f"blocked: {exc}")
                 return 2
             return 0

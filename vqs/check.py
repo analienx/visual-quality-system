@@ -120,7 +120,7 @@ def _projections(visual: dict[str, Any]) -> list[dict[str, Any]]:
             if isinstance(row, dict):
                 kind, name, function = _field(row.get("field"))
                 out.append({"role": part, "kind": kind, "name": name, "function": function,
-                            "dax": str(row["field"]["NativeVisualCalculation"].get("Expression") or "") if kind == "Calculation" else "",
+                            "dax": next((v for p, v in _leaves(row.get("field")) if p[-2:] == ("NativeVisualCalculation", "Expression") and isinstance(v, str)), ""),
                             "table": next((v for p, v in _leaves(row.get("field")) if p[-1] == "Entity" and isinstance(v, str)), ""),
                             "shown": str(row.get("displayName") or row.get("nativeQueryRef") or name)})
     return out
@@ -221,10 +221,10 @@ def _read(folder: Path, settings: set[str] = frozenset(), whole: bool = False) -
         todo += new
     by_page: dict[str, list[dict[str, Any]]] = defaultdict(list)
     # A button can show what is hidden when the page opens, such as a panel with slicers.
-    later = [f.read_text(encoding="utf-8-sig", errors="replace") for f in (folder / "definition").glob("bookmarks/*.bookmark.json")] if whole else []
+    later = _shown_by_bookmarks(folder) if whole else set()
     for (page, _), doc in visuals.items():
         name = doc.get("name")
-        if page in reached and (not doc.get("isHidden") or isinstance(name, str) and name and any(f'"{name}"' in text for text in later)):
+        if page in reached and (not doc.get("isHidden") or name in later):
             by_page[page].append({**_facts(doc), "later": bool(doc.get("isHidden"))})
         elif page in reached and (choice := _choice(doc)) and _stays_hidden(folder, every[page], doc, [
                 other for (at, _), other in visuals.items() if at == page and not other.get("isHidden")]):
@@ -240,6 +240,24 @@ def _read(folder: Path, settings: set[str] = frozenset(), whole: bool = False) -
     order = order.get("pageOrder") if isinstance(order, dict) else None
     rank = {p: i for i, p in enumerate(order)} if isinstance(order, list) and all(isinstance(p, str) for p in order) else {}
     return names, {p: every[p] for p in sorted(reached, key=lambda p: (rank.get(p, len(rank)), p))}, by_page
+
+
+def _shown_by_bookmarks(folder: Path) -> set[str]:
+    """Visuals that a bookmark leaves in sight; it also lists those it hides."""
+    out = set()
+    for file in (folder / "definition").glob("bookmarks/*.bookmark.json"):
+        doc = _read_json(file)
+        options = doc.get("options") if isinstance(doc, dict) else None
+        if isinstance(options, dict) and options.get("suppressDisplay") is True:
+            continue  # it changes filters only
+        todo = [doc]
+        while todo:
+            node = todo.pop()
+            for key, child in node.items() if isinstance(node, dict) else enumerate(node) if isinstance(node, list) else ():
+                if key == "visualContainers" and isinstance(child, dict):
+                    out |= {name for name, state in child.items() if ("display", "mode", "hidden") not in {(*p[-2:], v) for p, v in _leaves(state) if len(p) < 4}}
+                todo.append(child)
+    return out
 
 
 def _choice(doc: dict[str, Any]) -> dict[str, Any] | None:
@@ -328,7 +346,15 @@ def _facts(doc: dict[str, Any]) -> dict[str, Any]:
             "fields": fields, "box": _box(doc), "text": f"{text if fields and not off or _literal(title.get('show')) == 'true' else ''} {below} {body}", "label": label[:70],
             "below": below, "writes": list(dict.fromkeys(writes)),
             "objects": visual.get("objects"), "sort": _sort(visual), "filters": [f.strip() for f in _filter_lines(doc, False)],
-            "kept_by": list(dict.fromkeys(measures_in(doc.get("filterConfig"))))}
+            "kept_by": list(dict.fromkeys(measures_in(doc.get("filterConfig")))), "kept_tables": _kept_tables(doc)}
+
+
+def _kept_tables(doc: Any) -> set[str]:
+    """Tables that a filter in use takes its values from."""
+    config = doc.get("filterConfig") if isinstance(doc, dict) else None
+    rows = config.get("filters") if isinstance(config, dict) else None
+    return {table for row in (rows if isinstance(rows, list) else []) if isinstance(row, dict) and isinstance(row.get("filter"), dict)
+            for table in _entities([row.get("field"), row["filter"]])}
 
 
 def _sort(visual: dict[str, Any]) -> list[str]:
@@ -480,7 +506,9 @@ class View:
 
     def measures(self, visual: dict[str, Any]) -> list[str]:
         """Every measure a visual shows, writes with or is coloured by."""
-        return [*(f["name"] for f in visual["fields"] if f["kind"] == "Measure"), *visual["writes"], *(n for names in _extra(visual, self.fixed) for n in names)]
+        named = {n.casefold() for f in visual["fields"] if f["dax"] for n in re.findall(r"\[([^\[\]]+)\]", f["dax"])}
+        return list(dict.fromkeys([*(f["name"] for f in visual["fields"] if f["kind"] == "Measure"), *visual["writes"], *(n for names in _extra(visual, self.fixed) for n in names),
+                                   *(n for n in self.dax if named and n.casefold() in named)]))
 
 
 @accepts_pbix("report")

@@ -766,7 +766,7 @@ def _meaning(head: str, model: str | None, head_eval: dict[str, Any], base: str,
                             resolve_project_input(base, None)[1] or _unread_model(base),
                             resolve_project_input(head, model)[1] or _unread_model(head))
     # Units, decimals and a scale that turns with dark mode are styling: worth a note, never a style-only failure.
-    kept = [n for n in found["notes"] if not style_only or n["rule"] in ("number_format_changed", "scale_turned_with_page", "words_changed")]
+    kept = [n for n in found["notes"] if not style_only or n["rule"] in ("number_format_changed", "scale_turned_with_page")]
     failing = found["problems"] + [n for n in found["notes"] if n not in kept]
     head_eval["items"] += [{
         "subject": ":".join(filter(None, (f"meaning.{f['rule']}", f["page"], f["visual"]))),
