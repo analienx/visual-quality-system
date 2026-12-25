@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from vqs import web
-from vqs.check import check
+from vqs.check import check, question
 from vqs.cli import main
 from vqs.fleet import find_reports
 from vqs.gate import run as gate
@@ -162,8 +162,8 @@ def test_the_web_page_uses_the_same_engine(pbix, tmp_path):
 
 
 def test_formulas_come_from_a_saved_model_script(tmp_path):
-    from vqs.check import _formulas
-    from vqs.pbix import _saved_scripts
+    from vqs.check import _formulas, _model
+    from vqs.pbix import SCRIPTS, _saved_scripts
 
     script = ("createOrReplace\r\n\r\n\tmodel Model\r\n\r\n\t\ttable T\r\n\r\n\t\t\tmeasure Goal = ```\r\n\t\t\t\t\t[Won] -- not the plan\r\n"
               "\t\t\t\t\t* 0.6\r\n\t\t\t\t\t```\r\n\t\t\tmeasure Won = SUM(T[Sales])\r\n\r\n\t\t\tpartition T = m\r\n\t\t\t\tsource = Sql.Database(\"secret-server\")\r\n")
@@ -171,7 +171,38 @@ def test_formulas_come_from_a_saved_model_script(tmp_path):
         archive.writestr("TMDLScripts/Script%201.tmdl", script.encode("utf-16-le"))
         archive.writestr("TMDLScripts/broken.tmdl", b"\xff\xfe\x00")
     with zipfile.ZipFile(tmp_path / "a.zip") as archive:
-        _saved_scripts(archive, tmp_path / "scripts")
-    text = "\n".join(_formulas(None, tmp_path / "scripts", {"Goal", "Gone"}))
+        _saved_scripts(archive, tmp_path / SCRIPTS)
+    dax, _, _, note = _model(None, tmp_path)
+    text = "\n".join(_formulas(dax, note, {"Goal", "Gone"}))
     assert "Goal = [Won] * 0.6" in text and "Won = SUM(T[Sales])" in text and "no formula found for: Gone" in text
     assert "secret-server" not in text and "may be older" in text
+
+
+@pytest.mark.parametrize("schema,known", [
+    ({"model": {"tables": [{"name": "T", "measures": [{"name": "Goal", "expression": ["[Won]", "* 0.6"]}, {"name": "Won", "expression": "SUM(T[Sales])"}]}]}}, True),
+    ({"model": {"tables": [3, {"name": "T", "measures": {"Goal": 1}, "columns": [None]}], "relationships": "none"}}, False),
+    ({"model": []}, False), ([], False), (None, False)])
+def test_a_template_works_like_a_file_and_shows_its_formulas(pbix, tmp_path, schema, known):
+    from vqs.check import formulas
+
+    body = b"\x00\xd8 not json" if schema is None else json.dumps(schema).encode("utf-16-le")
+    template = write(tmp_path / "Sales.pbit", extra={"DataModelSchema": body})
+    assert find_reports(tmp_path) == [pbix, template]
+    assert formulas(unpack(template, tmp_path / "x")) == ({"Goal": "[Won] * 0.6", "Won": "SUM(T[Sales])"} if known else {})
+    assert check(template)["verdict"] in ("pass", "needs_review") and question(template)
+    if known:
+        assert main(["restyle", str(template), "--brand", "#7A1FA2", "--out", str(tmp_path / "out")]) == 2  # not validated
+        new = tmp_path / "out" / "Sales light.pbit"
+        with zipfile.ZipFile(new) as now:
+            assert now.read("DataModelSchema") == body
+        assert gate(str(new), baseline=template, style_only=True)["verdict"] == "pass"
+
+
+def test_a_template_is_not_turned_into_another_kind_of_file(tmp_path, capsys):
+    from vqs.look import look
+
+    template = write(tmp_path / "Sales.pbit")
+    assert main(["restyle", str(template), "--brand", "#7A1FA2", "--out", str(tmp_path / "new.pbix")]) == 2
+    assert "must end in .pbit" in capsys.readouterr().out and not (tmp_path / "new.pbix").exists()
+    with pytest.raises(ValueError, match="holds no data"):
+        look(template, port=object())

@@ -261,3 +261,61 @@ def test_wrong_shapes_do_not_crash_the_new_rules(report, wrong):
     doc = chart("slicer", Y=SALES)
     doc["visual"]["objects"] = {"general": wrong, "valueAxis": wrong}
     report({**doc, "isHidden": True}, {**chart("barChart", Y=SALES), "filterConfig": wrong}, page={"visualInteractions": wrong, "filterConfig": wrong})
+
+
+def by_measure(name: str) -> dict:
+    return {"expr": {"Measure": {"Expression": {"SourceRef": {"Entity": "T"}}, "Property": name}}}
+
+
+def with_model(folder: Path, tables: dict[str, str], links: str = "Sales.Day Dates.Day") -> Path:
+    model = folder.parent / "R.SemanticModel" / "definition"
+    (model / "tables").mkdir(parents=True)
+    for name, body in tables.items():
+        (model / "tables" / f"{name}.tmdl").write_text(f"table {name}\n{body}", encoding="utf-8")
+    start, _, end = links.partition(" ")
+    (model / "relationships.tmdl").write_text(f"relationship r\n\tfromColumn: {start}\n\ttoColumn: {end}\n" if links else "", encoding="utf-8")
+    return folder
+
+
+@pytest.mark.parametrize("dax,links,silent", [
+    ("DIVIDE([On Time], SELECTEDVALUE(Goal[Percent], 95))", "Sales.Day Dates.Day", True),
+    ("SUM(Goal[Percent])", "Sales.Day Dates.Day", False),  # the table holds figures
+    ("CALCULATE([On Time], TREATAS(VALUES(Goal[Percent]), Sales[Day]))", "Sales.Day Dates.Day", False),  # carried over to the data
+    ("SELECTEDVALUE(Goal[Percent])", "Sales.Day Goal.Percent", False),  # related to the data
+    ("SELECTEDVALUE(Goal[Percent])", "", False)])  # a model without any relationship proves nothing
+def test_a_hidden_choice_that_is_only_a_setting(tmp_path, dax, links, silent):
+    choice = hidden("Percent", "'95 %'")["filterConfig"]["filters"][0]["filter"]
+    choice["From"] = [{"Name": "g", "Entity": "Goal", "Type": 0}]
+    folder = _project(tmp_path, {"Overview": {}}, {"Overview": [
+        {**visual("slicer", [column("Percent")], general={"filter": {"filter": choice}}), "name": "s", "isHidden": True}, visual("card", [SALES])]})
+    with_model(folder, {"Sales": f"\tmeasure Hit = {dax}\n\tcolumn Day\n", "Goal": "\tcolumn Percent\n", "Dates": "\tcolumn Day\n"}, links)
+    assert bool(check(folder)["findings"]) is not silent
+
+
+def test_texts_made_by_formulas_are_named_and_count_as_told(tmp_path):
+    def build(name: str, dax: str) -> Path:
+        title = visual("barChart", [SALES], title=None)
+        title["visual"]["visualContainerObjects"] = {"title": [{"properties": {"text": by_measure("Heading")}}],
+                                                     "subTitle": [{"properties": {"show": lit("true"), "text": lit("'Darker = more'")}}]}
+        shape = visual("shape", title=None, text={"text": by_measure("Header"), "fontColor": {"solid": {"color": lit("'#E8EDF4'")}}, "horizontalAlignment": lit("'center'")})
+        card = visual("card", [SALES], value={"fontColor": {"solid": {"color": by_measure("Alarm")}}},
+                      referenceLabel={"value": by_measure("Last Year")}, dataPoint={"fill": {"solid": {"color": by_measure("Ink")}}})
+        folder = _project(tmp_path / name, {"Overview": hidden("Region", "'North'")}, {"Overview": [title, shape, card]})
+        return with_model(folder, {"T": f"\tmeasure Heading = {dax}\n\tmeasure Header = \"Hello\"\n\tmeasure 'Last Year' = 1\n"
+                                        "\tmeasure Alarm = IF([Last Year] > 0, \"#FF0000\")\n\tmeasure Ink = \"#14213D\"\n"})
+    folder = build("a", '"Sales " & SELECTEDVALUE(T[Region])')
+    assert "hidden_filter" not in {f["rule"] for f in check(folder)["findings"]}
+    text = sheet(folder)
+    for part in ("title written by measure Heading, subtitle “Darker = more”", "text written by measures: Header", "next to the number: Last Year",
+                 "colour set by Alarm", 'Header = "Hello"', "Heading = "):
+        assert part in text, part
+    assert "#E8EDF4" not in text and "center" not in text and "Ink" not in text  # formatting says nothing to a reader
+    assert "hidden_filter" in {f["rule"] for f in check(build("b", 'IF(T[Region] = "North", "Sales")'))["findings"]}  # not said to readers
+
+
+def test_a_long_formula_shows_its_result(tmp_path):
+    measure = {"field": by_measure("Long")["expr"], "queryRef": "T.Long"}
+    folder = with_model(_project(tmp_path, {"Overview": {}}, {"Overview": [visual("card", [measure])]}),
+                        {"T": f"\tmeasure Long = VAR a = 1 {'+ 1 ' * 400} RETURN a * [Rate]\n\tmeasure Rate = 0.5\n"})
+    text = sheet(folder)
+    assert "RETURN a * [Rate]" in text and "Rate = 0.5" in text and len(text) < 1200

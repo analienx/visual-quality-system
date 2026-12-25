@@ -220,7 +220,7 @@ def _main(argv: list[str] | None = None) -> int:
                                      title="All commands")
     restyle_cmd = commands.add_parser(
         "restyle", help="Themed, validated COPY of a report in one command (original untouched)")
-    restyle_cmd.add_argument("report", type=Path, help=".pbix, .pbip or *.Report folder; a .pbix gives a new .pbix")
+    restyle_cmd.add_argument("report", type=Path, help=".pbix, .pbit, .pbip or *.Report folder; a .pbix gives a new .pbix")
     restyle_palette = restyle_cmd.add_mutually_exclusive_group()
     restyle_palette.add_argument("--palette", choices=palette_presets(), default=None,
                                  help="Packaged palette (default executive-blue; see `vqs theme presets`)")
@@ -239,7 +239,7 @@ def _main(argv: list[str] | None = None) -> int:
     restyle_cmd.add_argument("--format", choices=("text", "json"), default="text")
     check_cmd = commands.add_parser(
         "check", help="Will readers understand this report? Hidden filters, wrong titles, meaningless sums")
-    check_cmd.add_argument("report", type=Path, help=".pbix, .pbip, project root or *.Report")
+    check_cmd.add_argument("report", type=Path, help=".pbix, .pbit, .pbip, project root or *.Report")
     check_cmd.add_argument("--format", choices=("text", "json"), default="text")
     check_cmd.add_argument("--ask", action="store_true",
                            help="Print a ready question for any AI: what each page shows, how it is made and what it hides")

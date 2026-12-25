@@ -47,6 +47,7 @@ from vqs.theme import (
 _HEX6 = re.compile(r"#[0-9A-Fa-f]{6}")
 _INK, _PAPER, _BLACK = "#0B1220", "#FFFFFF", "#000000"
 _SHADE_TEXT = re.compile(r"\b(?:dark|light)(?:er|est)\b", re.IGNORECASE)
+_MARKUP = re.compile(r"data:image/svg|<(?:svg|div|span|table|p|style)\b", re.IGNORECASE)
 _AREAS = ("background", "backcolor", "fill", "grid", "border", "outline", "divider", "shade", "columnformatting")
 _DECORATION = {"textbox", "shape", "basicShape", "image", "actionButton", "pageNavigator", "bookmarkNavigator"}
 _TOUCHING = 4  # pixels
@@ -372,19 +373,28 @@ def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any],
                 put(copy, path[:-2], move(value) if "axisColor" in path else _readable_on(value, [ink], against_text, 4.5))
     _save(docs)
     docs.clear()
+    shades: dict[Path, bool] = {}
     for file, doc in colours.documents(report_dir):
         copy = cand_report / file.relative_to(report_dir)
         changed = colours.scales(_read_json(copy), now)
         for path, stops in colours.scales(doc, theme).items():
-            if path not in changed or not colours.flattened(stops, changed[path]):
+            if path not in changed:
+                continue
+            page = file.parents[2] if file.name == "visual.json" else file.parent
+            if page not in shades:
+                shades[page] = any(_SHADE_TEXT.search(f.read_text(encoding="utf-8-sig")) for f in page.glob("visuals/*/visual.json"))
+            told = shades[page]
+            turned = told and not colours.is_diverging(stops["min"], stops["max"]) and (
+                contrast_ratio(stops["min"], _BLACK) > contrast_ratio(stops["max"], _BLACK)) != (
+                contrast_ratio(changed[path]["min"], _BLACK) > contrast_ratio(changed[path]["max"], _BLACK))
+            if not turned and not colours.flattened(stops, changed[path]):
                 continue
             if "dataPoint" in path:
                 pale, strong = palette["gradientMin"], palette["gradientMax"]
             else:  # behind text: the strong end is as strong as the text allows, so the pale end gives way
                 strong = max((changed[path][s] for s in ("min", "max")), key=lambda c: contrast_ratio(c, ground))
                 pale = colours.mix(strong, ground, 0.8)
-            page = file.parents[2] if file.name == "visual.json" else file.parent
-            if any(_SHADE_TEXT.search(f.read_text(encoding="utf-8-sig")) for f in page.glob("visuals/*/visual.json")):
+            if told:
                 # "darker = higher" on the page stays true, also when the page itself turns light or dark.
                 low_is_pale = (colours.lightness(stops["min"]) > colours.lightness(stops["max"])) == (
                     colours.lightness(pale) > colours.lightness(strong))
@@ -397,6 +407,17 @@ def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any],
                 put(copy, (*path, stop, "color"), ends[stop])
     _save(docs)
     docs.clear()
+    for file, doc in colours.documents(report_dir):
+        for paths in _same_fills(doc).values():
+            # Bars that shared a colour belong together. Some are named by a value and keep it, so the others do too.
+            copy = cand_report / file.relative_to(report_dir)
+            fills = [colours.resolve(_at(docs.get(copy) or _read_json(copy), path), now) for path, _ in paths]
+            if len(set(fills)) > 1:
+                kept = next((new for new, (_, old) in zip(fills, paths) if new == old), fills[0])
+                for path, _ in paths:
+                    put(copy, (*path, "expr"), kept)
+    _save(docs)
+    docs.clear()
     before = colours.report_text(report_dir)
     for key, (text, behind) in colours.report_text(cand_report).items():
         if (ratio := contrast_ratio(text, behind)) >= 4.5 or (key in before and contrast_ratio(*before[key]) <= ratio):
@@ -407,6 +428,23 @@ def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any],
         put(cand_report / "definition" / "pages" / page / "visuals" / visual / "visual.json", path, new, whole=True)
     _save(docs)
     return count
+
+
+def _at(node: Any, path: tuple) -> Any:
+    for step in path:
+        node = node[step]
+    return node
+
+
+def _same_fills(doc: dict[str, Any]) -> dict[str, list[tuple[tuple, str]]]:
+    """{colour: [(path, colour)]} of the data colours written more than once in one visual."""
+    visual = doc.get("visual")
+    objects = visual.get("objects") if isinstance(visual, dict) else None
+    out: dict[str, list[tuple[tuple, str]]] = {}
+    for path, colour in _leaf_colours(objects.get("dataPoint") if isinstance(objects, dict) else None):
+        if path[1:] == ("properties", "fill", "solid", "color", "expr", "Literal", "Value"):
+            out.setdefault(colour, []).append((("visual", "objects", "dataPoint", *path[:-3]), colour))
+    return {colour: paths for colour, paths in out.items() if len(paths) > 1}
 
 
 def _leaf_colours(node: Any, path: tuple = ()):
@@ -478,6 +516,54 @@ def _page_names(report_dir: Path) -> dict[str, str]:
     return names
 
 
+def _colours_in_formulas(report_dir: Path, cand_report: Path, palette: dict[str, Any], flipped: bool) -> list[str]:
+    """Measures with colours of their own, named with the pages that use them. Where the formula can be read, only those
+    that no longer suit: unreadable on the new background, or brand colours of the old look."""
+    from vqs.check import formulas
+
+    known, names = formulas(report_dir), _page_names(cand_report)
+
+    def shades(name: str) -> set[str]:
+        todo, seen = [name], set()
+        while todo:
+            if (one := todo.pop()) not in seen:
+                seen.add(one)
+                todo += [m for m in re.findall(r"\[([^\]]+)\]", known.get(one, "")) if m in known]
+        return {h.upper() for one in seen for h in _HEX6.findall(known.get(one, ""))}
+
+    paints: dict[tuple[str, tuple[str, ...]], Counter] = {}
+    draws: dict[tuple[str, tuple[str, ...]], Counter] = {}
+    for file, doc in colours.documents(cand_report):
+        if file.name != "visual.json":
+            continue
+        for name, behind_text in set(colours.painting_measures(doc.get("visual"))):
+            against, own = palette["foreground" if behind_text else "surface"], shades(name)
+            bad = {c for c in own if (contrast_ratio(c, against) < 3 if flipped else not (colours.is_neutral(c) or _is_status(c)))}
+            if bad or (flipped and not own):
+                paints.setdefault((name, tuple(sorted(bad))), Counter())[file.parts[-4]] += 1
+        for name in set(colours.measures_in(doc.get("visual"))):
+            if _MARKUP.search(known.get(name, "")) and (own := shades(name)):
+                draws.setdefault((name, tuple(sorted(own))), Counter())[file.parts[-4]] += 1
+
+    def told(found: dict[tuple[str, tuple[str, ...]], Counter]) -> str:
+        rows = []
+        for (name, bad), pages in sorted(found.items(), key=lambda row: -row[1].total()):
+            some = ", ".join(bad[:4]) + (f" and {len(bad) - 4} more" if len(bad) > 4 else "")
+            rows.append(f"“{name}” ({some + '; ' if some else ''}{_places(pages, names)})")
+        return "; ".join(rows[:8]) + (f"; and {len(rows) - 8} more" if len(rows) > 8 else "")
+
+    return ([f"Formulas return colours: {told(paints)}"] if paints else []) + (
+        [f"Formulas draw pictures (SVG or HTML) in fixed colours: {told(draws)}"] if draws else [])
+
+
+def _places(pages: Counter, names: dict[str, str]) -> str:
+    """“12 visuals on Overview, Sales and 3 more pages”"""
+    first = [str(names.get(p, p)).strip() for p, _ in pages.most_common(2)]
+    count, more = pages.total(), len(pages) - len(first)
+    return f"{count} visual{'s' * (count > 1)} on " + (
+        f"{', '.join(first)} and {more} more page{'s' * (more > 1)}" if more else " and ".join(first))
+
+
 def _left_by_page(report_dir: Path, unresolved: list[dict[str, Any]]) -> dict[str, int]:
     names, left = _page_names(report_dir), Counter()
     for item in unresolved:
@@ -498,11 +584,12 @@ def restyle(report: str | Path, palette: dict[str, Any], mode: str, out: Path,
     text_edits, warnings = _keep_meaning(cand_report, manifest["changes"], palette, mode)
     seamless = _keep_seamless(report_dir, cand_report, palette)
     repaired = _keep_readable(report_dir, cand_report, palette, mode)
-    if (colours.lightness(colours.tokens(report_dir)["background"]) > 0.5) != (mode == "light"):
-        names = _page_names(cand_report)
-        warnings += [f"{names.get(f.parts[-4], f.parts[-4])} / {f.parent.name}: a measure returns colours here, which VQS "
-                     f"cannot adapt to {mode} mode" for f, doc in colours.documents(cand_report)
-                     if f.name == "visual.json" and colours.painted_by_measure(doc.get("visual"))]
+    flipped = (colours.lightness(colours.tokens(report_dir)["background"]) > 0.5) != (mode == "light")
+    fixed = _colours_in_formulas(report_dir, cand_report, palette, flipped)
+    if flipped:
+        warnings += [f"{text}. VQS never changes formulas: adapt them to {mode} mode yourself" for text in fixed]
+    else:
+        notes = [*(notes or []), *(f"{text}. They keep the old look: VQS never changes formulas" for text in fixed)]
     if text_edits or repaired or seamless:  # deliberate re-seal: the audit still checks this digest against the final copy
         manifest.update(candidateDigest=source_digest(cand_report), statusTextEdits=text_edits)
         (Path(out) / "theme-manifest.json").write_text(
@@ -544,15 +631,24 @@ def render_text(result: dict[str, Any]) -> str:
     left = result["coloursLeft"]
     lines.append(f"Custom colours left unchanged: {left}" + (
         " (" + ", ".join(f"{p}: {n}" for p, n in result["coloursLeftByPage"].items()) + ")" if left else ""))
-    kept = result["statusText"]
-    for edit in kept[:12]:
-        lines.append(f"Meaning kept: {edit['page']} / {edit['visual']} "
-                     f"{edit['old']} -> {edit['new']}")
-    if len(kept) > 12:
-        lines.append(f"Meaning kept: {len(kept) - 12} more like these (--format json lists all)")
+    kept = [e for e in result["statusText"] if e["old"] != e["new"]]
+    swaps = Counter((e["old"], e["new"]) for e in kept)
+    for (old, new), count in swaps.most_common(5):
+        rows = [e for e in kept if (e["old"], e["new"]) == (old, new)]
+        where = f"{rows[0]['page']} / {rows[0]['visual']}" if count == 1 else _places(Counter(e["page"] for e in rows), {})
+        lines.append(f"Meaning kept: {where} {old} -> {new}")
+    if len(swaps) > 5:
+        lines.append(f"Meaning kept: {len(swaps) - 5} more colours like these (--format json lists all)")
     if result["readabilityRepairs"]:
         lines.append(f"Kept readable or meaningful: {result['readabilityRepairs']} colours adjusted")
-    lines += [f"CHECK in Desktop: {w}" for w in result["warnings"]]
+    same: dict[str, list[tuple[str, str]]] = {}
+    for warning in result["warnings"]:
+        place = re.match(r"(.+) / ([\w-]+): (.+)$", warning)
+        same.setdefault(place[3] if place else warning, []).append((place[1], place[2]) if place else ("", ""))
+    for text, places in same.items():
+        where = f"{places[0][0]} / {places[0][1]}: " if len(places) == 1 and places[0][0] else (
+            f"{_places(Counter(p for p, _ in places), {})}: " if places[0][0] else "")
+        lines.append(f"CHECK in Desktop: {where}{text}" + (" (--format json lists all)" if len(places) > 1 else ""))
     for item in result.get("adjusted") or []:
         lines.append(f"Brand colour adjusted for visibility on the {result['mode']} surface: "
                      f"{item['brand']} {item['old']} -> {item['new']}")
@@ -616,7 +712,10 @@ def request(report: str | Path, *, palette: str | None = None, brand: str | None
     out = Path(out) if out is not None else default_out()
     if not is_pbix(report):
         return restyle(report, colours, mode, out, label, adjusted=adjusted, notes=notes)
-    target = out if is_pbix(out) else out / f"{Path(report).stem} {mode}.pbix"
+    kind = Path(report).suffix.lower()
+    if is_pbix(out) and out.suffix.lower() != kind:
+        raise ThemeError(f"the new file must end in {kind}, like the original")
+    target = out if is_pbix(out) else out / f"{Path(report).stem} {mode}{kind}"
     if target.exists():
         raise ThemeError(f"{target} already exists")
     with tempfile.TemporaryDirectory(prefix="vqs-", ignore_cleanup_errors=True) as tmp:
@@ -628,7 +727,7 @@ def request(report: str | Path, *, palette: str | None = None, brand: str | None
         else:
             target = "not written"
     return {**result, "copy": str(target), "open": str(target),
-            "originalUnmodifiedProof": "the .pbix was only read; its data model was copied byte for byte"}
+            "originalUnmodifiedProof": f"the {kind} was only read; its data model was copied byte for byte"}
 
 
 def cli(args) -> int:

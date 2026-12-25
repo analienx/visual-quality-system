@@ -36,7 +36,7 @@ const actions = {
   style: (file) => { style = mount(file); return {}; },
   sketch: ({ page, options }) => call("sketch", report, page, withStyle(options)),
   make: ({ options }) => {
-    const done = call("make", report, "/tmp/new.pbix", withStyle(options));
+    const done = call("make", report, `/tmp/new.${report.split(".").pop().toLowerCase()}`, withStyle(options));
     if (done.file) { done.blob = new Blob([py.FS.readFile(done.file)], { type: "application/octet-stream" }); py.FS.unlink(done.file); }
     return done;
   },

@@ -36,7 +36,8 @@ SCRIPTS = "saved-scripts"  # next to the unpacked report
 
 
 def is_pbix(path: Any) -> bool:
-    return isinstance(path, (str, Path)) and Path(path).suffix.casefold() == ".pbix"
+    """An ordinary report file or a template (.pbit), which holds the same report and the model without its data."""
+    return isinstance(path, (str, Path)) and Path(path).suffix.casefold() in (".pbix", ".pbit")
 
 
 def _open(path: str | Path) -> zipfile.ZipFile:
@@ -88,7 +89,8 @@ def _model_fingerprint(archive: zipfile.ZipFile) -> str:
 def unpack(pbix: str | Path, folder: Path) -> Path:
     """Write the report of `pbix` as a project under `folder`; returns its *.Report folder.
 
-    The model next to it holds only a fingerprint, so a comparison sees that the data model changed, not how.
+    The model next to it holds a fingerprint, so a comparison sees that the data model changed, not how. A template
+    keeps its tables and formulas readable, so they are there as well.
     """
     pbix, label = Path(pbix), Path(pbix).name
     stem = re.sub(r"[^\w -]", "_", pbix.stem)[:40].strip() or "report"
@@ -99,15 +101,27 @@ def unpack(pbix: str | Path, folder: Path) -> Path:
                 target = report.joinpath(*info.filename.split("/")[1:])
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(archive.read(info))
-            fingerprint = _model_fingerprint(archive)
+            fingerprint, schema = _model_fingerprint(archive), _template_model(archive)
             _saved_scripts(archive, folder / SCRIPTS)
         except _DAMAGED as exc:
             raise PbixError(f"{label} is damaged and cannot be read: {exc}") from exc
     model.mkdir(parents=True, exist_ok=True)
-    (model / "model.bim").write_text(json.dumps({"fingerprint": fingerprint}), encoding="utf-8")
+    (model / "model.bim").write_text(json.dumps({"fingerprint": fingerprint, **schema}), encoding="utf-8")
     (report / "definition.pbir").write_text(json.dumps(
         {"version": "4.0", "datasetReference": {"byPath": {"path": f"../{model.name}"}}}), encoding="utf-8")
     return report
+
+
+def _template_model(archive: zipfile.ZipFile) -> dict[str, Any]:
+    info = next((i for i in archive.infolist() if i.filename == "DataModelSchema"), None)
+    if info is None or info.file_size > 128 * 2**20:
+        return {}
+    raw = archive.read(info)
+    try:
+        doc = json.loads(raw.decode("utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-16-le" if raw[1:2] == b"\0" else "utf-8-sig"))
+    except ValueError:
+        return {}  # the formulas are then reported as not readable
+    return {"model": doc["model"]} if isinstance(doc, dict) and "model" in doc else {}
 
 
 def _saved_scripts(archive: zipfile.ZipFile, folder: Path) -> None:
