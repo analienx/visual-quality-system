@@ -368,3 +368,14 @@ def test_followup_a_column_formula_written_as_a_property(body):
     lines = ["\t\tdataType: int64", *(f"\t\t{line}" for line in body), "\t\tlineageTag: x"]
     assert reach._formula_of("column C", lines) == "T[a] + 1"
     assert reach._formula_of("column C", ["\t\tdataType: int64"]) == ""
+
+
+def test_followup_gate_prints_no_fences_and_fencing_alone_is_no_change(pair):  # noqa: F811
+    models = [str(f.parent / "R.SemanticModel" / "definition") for f in pair]
+    change(pair[1], "measure Orders = COUNTROWS(Sales)", "measure Orders = ```\n\t\t\tCOUNTROWS(Sales)\n\t\t\t```")
+    assert not reach.reach(pair[0], models[0], pair[1], models[1])["formulas"]
+    change(pair[1], "\t\t\tCOUNTROWS(Sales)", "\t\t\tCOUNTROWS(Sales) + 1")
+    [row] = reach.changed_formulas(reach.reach(pair[0], models[0], pair[1], models[1]), pair[1])
+    assert "```" not in row["was"] + row["now"] and "COUNTROWS(Sales) + 1" in row["now"]
+    # Backticks inside a text of the formula are part of it.
+    assert reach._clean("```", ["SUM(x)", "```", "targetExpression = ```", "5", "```", 'x = "```"']) == 'SUM(x)\ntargetExpression =\n5\nx = "```"'

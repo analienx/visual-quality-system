@@ -18,6 +18,7 @@ from vqs.theme import _read_json
 _NOISE = re.compile(r"(?:lineageTag|sourceLineageTag|displayFolder|changedProperty|annotation|description)\b")
 _NOISE_KEYS = {"lineageTag", "sourceLineageTag", "displayFolder", "changedProperties", "annotations", "description", "modifiedTime", "structureModifiedTime"}
 _NOISE_FILES = {".platform", "diagramLayout.json"}
+_FENCE = re.compile(r"(?:^|(?<== ))```$")  # of TMDL: alone on a line, or after "=" at its end
 
 
 def _blocks(lines: list[str]) -> list[tuple[str, list[str]]]:
@@ -48,7 +49,8 @@ def _named(header: str) -> tuple[str, str, str]:
 
 def _clean(header: str, body: list[str]) -> str:
     """The text of an object without marks that change nothing readers see."""
-    return "\n".join([header, *(line.strip() for line in body if line.strip() and not _NOISE.match(line.strip()) and not line.strip().startswith("///"))])
+    lines = [header, *(line.strip() for line in body if line.strip() and not _NOISE.match(line.strip()) and not line.strip().startswith("///"))]
+    return "\n".join(kept for line in lines if (kept := _FENCE.sub("", line).rstrip()))
 
 
 def _depth(line: str) -> int:
@@ -67,7 +69,7 @@ def _formula_of(header: str, body: list[str]) -> str:
                 if more.strip() and _depth(more) <= _depth(line):
                     break
                 own.append(more)
-            return _clean(found[1].strip(), [more for more in own if more.strip() != "```"]).strip("` \n")
+            return _clean(found[1].strip(), own)
     return ""
 
 

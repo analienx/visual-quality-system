@@ -48,7 +48,7 @@ def _dax(value: str, body: list[str]) -> str:
         if len(line.expandtabs(4)) - len(line.expandtabs(4).lstrip()) == depth and (_PROPERTY.match(line.strip()) or _NOISE.match(line.strip())):
             break
         kept.append(line)
-    return _clean(kept[0], [line for line in kept[1:] if line.strip() != "```"]).replace("= ```\n", "= ").strip()
+    return _clean(kept[0], kept[1:])
 
 
 def _empty() -> dict[str, Any]:
