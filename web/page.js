@@ -19,7 +19,7 @@ const working = (text) => { busy = Boolean(text); $("status").textContent = text
 async function open(file, sample = false) {
   if (busy || !file) return;
   fail(""); isSample = sample;
-  if (!/\.pbix$/i.test(file.name)) return fail("That is not a .pbix file. In Power BI Desktop, use File > Save as and choose .pbix.");
+  if (!/\.pbi[xt]$/i.test(file.name)) return fail("That is not a .pbix file. In Power BI Desktop, use File > Save as and choose .pbix.");
   working(`Reading ${file.name}…`);
   const got = await ask("open", file);
   working("");
@@ -112,7 +112,7 @@ $("make").onclick = async () => {
   url = URL.createObjectURL(got.blob);
   $("download").hidden = isSample; // the sample has no data model, so Power BI could not open it
   $("download").href = url;
-  $("download").download = $("name").textContent.replace(/\.pbix$/i, " new look.pbix");
+  $("download").download = $("name").textContent.replace(/\.pbi[xt]$/i, " new look$&");
   if (isSample) $("checks").append(el("li", "This is a sample without data, so there is no file to download. Choose your own .pbix to get one."));
   $("verdict").focus();
 };

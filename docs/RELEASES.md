@@ -6,7 +6,13 @@
 
 ## Published versions
 
-### v0.12.1 — latest
+### v0.13.0 — latest
+
+**Published 25 December 2026.** Templates (`.pbit`) work, `vqs check --ask` names the formulas behind titles, texts and colours, and restyles stay true to the page. Found by running every command on 22 large public reports. The owner accepted author-side review alone.
+
+[Download v0.13.0](https://github.com/analienx/visual-quality-system/releases/tag/v0.13.0) · [SHA-256 checksums](https://github.com/analienx/visual-quality-system/releases/download/v0.13.0/SHA256SUMS) · [Release notes and limits](RELEASE_NOTES_v0.13.0.md)
+
+### v0.12.1
 
 **Published 24 December 2026.** The agent skill now says who checks what in a report: VQS rules, a small model, a strong model or the person. Text only, no code changes. The owner accepted author-side review alone.
 

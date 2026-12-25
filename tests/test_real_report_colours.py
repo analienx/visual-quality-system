@@ -302,9 +302,9 @@ def test_colours_from_a_measure_are_announced_when_the_mode_flips(report, tmp_pa
     _put(report, "scale", "tableEx", {"values": [{"properties": {"backColor": _scale("#FCE4D6", "#D4EDFC")}}]})
     _dark(report, tmp_path)
     text = capsys.readouterr().out
-    assert "cells: a measure returns colours here" in text and "scale: a measure" not in text
+    assert "Formulas return colours: “Colour” (1 visual on Page T1). VQS never changes formulas" in text
     assert _run(report, tmp_path / "light") == 0
-    assert "a measure returns colours" not in capsys.readouterr().out
+    assert "Formulas return colours" not in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("broken", [
@@ -418,3 +418,52 @@ def test_gate_still_blocks_when_the_online_model_is_not_proven_the_same(workdir,
         twin = _online(workdir, "twin", link)
         if not (isinstance(link, dict) and isinstance(link["byConnection"], dict) and any(link["byConnection"].values())):
             assert gate.run(str(twin), baseline=head)["verdict"] == "blocked"
+
+
+def _formulas_in_the_model(report, *measures):
+    folder = report.parent / "Demo.SemanticModel" / "definition" / "tables"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "Looks.tmdl").write_text("table Looks\n" + "".join(f"\tmeasure {m}\n" for m in measures), encoding="utf-8")
+
+
+def test_formulas_with_colours_are_named_once_with_what_does_not_suit(report, tmp_path, capsys, fake_ms):  # noqa: F811
+    _formulas_in_the_model(report, "Ink = [Base Ink]", '\'Base Ink\' = "#14213D"', 'Fine = "#35C9B4"',
+                           'Bar = "data:image/svg+xml;utf8,<svg><rect fill=\'#2F5D9F\'/></svg>"')
+
+    def by(name):
+        return {"solid": {"color": {"expr": {"Measure": {"Expression": {}, "Property": name}}}}}
+    for n in range(3):
+        _put(report, f"t{n}", "tableEx", {"values": [{"properties": {"fontColorPrimary": by("Ink")}}]})
+    _put(report, "ok", "tableEx", {"values": [{"properties": {"fontColorPrimary": by("Fine")}}]})
+    _put(report, "bar", "image", {"image": [{"properties": {"sourceField": {"expr": {"Measure": {"Expression": {}, "Property": "Bar"}}}}}]})
+    _dark(report, tmp_path)
+    text = capsys.readouterr().out
+    assert text.count("Formulas return colours") == 1 and "“Ink” (#14213D; 3 visuals on Page T1)" in text
+    assert "“Fine”" not in text  # readable on the dark page
+    assert "Formulas draw pictures (SVG or HTML) in fixed colours: “Bar” (#2F5D9F; 1 visual on Page T1)" in text
+    assert _run(report, tmp_path / "light") == 0  # nothing flips: the picture is only a note
+    text = capsys.readouterr().out
+    assert "CHECK in Desktop: Formulas" not in text and "“Bar”" in text
+
+
+def test_darker_is_higher_stays_true_in_shaded_cells(report, tmp_path, fake_ms):  # noqa: F811
+    _put(report, "heat", "pivotTable", {"values": [{"properties": {"backColor": _scale("#F4F6FA", "#6FA8D3", "#DCEAF6")}}]},
+         {"title": [{"properties": {"text": _lit("'Activity | Darker cells = higher activity'")}}]})
+    out, _ = _dark(report, tmp_path)
+    doc = json.loads((out / "definition/pages/T1/visuals/heat/visual.json").read_text(encoding="utf-8"))
+    [ends] = colours.scales(doc, colours.tokens(out)).values()
+    assert contrast_ratio(ends["max"], "#000000") < contrast_ratio(ends["min"], "#000000")
+    for row in ("surface", "rowAlternate"):  # the highest value stands out from the table, and all are readable
+        assert contrast_ratio(ends["max"], DARK[row]) >= 1.5
+    assert contrast_ratio(ends["min"], ends["max"]) >= 1.4 and contrast_ratio(ends["min"], DARK["foreground"]) >= 4.5
+    assert not meaning.compare(report, out)["problems"]
+
+
+def test_bars_that_shared_a_colour_still_share_it(report, tmp_path, fake_ms):  # noqa: F811
+    paid = {"data": [{"scopeId": {"Comparison": {"ComparisonKind": 0, "Left": {"Column": {
+        "Expression": {"SourceRef": {"Entity": "T"}}, "Property": "State"}}, "Right": {"Literal": {"Value": "'Paid'"}}}}}]}
+    fills = [("#E8833A", paid), ("#E8833A", {"metadata": "T.Costs"}), ("#2563EB", {"metadata": "T.Sales"})]
+    _put(report, "bars", "clusteredColumnChart", {"dataPoint": [{"properties": {"fill": _hex(c)}, "selector": s} for c, s in fills]})
+    out, _ = _dark(report, tmp_path)
+    one, two, other = (_shown(out, "bars", "objects", "dataPoint", n, "properties", "fill") for n in range(3))
+    assert one == two != other

@@ -273,7 +273,8 @@ def test_red_kpis_stand_out_from_cards_without_their_own_colour(tmp_path, capsys
     for name in ("bad1", "bad2"):
         _kpi(report, name, "#BE123C")
     assert _run(report, tmp_path / "out", "--mode", "dark") == 0
-    assert capsys.readouterr().out.count("Meaning kept") == 2
+    [line] = [x for x in capsys.readouterr().out.splitlines() if x.startswith("Meaning kept")]
+    assert "2 visuals on Page T1 #BE123C -> " in line
 
 
 def test_red_kpi_that_stands_out_stays_red(tmp_path, capsys, fake_ms):

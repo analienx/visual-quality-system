@@ -22,7 +22,7 @@ VQS is a command line tool (`vqs`). With the `vqs-mcp` server connected, use the
 | "Did this change break anything?", a pull request | `vqs gate CHANGED --baseline ORIGINAL` |
 | One reusable house style | `vqs learn BEST_REPORT --out house-style.json`, then pass it as `--style` |
 
-REPORT is a `.pbix`, a `.pbip`, its folder or a `*.Report` folder. From a `.pbix`, `restyle` writes a new `.pbix` with its data. Only `set`, `theme` and hand edits need a project: ask the person to use File > Save as > Power BI project. Do not recolour visual by visual: `restyle` does the whole report in seconds.
+REPORT is a `.pbix`, a template (`.pbit`), a `.pbip`, its folder or a `*.Report` folder. From a `.pbix`, `restyle` writes a new `.pbix` with its data. Only `set`, `theme` and hand edits need a project: ask the person to use File > Save as > Power BI project. Do not recolour visual by visual: `restyle` does the whole report in seconds.
 
 ## Always in this order
 
@@ -53,9 +53,9 @@ Use the cheapest level that can answer. Always do 1 and 2, one `vqs` command per
 | 4. Intent | The person | Whether a filter is deliberate, which goal is the real one |
 
 1. **Facts.** Rule hits are few but certain: do not leave one out without a reason.
-2. **Meaning.** `--ask` (MCP: `judge` in `vqs_check`) prints a question and a short sheet of the report. Answer it yourself. If the sheet lists formulas, read them too: a goal, a percentage or a profit is often not what its name says. **Several reports:** run `--ask` for one report, write down its findings under its name, and only then open the next. Small models mix reports up otherwise: with a small model, take at most five large reports in one session and offer the rest for a new one. Do not read the report's JSON files for this.
+2. **Meaning.** `--ask` (MCP: `judge` in `vqs_check`) prints a question and a short sheet of the report. Answer it yourself. If the sheet lists formulas, read them too: a goal, a percentage or a profit is often not what its name says, and a title "written by measure X" says what X returns. **Several reports:** run `--ask` for one report, write down its findings under its name, and only then open the next. Small models mix reports up otherwise: with a small model, take at most five large reports in one session and offer the rest for a new one. Do not read the report's JSON files for this.
 3. **Prove every finding**, yours or a subagent's: find the line in the sheet that shows it. Read filters slowly: "shows only X" and "leaves out X" are opposites. No line, no finding. If a text on that page already says it, drop it for that page. If it depends on the numbers, make it a question.
-4. **Go to level 3 only if** big decisions depend on the report, a finding or question depends on a calculation or the numbers, or the sheet says formulas are not readable and the person wants certainty. Check only the measures in question. In a project, read them in the `.tmdl` files. A `.pbix` usually hides them: ask the person to save it as a project (`.pbip`), and ask before you install anything. If you stop at level 2, say that the calculations were not checked.
+4. **Go to level 3 only if** big decisions depend on the report, a finding or question depends on a calculation or the numbers, or the sheet says formulas are not readable and the person wants certainty. Check only the measures in question. In a project, read them in the `.tmdl` files. A `.pbix` usually hides them: ask the person for a template (File > Export > Power BI template, `.pbit`: no data, but queries and server names stay in it) or a project (`.pbip`), and ask before you install anything. If you stop at level 2, say that the calculations were not checked.
 5. **Report** the worst first, in the person's language: page, visual, what readers would wrongly believe, the fix. Then what you could not judge, and the questions only the person can answer. The usual fix for a deliberate filter is to say it on the page ("2014 only").
 6. Change titles, labels or filters only if the person asked for changes, and run `vqs gate` without `--style-only` afterwards.
 

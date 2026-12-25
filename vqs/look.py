@@ -178,6 +178,8 @@ def look(report: str | Path, baseline: str | Path | None = None, out: Path | Non
     if port is None and os.name != "nt":
         raise ValueError("look needs Windows with Power BI Desktop")
     files = {**({"before": baseline} if baseline is not None else {}), "after": report}
+    if any(str(path).casefold().endswith(".pbit") for path in files.values()):
+        raise ValueError("a template (.pbit) holds no data to show: open it in Power BI Desktop, load the data and save it as .pbix")
     with tempfile.TemporaryDirectory(prefix="vqs-", ignore_cleanup_errors=True) as tmp:
         sides = {side: (str(unpack(path, Path(tmp).resolve() / side)), None) if is_pbix(path)
                  else resolve_project_input(str(path)) for side, path in files.items()}

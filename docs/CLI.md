@@ -1,6 +1,6 @@
 # VQS command reference
 
-Install the [v0.12.1 release wheel](https://github.com/analienx/visual-quality-system/releases/tag/v0.12.1) with `pip install <wheel-file>` (use `pip install -e .` only for development). `vqs --version` prints the version; `python -m vqs` works too.
+Install the [v0.13.0 release wheel](https://github.com/analienx/visual-quality-system/releases/tag/v0.13.0) with `pip install <wheel-file>` (use `pip install -e .` only for development). `vqs --version` prints the version; `python -m vqs` works too.
 
 | Command | What it does | Changes files |
 |---|---|---|
@@ -16,7 +16,7 @@ Install the [v0.12.1 release wheel](https://github.com/analienx/visual-quality-s
 | [`doctor`](#vqs-doctor) | Which outside tools are installed | no |
 
 Exit codes: `0` fine, `1` needs attention, `2` could not be done or checked. `2` is never a pass. No command approves a report.
-The [user guide](USER_GUIDE.md) shows how the commands work together. All commands except `set` and `theme` also take an ordinary `.pbix`.
+The [user guide](USER_GUIDE.md) shows how the commands work together. All commands except `set` and `theme` also take an ordinary `.pbix`, and all of those except `look` take a template (`.pbit`).
 
 <a id="restyle-a-report"></a>
 ## Restyle a report (`vqs restyle`)
@@ -29,7 +29,7 @@ vqs restyle "Sales.pbip" --style "Best.pbip"                # make it look like 
 vqs fleet "C:/Reports" --style "Best.pbip"                  # the same for every report in a folder
 ```
 
-- **From a `.pbix`:** a new `.pbix` named `NAME light.pbix` or `NAME dark.pbix` in `--out DIR`, or exactly `--out NEW.pbix`; an existing file is never overwritten. Only the report inside is replaced. The data model is copied byte for byte and never opened, so VQS sees that a model changed, not how. Power BI's signature over its settings (`SecurityBindings`) belongs to one file and is left out; Power BI writes a new one when you save.
+- **From a `.pbix`:** a new `.pbix` named `NAME light.pbix` or `NAME dark.pbix` in `--out DIR`, or exactly `--out NEW.pbix`; an existing file is never overwritten. A `.pbit` gives a new `.pbit`. Only the report inside is replaced. The data model is copied byte for byte and never opened, so VQS sees that a model changed, not how. Power BI's signature over its settings (`SecurityBindings`) belongs to one file and is left out; Power BI writes a new one when you save.
 - **What it writes for a project:** a new folder with the themed report, its model and `.pbip`. `--out DIR` chooses the folder; the default is a new one in the user state directory. The original is never changed.
 - **`--palette NAME`** takes any name from `vqs theme presets` (default `executive-blue`); `--mode light|dark` (default light). Three palettes have no light version, and VQS says so when it falls back.
 - **`--brand`** takes 1-3 `#RRGGBB` colours. The first leads the charts, table headers and accents. A colour stays exact unless it would be hard to see on the background; then it is made darker or lighter and the change is printed.
@@ -41,7 +41,7 @@ vqs fleet "C:/Reports" --style "Best.pbip"                  # the same for every
 - **Colour scales (maps, charts coloured by value):** if the page says "darker" or "lighter", the scale keeps its direction so the text stays true. Any other scale that ends up reversed is printed as `CHECK in Desktop`.
 - **Conditional formatting:** rules are kept. Text colours in a rule keep their hue but are made lighter or darker when they would be hard to read, and each change is printed. Cell colours in a rule are treated the same way. If one rule colours the cell and another its text, VQS prints `CHECK in Desktop` instead of guessing.
 - **The report's own theme:** its sizes, fonts and switches are kept; only colours change. White and grey theme colours stay white and grey areas. A scale from one colour to another (red to blue) and a red, amber or green set for a named measure keep their colours.
-- **Readable text:** VQS works out what is behind each text (banner, shape, panel, row) and adjusts text that became harder to read. The output counts these as `Kept readable or meaningful`. Labels of columns and bars can sit inside the bar, so VQS does not judge them. Colours that a measure returns cannot be adapted; when light becomes dark or the reverse, those visuals are printed as `CHECK in Desktop`.
+- **Readable text:** VQS works out what is behind each text (banner, shape, panel, row) and adjusts text that became harder to read. The output counts these as `Kept readable or meaningful`. Labels of columns and bars can sit inside the bar, so VQS does not judge them. VQS never changes formulas. Measures that return colours, or draw pictures (SVG, HTML) in fixed colours, are named with the pages that use them: as `CHECK in Desktop` when light becomes dark or the reverse, otherwise as a note.
 - **Left unchanged:** colours VQS cannot classify safely. The output counts them per page.
 - **Exit codes:** `0` no new Microsoft validation errors or warnings; `1` new ones in the copy; `2` refused, the validator could not run (the copy is not validated) or a failed integrity check. Up to v0.9.1, `1` and `2` were swapped for new errors and a missing validator.
 
@@ -59,13 +59,13 @@ Read-only. Prints the five worst kinds of findings with places and the fix, and 
 
 | Finding | When it is reported |
 |---|---|
-| Readers see only part of the data and are not told | A page or the whole report is filtered, the filter is hidden from readers (or set in a slicer nobody can see), and no text on the page mentions its value. Switches (true, false, small numbers, "not blank") are ignored |
+| Readers see only part of the data and are not told | A page or the whole report is filtered, the filter is hidden from readers (or set in a slicer nobody can see), and no text on the page mentions its value. Switches (true, false, small numbers, "not blank") and settings that leave no data out, such as a target, are ignored |
 | A visual adds up IDs, years or codes | The field's name says so and it is summed |
 | A title promises something the chart does not show | The title says "by X", the report has a field X, and nothing like it is in the chart. English titles only |
 | Bars do not start at zero | The axis start is fixed above zero |
 | Only the first or last few are shown and nothing says so | A Top N filter, without "top", "largest" or the number in the title or on the page |
 | An axis is logarithmic and nothing says so | The value axis has the setting, and no text mentions it |
-| Months or weekdays are not in calendar order | A text column such as "Weekday Name" without a sort-by column. Needs a project (`.pbip`): a `.pbix` does not show it |
+| Months or weekdays are not in calendar order | A text column such as "Weekday Name" without a sort-by column. Needs a project (`.pbip`) or a template (`.pbit`): a `.pbix` does not show it |
 | Slices or stacked bars are averages or percentages | One such value split into parts. Shares and average sizes are left alone, because those do add up |
 | A big number is a sum of percentages or averages | Cards, KPIs and gauges only |
 | Visuals with the same title show different things | On one page, with different fields, not on top of each other |
@@ -73,7 +73,7 @@ Read-only. Prints the five worst kinds of findings with places and the fix, and 
 | Readers see names from the database | `cust_nm` or "Sum of Qty" shown in a table, a card or an automatic title |
 | Page tabs still have their default name | "Page 1", in reports with more than one page |
 
-**`--ask`** prints a question and, for every page readers can reach: page texts, filters (and whether readers can see them), and for each visual its title, fields, how they are added up, labels that differ from the field's name, axis starts, log scales, sorting, top-N limits and what drives the colours. For projects the DAX of the measures follows. A `.pbix` shows formulas only when someone left a model script (TMDL view) in it, and the sheet says that they may be out of date. Queries and data sources are never included. Exit `0`, or `2` when the report cannot be read. The MCP tool `vqs_check` returns the same text as `judge`, cut at 60,000 characters with a note.
+**`--ask`** prints a question and, for every page readers can reach: page texts, filters (and whether readers can see them), and for each visual its title, fields, how they are added up, labels that differ from the field's name, axis starts, log scales, sorting, top-N limits, what drives the colours, and the measures that write titles and texts. For projects and templates the DAX of the measures follows; a very long formula shows its start and its end. A `.pbix` shows formulas only when someone left a model script (TMDL view) in it, and the sheet says that they may be out of date. Queries and data sources are never included. Exit `0`, or `2` when the report cannot be read. The MCP tool `vqs_check` returns the same text as `judge`, cut at 60,000 characters with a note.
 
 Hidden visuals are skipped, and so are hidden pages unless a button leads there. VQS reads the set-up, not the numbers. We read samples of every rule's hits in 241 public reports and removed the rules that were often wrong, so silence is not proof that a report is clear. Exit `0` nothing found, `1` findings, `2` could not be read. Up to v0.10.0 another command had this name.
 
@@ -224,10 +224,10 @@ The runner image and package index remain external inputs; a locked mirror or
 verified release wheel is needed if your environment requires stronger supply
 chain reproducibility.
 
-The gate and composite GitHub Action ship in v0.3.0 and continue in v0.12.1. VQS is not currently published
+The gate and composite GitHub Action ship in v0.3.0 and continue in v0.13.0. VQS is not currently published
 as a PyPI distribution. Select and review the source commit yourself, or use a
-[published release artifact](https://github.com/analienx/visual-quality-system/releases/tag/v0.12.1)
-after verifying its [SHA-256 digest](https://github.com/analienx/visual-quality-system/releases/download/v0.12.1/SHA256SUMS)
+[published release artifact](https://github.com/analienx/visual-quality-system/releases/tag/v0.13.0)
+after verifying its [SHA-256 digest](https://github.com/analienx/visual-quality-system/releases/download/v0.13.0/SHA256SUMS)
 and supported capabilities.
 
 The job deliberately uses `pull_request`, read-only repository permissions,

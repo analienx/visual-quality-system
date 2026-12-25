@@ -332,14 +332,34 @@ def flattened(before: dict[str, str], after: dict[str, str]) -> bool:
                                          or is_neutral(after["max"], 0.06))
 
 
-def painted_by_measure(node: Any, colour: bool = False) -> bool:
-    """A colour property whose value a measure or column returns, not a scale or a rule with colours in the file."""
+def painting_measures(node: Any, path: tuple = ()):
+    """(name, is it behind text) of every measure or column whose value is used as a colour, not in a scale or a rule."""
     if isinstance(node, dict):
-        if colour and node.keys() & {"Measure", "Aggregation", "Column"}:
-            return True
-        return any(painted_by_measure(child, colour or str(key).casefold().endswith("color"))
-                   for key, child in node.items() if key not in ("FillRule", "Conditional"))
-    return isinstance(node, list) and any(painted_by_measure(child, colour) for child in node)
+        if any(str(step).casefold().endswith("color") for step in path):
+            for kind in ("Measure", "Aggregation", "Column"):
+                if kind in node:
+                    inner = node[kind] if isinstance(node[kind], dict) else {}
+                    yield str(inner.get("Property") or "a field"), "dataPoint" not in path and any(
+                        word in str(step).casefold() for step in path for word in ("background", "backcolor", "fill"))
+                    return
+        for key, child in node.items():
+            if key not in ("FillRule", "Conditional"):
+                yield from painting_measures(child, (*path, key))
+    elif isinstance(node, list):
+        for child in node:
+            yield from painting_measures(child, path)
+
+
+def measures_in(node: Any):
+    """Names of all measures a visual uses, wherever."""
+    if isinstance(node, dict):
+        if isinstance(node.get("Measure"), dict) and isinstance(node["Measure"].get("Property"), str):
+            yield node["Measure"]["Property"]
+        for child in node.values():
+            yield from measures_in(child)
+    elif isinstance(node, list):
+        for child in node:
+            yield from measures_in(child)
 
 
 # ---- which text sits on which background
