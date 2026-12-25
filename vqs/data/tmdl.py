@@ -38,9 +38,8 @@ def _unquote(name: str) -> str:
 
 
 def _strip_comment(line: str) -> str:
-    """Remove a // comment outside any quoted span (single-quote, double,
-    or triple-double). Triple-quote state does not leak across lines here;
-    multiline values are joined before this runs."""
+    """Remove a // comment outside any quoted span. Three double quotes are
+    no span of their own: in DAX they are a quotation mark inside a text."""
     out: list[str] = []
     index, size = 0, len(line)
     quote: str | None = None
@@ -56,17 +55,6 @@ def _strip_comment(line: str) -> str:
             out.append('```')
             index += 3
         elif quote == '```':
-            out.append(line[index])
-            index += 1
-        elif quote is None and line.startswith('"""', index):
-            quote = '"""'
-            out.append('"""')
-            index += 3
-        elif quote == '"""' and line.startswith('"""', index):
-            quote = None
-            out.append('"""')
-            index += 3
-        elif quote == '"""':
             out.append(line[index])
             index += 1
         elif quote is None and line[index] in ("'", '"'):
@@ -89,15 +77,11 @@ def _strip_comment(line: str) -> str:
     return "".join(out)
 
 
-def _span_opener(text: str) -> str | None:
-    """First multiline-span opener on a line: ``` or triple-quote."""
-    tick = text.find("```")
-    quote = text.find('"""')
-    if tick == -1:
-        return '"""' if quote != -1 else None
-    if quote == -1:
-        return "```"
-    return "```" if tick < quote else '"""'
+def without_comments(dax: str) -> str:
+    """A whole DAX formula without its comments; "--" and "//" inside
+    a text or a name are none, also when the text runs over many lines."""
+    return re.sub(r"""("(?:[^"]|"")*"|'(?:[^'\n]|'')*'|\[[^\]\n]*\])|--[^\n]*|//[^\n]*|/\*.*?\*/""",
+                  lambda m: m[1] or " ", dax, flags=re.DOTALL)
 
 
 def _strip_backticks(expr: str) -> tuple[str, bool]:
@@ -117,7 +101,7 @@ def _strip_backticks(expr: str) -> tuple[str, bool]:
 
 
 def _join_triples(lines: list[str]) -> tuple[list[str], list[int], list[int]]:
-    """Join \"\"\"-quoted spans into logical lines (F12: triple-backtick and triple-quote).
+    """Join triple-backtick spans into logical lines.
 
     Returns (logical lines, 1-based start line per logical line,
     unterminated span starts). Unterminated spans keep their gathered
@@ -130,11 +114,10 @@ def _join_triples(lines: list[str]) -> tuple[list[str], list[int], list[int]]:
     while index < len(lines):
         start = index + 1
         text = lines[index]
-        opener = _span_opener(text)
-        if opener is not None and text.count(opener) % 2 == 1:
+        if text.count("```") % 2 == 1:
             gathered = [text]
             index += 1
-            while index < len(lines) and opener not in lines[index]:
+            while index < len(lines) and "```" not in lines[index]:
                 gathered.append(lines[index])
                 index += 1
             if index < len(lines):
@@ -195,7 +178,7 @@ def extract_objects(text: str) -> dict:
     Handles tab- or space-indented files, `measure`/`column` declarations
     with `=` expressions (single- or multi-line via deeper-indented
     continuation), `expression:` calculated-column properties,
-    triple-quoted values, and `//` comments. Malformed lines become
+    triple-backtick values, and `//` comments. Malformed lines become
     issues, never raises. Non-table top-level objects are skipped.
     """
     tables: dict[str, dict] = {}
@@ -214,7 +197,8 @@ def extract_objects(text: str) -> dict:
         nonlocal continuation
         if member is not None and continuation and current is not None:
             kind, name = member
-            extra = "\n".join(continuation).strip()
+            text = without_comments("\n".join(continuation))
+            extra = "\n".join(x.strip() for x in text.splitlines() if x.strip())
             if extra:
                 prior = tables[current][kind + "s"][name]
                 tables[current][kind + "s"][name] = (
@@ -222,7 +206,9 @@ def extract_objects(text: str) -> dict:
         continuation = []
 
     for lineno, raw in zip(starts, logical):
-        line = _strip_comment(raw).rstrip()
+        # A formula's lines are cleaned together, in flush().
+        formula = member is not None and _indent_of(raw) > 2 * member_indent
+        line = (raw if formula else _strip_comment(raw)).rstrip()
         if not line.strip():
             continue
         indent = _indent_of(line)
@@ -258,7 +244,9 @@ def extract_objects(text: str) -> dict:
                 if indent > annotation_indent:
                     continue
                 annotation_indent = None
-            match = _PROPERTY.match(stripped)
+            # Deeper lines belong to the formula, also when they look like
+            # `color: red` inside a text. Members sit one level deep.
+            match = None if formula else _PROPERTY.match(stripped)
             if match:
                 if match.group(1) in KNOWN_PROPERTIES:
                     flush()

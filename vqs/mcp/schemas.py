@@ -59,9 +59,11 @@ TOOL_SPECS: tuple[dict[str, Any], ...] = (
          "What would readers of this report misunderstand? Read-only. `findings` are certain rule hits (hidden filters, "
          "titles that name another field, cut bar axes, ...). `judge` is a short sheet of what every page shows, how it is "
          "made and what it hides: answer the question at its top yourself, because rules miss most misunderstandings. "
-         "Use it instead of reading the report's JSON. Reads the set-up, not the numbers."),
+         "Use it instead of reading the report's JSON. Reads the set-up, not the numbers. about=[names of numbers, visuals or "
+         "pages] answers instead where a number comes from and how it is calculated: every page, visual, filter and slicer "
+         "it depends on, the complete formulas step by step, tables, relationships and security roles."),
      "inputSchema": {"type": "object", "additionalProperties": False, "required": ["report_dir"],
-                     "properties": {"report_dir": {"type": "string"}}}},
+                     "properties": {"report_dir": {"type": "string"}, "about": _STRINGS}}},
     {"name": "vqs_xray", "tool": "vqs.xray",
      "description": (
          "Read-only static PBIR whole-report map: page layout overview, cross-page style/gridline "

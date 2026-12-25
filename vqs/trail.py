@@ -1,0 +1,472 @@
+"""Where does a number come from? Follows one number, visual or page back to its data.
+
+Reads files only. Servers, addresses and paths in the queries are never printed.
+"""
+from __future__ import annotations
+
+import difflib
+import re
+from collections import defaultdict, deque
+from pathlib import Path
+from typing import Any
+
+from vqs import check as sheets
+from vqs.colours import measures_in
+from vqs.data.tmdl import _split_declaration, _unquote
+from vqs.pbix import accepts_pbix
+from vqs.reach import _NOISE, _blocks, _clean, _named, _refs, _rows
+from vqs.theme import _read_json
+
+_ORIGINS = (("Excel.Workbook", "an Excel file"), ("Csv.Document", "a text file"), ("Folder.Files", "a folder of files"), ("SharePoint.", "SharePoint"),
+            ("PowerPlatform.Dataflows", "a dataflow"), ("PowerBI.Dataflows", "a dataflow"), ("AnalysisServices.", "another model"), ("Lakehouse.", "a lakehouse"),
+            ("OData.Feed", "a web service"), ("Web.Contents", "a web address"), ("Json.Document(Binary.Decompress", "values typed into the report"),
+            ("#table", "values typed into the report"), ("Table.FromRows", "values typed into the report"), ("Table.FromRecords", "values typed into the report"),
+            ("Databricks.", "a database"), ("Snowflake.", "a database"), ("GoogleBigQuery.", "a database"), (".Database", "a database"), ("Odbc.", "a database"))
+_LONG = 4000
+_PROPERTY = re.compile(r"(?:formatString|dataType|sortByColumn|summarizeBy|sourceColumn|dataCategory|encodingHint|ordinal|variation|extendedProperty|isHidden|"
+                       r"isKey|isUnique|isNullable|isDataTypeInferred|isNameInferred|isDefaultLabel|isDefaultImage|isAvailableInMdx|defaultHierarchy)\b")
+_LOADER = re.compile(r"\[(?:Kind|Schema|Item|Folder|Folder Path|Extension|Hidden|Content|Attributes)\]|\bRange(?:Start|End)\b")
+
+
+
+# ---------------------------------------------------------------- the model
+
+def _dax(value: str, body: list[str]) -> str:
+    """Only the formula, without the properties below it."""
+    return "\n".join(line for line in _clean(value, body).splitlines() if not _PROPERTY.match(line))
+
+
+def _empty() -> dict[str, Any]:
+    return {"functions": {}, "tables": {}, "links": [], "roles": {}, "queries": {}}
+
+
+def _table(model: dict[str, Any], name: str) -> dict[str, Any]:
+    return model["tables"].setdefault(name, {"columns": {}, "how": "", "text": "", "items": {}})
+
+
+def _from_tmdl(folder: Path) -> dict[str, Any]:
+    model = _empty()
+    for file in sorted(folder.rglob("*.tmdl")):
+        for header, body in _blocks(file.read_text(encoding="utf-8-sig").splitlines()):
+            kind, name, value = _named(header)
+            if kind == "table":
+                _tmdl_table(_table(model, name), body)
+            elif kind == "relationship":
+                props = dict(m.groups() for line in body if (m := re.match(r"\s*(\w+):\s*(.+?)\s*$", line)))
+                ends = [_split_field(props.get(end, "")) for end in ("fromColumn", "toColumn")]
+                model["links"].append((*ends, props.get("isActive") != "false", props.get("crossFilteringBehavior") == "bothDirections"))
+            elif kind == "function":
+                model["functions"][name] = _dax(value, body)
+            elif kind == "expression":
+                model["queries"][name] = _clean(header, body)
+            elif kind == "role":
+                for line, more in _blocks(body):
+                    what, table, rule = _named(line)
+                    if what == "tablePermission":
+                        model["roles"].setdefault(name, {})[table] = " ".join(_clean(rule, more).split())
+    return model
+
+
+def _split_field(text: str) -> tuple[str, str]:
+    """Table and column of a TMDL reference such as 'My Table'.Column."""
+    found = re.match(r"('(?:[^']|'')+'|[^.]+)\.(.+)$", text)
+    return (_unquote(found[1]), _unquote(found[2])) if found else (text, "")
+
+
+def _tmdl_table(entry: dict[str, Any], body: list[str]) -> None:
+    for header, more in _blocks(body):
+        kind, name, value = _named(header)
+        if _NOISE.match(header):
+            continue
+        if kind == "column":
+            entry["columns"][name] = _dax(value, more) if _split_declaration(header)[1] else ""
+        elif kind == "partition":
+            entry["how"], entry["text"] = value, _source(more)
+        elif kind == "calculationGroup":
+            for line, item in _blocks(more):
+                what, called, dax = _named(line)
+                if what == "calculationItem":
+                    entry["items"][called] = _dax(dax, item)
+
+
+def _source(body: list[str]) -> str:
+    """The query or formula of a partition."""
+    for header, more in _blocks(body):
+        kind, _, value = header.partition("=")
+        if kind.strip() in ("source", "expression"):
+            return "\n".join([value.strip(" `"), *(line.strip() for line in more)]).strip(" `\n")
+    return ""
+
+
+def _from_schema(file: Path) -> dict[str, Any]:
+    """The same from a model.bim, which templates and older projects have."""
+    model, root = _empty(), _read_json(file)
+    doc = root.get("model") if isinstance(root, dict) else None
+
+    def text(row: dict[str, Any], key: str = "expression") -> str:
+        value = row.get(key)
+        return "\n".join(map(str, value)) if isinstance(value, list) else value if isinstance(value, str) else ""
+
+    for row in _rows(doc, "relationships"):
+        model["links"].append(((str(row.get("fromTable")), str(row.get("fromColumn"))), (str(row.get("toTable")), str(row.get("toColumn"))),
+                               row.get("isActive") is not False, row.get("crossFilteringBehavior") == "bothDirections"))
+    model["functions"] = {str(row.get("name")): text(row) for row in _rows(doc, "functions")}
+    model["queries"] = {str(row.get("name")): text(row) for row in _rows(doc, "expressions")}
+    model["roles"] = {str(row.get("name")): {str(p.get("name")): " ".join(text(p, "filterExpression").split()) for p in _rows(row, "tablePermissions") if p.get("filterExpression")}
+                      for row in _rows(doc, "roles")}
+    for row in _rows(doc, "tables"):
+        entry = _table(model, str(row.get("name")))
+        entry["columns"] = {str(column.get("name")): text(column) for column in _rows(row, "columns")}
+        for source in (part["source"] for part in _rows(row, "partitions") if isinstance(part.get("source"), dict)):
+            entry["how"], entry["text"] = str(source.get("type") or ""), text(source)
+        if row.get("calculationGroup"):
+            entry["items"] = {str(item.get("name")): text(item) for item in _rows(row["calculationGroup"], "calculationItems")}
+    return model
+
+
+def _model(model: str | Path | None, project: Path) -> dict[str, Any]:
+    if model and any(Path(model).rglob("*.tmdl")):
+        return _from_tmdl(Path(model))
+    found = [Path(model) / "model.bim"] if model else list(project.glob("*.SemanticModel/model.bim"))
+    return _from_schema(found[0]) if len(found) == 1 and found[0].is_file() and "model" in _read_json(found[0]) else _empty()
+
+
+# ---------------------------------------------------------------- what stands on what
+
+def _words(text: str) -> set[str]:
+    """Names in [brackets]; formulas are kept on one line, which leaves one space of several."""
+    return _refs(" ".join(text.split()))
+
+
+def _word(name: str) -> str:
+    return re.sub(r"\s+", " ", name).casefold()  # a space at the end makes another name
+
+
+def _mentions(name: str, text: str) -> bool:
+    """A table or function used in DAX, with or without quotes."""
+    quoted = re.escape(name.replace("'", "''"))
+    return re.search(rf"(?i)'{quoted}'|(?<![\w'\[.]){re.escape(name)}(?=\s*[\[,)(])", text) is not None
+
+
+class _Graph:
+    """Which formula, function, table and calculated column uses which."""
+
+    def __init__(self, dax: dict[str, str], model: dict[str, Any]) -> None:
+        self.dax, self.model, self.tables = dax, model, {t.casefold(): t for t in model["tables"]}
+        self.measures = {_word(n): n for n in dax}
+        self.known: dict[tuple[str, str], list[tuple[str, str]]] = {}
+
+    def text(self, node: tuple[str, str]) -> str:
+        kind, name = node
+        if kind == "table":
+            entry = self.model["tables"][name]
+            return entry["text"] if entry["how"] == "calculated" else ""
+        if kind == "column":
+            table, column = name.split("\0")
+            return self.model["tables"][table]["columns"][column]
+        return self.dax[name] if kind == "measure" else self.model["functions"][name]
+
+    def next(self, node: tuple[str, str]) -> list[tuple[str, str]]:
+        """Everything the text of one formula names itself."""
+        if node not in self.known:
+            text = self.text(node)
+            refs = _words(text)
+            tables = [t for t in self.model["tables"] if _mentions(t, text)]
+            home = [node[1].split("\0")[0]] if node[0] in ("column", "table") else []  # its own columns need no table name
+            self.known[node] = [*(("measure", self.measures[r]) for r in sorted(refs) if r in self.measures),
+                                *(("function", f) for f in self.model["functions"] if _mentions(f, text)),
+                                *(("table", t) for t in tables),
+                                *(("column", f"{t}\0{c}") for t in dict.fromkeys([*tables, *home])
+                                  for c, dax in self.model["tables"][t]["columns"].items() if dax and _word(c) in refs)]
+        return self.known[node]
+
+    def below(self, names: list[str], tables: set[str] = frozenset()) -> dict[str, list[str]]:
+        """What the named formulas stand on, nearest first: {"measure": [...], "function": [...], "table": [...], "column": [...]}."""
+        todo = deque([*(("measure", n) for n in dict.fromkeys(names) if n in self.dax), *(("table", t) for t in sorted(tables))])
+        seen: dict[tuple[str, str], None] = {}
+        while todo:
+            if (node := todo.popleft()) not in seen:
+                seen[node] = None
+                todo.extend(self.next(node))
+        out: dict[str, list[str]] = {"measure": [], "function": [], "table": [], "column": []}
+        for kind, name in seen:
+            out[kind].append(name)
+        return out
+
+    def above(self, names: set[str]) -> dict[str, str]:
+        """{formula: the next one on its way down} for every formula that uses one of `names`, directly or not."""
+        users: dict[tuple[str, str], list[tuple[str, str]]] = defaultdict(list)
+        nodes = [*(("measure", n) for n in self.dax), *(("function", f) for f in self.model["functions"]), *(("table", t) for t in self.model["tables"]),
+                 *(("column", f"{t}\0{c}") for t, e in self.model["tables"].items() for c, dax in e["columns"].items() if dax)]
+        for node in nodes:
+            for used in self.next(node):
+                users[used].append(node)
+        way, todo = {}, deque((("measure", n), n) for n in sorted(names))
+        seen = {node for node, _ in todo}
+        while todo:
+            node, last = todo.popleft()
+            for user in users[node]:
+                if user not in seen:
+                    seen.add(user)
+                    if user[0] == "measure":
+                        way[user[1]] = last
+                    todo.append((user, user[1] if user[0] == "measure" else last))
+        return way
+
+    def path(self, table: str, goals: set[str], any_way: bool = False) -> list[Any] | None:
+        """The relationships that carry a filter from a table to the nearest of `goals`, those in use first; None when none does.
+
+        A filter runs from the "to" table to the "from" table, and back only where the relationship says both ways.
+        """
+        goals = {g.casefold() for g in goals}
+        for only_on in (True, False):
+            todo, seen = deque([(table.casefold(), [])]), {table.casefold()}
+            while todo:
+                here, way = todo.popleft()
+                if here in goals:
+                    return way
+                for link in self.model["links"]:
+                    ends = [end[0].casefold() for end in link[:2]]
+                    there = ends[0] if here == ends[1] else ends[1] if here == ends[0] and (link[3] or any_way) else None
+                    if there is not None and there not in seen and (link[2] or not only_on):
+                        seen.add(there)
+                        todo.append((there, [*way, link]))
+        return None
+
+    def apart(self, names: list[str], tables: set[str], also: set[str] = frozenset(), any_way: bool = True) -> list[str]:
+        """Those of `tables` that no formula of these numbers uses and no relationship connects with their data.
+
+        `also` are more tables to count as their data. With `any_way` off, also those whose relationships only filter
+        in the other direction.
+        """
+        below = self.below(names)
+        nodes = [(kind, n) for kind in ("measure", "function") for n in below[kind]]  # not what a calculated table was made from
+        own = {used for node in nodes for kind, used in self.next(node) if kind == "table"}
+        words = {r for node in nodes for r in _words(self.text(node))}  # a column can be written without its table
+        linked = {end[0].casefold() for link in self.model["links"] for end in link[:2]}
+        named = {t for t, e in self.model["tables"].items() if t in own | also or words & {_word(c) for c in e["columns"]}}
+        data = {t for t in named if t.casefold() in linked or self.model["tables"][t]["how"] != "calculated"}  # the others only hold a setting
+        rows = {self.tables[t.casefold()] for t in tables if t.casefold() in self.tables} - named
+        # A calculation group or a choice of fields works without either.
+        return sorted(t for t in rows if data and not (e := self.model["tables"][t])["items"] and "NAMEOF" not in e["text"].upper() and self.path(t, data, any_way) is None)
+
+
+# ---------------------------------------------------------------- where a number comes from
+
+@accepts_pbix("report")
+def about(report: str | Path, names: list[str], limit: int | None = None) -> str:
+    """Each named number, visual or page with everything that decides what it shows."""
+    from vqs.source_paths import resolve_project_input
+
+    if not names or not all(isinstance(n, str) and n.strip() for n in names):
+        raise ValueError("name a page, a visual's title or a number")
+    source, model_dir = resolve_project_input(str(report))
+    try:
+        view = sheets.View(Path(source), model_dir, whole=True)
+    except FileNotFoundError as exc:
+        raise ValueError(f"the report is incomplete, {Path(str(exc.filename)).name} is missing") from exc
+    graph = _Graph(view.dax, _model(model_dir, Path(source).parent))
+    text = "\n\n".join(_about(view, graph, name.strip()) for name in dict.fromkeys(names))
+    if limit and len(text) > limit:
+        text = text[:limit].rsplit("\n", 1)[0] + "\n(CUT HERE: ask for fewer names at once)"
+    return text
+
+
+def _find(view: Any, name: str) -> tuple[dict[str, list[tuple[dict[str, Any], list[str]]]], set[str], set[str]]:
+    """({page: [(visual, its numbers to follow)]}, the formulas `name` stands for, the pages meant as a whole)."""
+    wanted = name.casefold()
+    for same in (lambda text: text.casefold() == wanted, lambda text: wanted in text.casefold()):
+        whole = {p for p in view.pages if same(view.names.get(p, p)) or p.casefold() == wanted}
+        if whole and not any(n.casefold() == wanted for n in view.dax):
+            return {p: [(v, view.measures(v)) for v in view.rows[p] if v["fields"]] for p in whole}, set(), whole
+        # A page can have the name of its main number: then both are meant.
+        found, formulas = defaultdict(list), {n for n in view.dax if same(n)}
+        for page in view.pages:
+            for visual in (v for v in view.rows[page] if v["fields"]):
+                if page in whole:
+                    found[page].append((visual, view.measures(visual)))
+                    continue
+                if any(same(t) for t in (visual["title"], visual["label"], visual["id"]) if t):
+                    found[page].append((visual, view.measures(visual)))
+                    continue
+                fields = [f for f in visual["fields"] if same(f["name"]) or same(f["shown"])]
+                own = [*(f["name"] for f in fields if f["kind"] == "Measure"), *(n for n in view.measures(visual) if same(n))]
+                if fields or own:
+                    found[page].append((visual, own or view.measures(visual)))
+                    formulas |= set(own)
+        if found or formulas:
+            return found, formulas, whole
+    every = [*(view.names.get(p, p) for p in view.pages), *(t for p in view.pages for v in view.rows[p] if v["fields"] for t in (v["title"] or v["label"], *(f["shown"] for f in v["fields"]))), *view.dax]
+    near = difflib.get_close_matches(name, dict.fromkeys(every), 5, 0.5)
+    raise ValueError(f"nothing in this report is called “{name}”" + (f"; close names: {', '.join(near)}" if near else ""))
+
+
+_KIND = {"Drillthrough": " (drill-through: opened from another page for one selected value)", "Tooltip": " (shown when pointing at a visual)"}
+
+
+def _about(view: Any, graph: _Graph, name: str) -> str:
+    places, formulas, whole = _find(view, name)
+    lines, used, tables, way = [f"ABOUT “{name}”"], sorted(formulas), set(), graph.above(formulas) if formulas else {}
+    through: dict[str, None] = {}
+    if not places and not any(set(view.measures(v)) & way.keys() for rows in view.rows.values() for v in rows):
+        lines.append("  no page shows it")
+    alike: dict[tuple[str, ...], list[str]] = {}  # what is on a page: the pages where exactly that is
+    for page, doc in view.pages.items():
+        start = len(lines)
+        rows = places.get(page, [])
+        listed = {id(v) for v, _ in rows}
+        # The same formula under another name than the one asked for.
+        rows = [*rows, *((v, hits) for v in view.rows[page] if id(v) not in listed and (hits := [n for n in dict.fromkeys(view.measures(v)) if n in formulas]))]
+        listed = {id(v) for v, _ in rows}
+        # Visuals that show the number inside another one, such as a difference or a sentence.
+        more = [(v, hits) for v in view.rows[page] if id(v) not in listed and (hits := [n for n in dict.fromkeys(view.measures(v)) if n in way])]
+        if not rows and not more:
+            continue
+        kind = _KIND.get(str(doc.get("type"))) or (" (hidden)" if doc.get("visibility") == "HiddenInViewMode" else "")
+        lines += [*(f"{line} (all pages)" for line in view.everywhere), *sheets._filter_lines(doc, view.pane_hidden)]
+        if page in whole:
+            lines += view.page_text(page)
+        slicers = [v for v in view.rows[page] if "slicer" in v["kind"].casefold() and v["fields"]]
+        kept = list(dict.fromkeys(measures_in([doc.get("filterConfig"), view.root.get("filterConfig")])))  # a formula can decide which rows stay
+        numbers = [*(n for v, own in (*rows, *more) for n in (*own, *v["kept_by"])), *kept]
+        # Column totals and what the rows are split by: a slicer changes those as well.
+        fields = {graph.tables.get(f["table"].casefold(), "") for v, _ in (*rows, *more) if v not in slicers for f in v["fields"] if f["kind"] != "Measure"}
+        for slicer in (s for s in slicers if id(s) not in listed):
+            tables |= {f["table"] for f in slicer["fields"] if f["table"]}
+            lines += [_line(view, slicer), *_idle(view, graph, slicer, numbers, fields)]
+        for visual, own in sorted((*rows, *more), key=lambda r: (r[0]["box"] or (0, 0))[1::-1]):
+            lines += [_line(view, visual), *(_idle(view, graph, visual, numbers, fields) if visual in slicers else [])]
+            off = {link.get("source") for link in _rows({"x": doc.get("visualInteractions") or []}, "x") if link.get("target") == visual["id"] and link.get("type") == "NoFilter"}
+            if deaf := [s["label"] for s in slicers if s["id"] in off]:
+                lines.append(f"    THIS SLICER DOES NOT CHANGE IT: {', '.join(deaf)}")
+            if id(visual) not in listed:
+                lines.append(f"    shows it through {', '.join(own[:4])}")
+                for step in own:
+                    while step in way:
+                        through[step] = None
+                        step = way[step]
+                continue
+            used += [*own, *visual["kept_by"]]
+            tables |= {f["table"] for f in visual["fields"] if f["kind"] != "Measure" and f["table"]}
+            split = {f["table"] for f in visual["fields"] if f["kind"] in ("Column", "HierarchyLevel") and f["function"] is None}
+            numbers_here = [f["name"] for f in visual["fields"] if f["kind"] == "Measure"]
+            if "slicer" not in visual["kind"].casefold() and numbers_here and (loose := graph.apart(numbers_here, split)):
+                lines.append(f"    NO RELATIONSHIP connects {', '.join(loose)} with the tables of its number: every row or bar may show the same number")
+        alike.setdefault(tuple(lines[start:]), []).append(f"{view.names.get(page, page)}{kind}")
+        del lines[start:]
+    for body, names in alike.items():
+        lines += ["", f"PAGE {names[0]}", *([f"  exactly the same on: {', '.join(names[1:])}"] if names[1:] else []), *body]
+    return "\n".join([*lines, *_origins(view, graph, used, tables, through)])
+
+
+def _idle(view: Any, graph: _Graph, slicer: dict[str, Any], numbers: list[str], fields: set[str]) -> list[str]:
+    """Says when choosing something in a slicer cannot change these numbers."""
+    its = {f["table"] for f in slicer["fields"] if f["table"]}
+    if not its or not numbers:
+        return []
+    if len(graph.apart(numbers, its, fields)) == len(its):
+        return ["    DOES NOT CHANGE THESE NUMBERS: no relationship or formula connects them"]
+    if len(graph.apart(numbers, its, fields, any_way=False)) == len(its) and not any("CROSSFILTER" in view.dax[n].upper() for n in graph.below(numbers)["measure"]):
+        return ["    PROBABLY DOES NOT CHANGE THESE NUMBERS: the relationships between them filter only the other way"]
+    return []
+
+
+def _line(view: Any, visual: dict[str, Any]) -> str:
+    return sheets._line(visual, view.fixed) + (" (hidden until a button shows it)" if visual["later"] else "")
+
+
+def _origins(view: Any, graph: _Graph, used: list[str], tables: set[str], through: dict[str, None]) -> list[str]:
+    """Formulas step by step, then what they stand on: functions, tables, relationships and security roles."""
+    model, lines = graph.model, []
+    shown = {graph.tables[t.casefold()] for t in tables if t.casefold() in graph.tables}
+    below, all_ = graph.below(used), graph.below(used, shown)
+
+    def formula(name: str, long: int) -> str:
+        dax = view.dax[name]
+        return f"  {name} = {dax if len(dax) <= long else f'{dax[:long - 300]} ... {dax[-250:]}'}"  # what it returns is at its end
+
+    if used and not view.dax:
+        lines += ["", "FORMULAS", *sheets._formulas(view.dax, [], set(used))]
+    elif used:
+        missing = sorted(set(used) - view.dax.keys())
+        lines += ["", "FORMULAS", *view.note, *([f"  no formula found for: {', '.join(missing)}"] if missing else []), *(formula(n, _LONG) for n in below["measure"])]
+    if steps := [n for n in through if n not in below["measure"]]:
+        lines += ["", "FORMULAS THAT USE IT", *(formula(n, 700) for n in steps[:15]), *([f"  and {len(steps) - 15} more"] if len(steps) > 15 else [])]
+    if below["function"]:
+        lines += ["", "FUNCTIONS THEY CALL", *(f"  {n} = {sheets._one_line(model['functions'][n])[:_LONG]}" for n in below["function"])]
+    columns: dict[str, set[str]] = defaultdict(set)
+    for one in all_["column"]:
+        table, column = one.split("\0")
+        columns[table].add(column)
+    groups = {t for t, entry in model["tables"].items() if entry["items"]}
+    behind = [t for t in sorted(set(all_["table"]) - groups) if model["tables"][t]["columns"] or model["tables"][t]["text"]]
+    if behind:
+        lines += ["", "TABLES BEHIND IT", *(f"  {t}: {_told(model, t, columns[t])}" for t in behind)]
+    lines += [f"  {t} (calculation group) can change every measure: " + "; ".join(f"{n} = {sheets._one_line(d)[:160]}" for n, d in list(model["tables"][t]["items"].items())[:12])
+              for t in sorted(groups & set(all_["table"]))]
+    lines += _links(graph, set(behind), set(below["table"]) - groups)
+    rules = [f"  readers in role {role} see only {table} where {_private(rule)[:200]}" for role, rows in model["roles"].items() for table, rule in rows.items() if table in behind]
+    if rules:
+        lines += ["", "SECURITY ROLES", *rules[:8], *([f"  and {len(rules) - 8} more rules"] if len(rules) > 8 else [])]
+    return lines
+
+
+def _told(model: dict[str, Any], table: str, columns: set[str]) -> str:
+    entry = model["tables"][table]
+    text, parts = entry["text"], []
+    if entry["how"] == "calculated":
+        choices = re.findall(r"""\(\s*"((?:[^"]|"")*)"\s*,\s*(?i:NAMEOF)\s*\(\s*(.+?)\s*\)\s*,""", text)
+        parts.append("a choice of fields: " + ", ".join(f"{label} → {field}" for label, field in choices[:30]) if choices
+                     else f"made by a formula: {sheets._one_line(text)[:700]}")
+    elif entry["how"] in ("entity", "directLake"):
+        parts.append("read directly from a lakehouse or warehouse")
+    elif text:
+        seen, todo = set(), [text]
+        while todo:  # queries that load from other queries
+            one = todo.pop()
+            for name in model["queries"].keys() - seen:
+                if re.search(rf'(?<![\w"]){re.escape(name)}(?!\w)|#"{re.escape(name)}"', one):
+                    seen.add(name)
+                    todo.append(model["queries"][name])
+        text = "\n".join([text, *(model["queries"][name] for name in sorted(seen))])
+        origin = dict.fromkeys(label for key, label in _ORIGINS if key in text)
+        parts.append("loaded from " + " and ".join(origin) if origin else "loaded by a query VQS cannot describe")
+        if "Value.NativeQuery" in text or re.search(r"\[\s*Query\s*=", text):
+            parts.append("by a handwritten database query, which may leave rows out")
+        if rows := _kept_rows(text):
+            parts.append("the query keeps only rows where " + "; ".join(rows[:6]))
+        if first := re.search(r"Table\.FirstN\([^()]*,\s*(\d+)\s*\)", text):
+            parts.append(f"the query keeps only the first {first[1]} rows")
+    parts += [f"column {c} = {sheets._one_line(entry['columns'][c])[:700]}" for c in sorted(columns)]
+    return "; ".join(parts) or "no source found"
+
+
+def _kept_rows(query: str) -> list[str]:
+    """The conditions of Table.SelectRows, without anything that looks like an address or a path."""
+    out = []
+    for start in re.finditer(r"Table\.SelectRows\(", query):
+        depth, quoted, end = 1, False, start.end()
+        while end < len(query) and depth:
+            quoted ^= query[end] == '"'
+            depth += 0 if quoted else (query[end] in "([{") - (query[end] in ")]}")
+            end += 1
+        inside = query[start.end():end - 1]
+        if (rule := re.search(r"\beach\b(.+)$", inside, re.DOTALL)) and not _LOADER.search(rule[1]):
+            out.append(_private(" ".join(rule[1].split()))[:200])
+    return list(dict.fromkeys(out))
+
+
+def _private(text: str) -> str:
+    """Without texts that look like an address, a path or a person's e-mail."""
+    return re.sub(r'"[^"]*"', lambda m: '"..."' if re.search(r"[\\/@]|\.\w{2,}", m[0]) else m[0], text)
+
+
+def _links(graph: _Graph, tables: set[str], base: set[str]) -> list[str]:
+    """Relationships between the tables, and those in between that carry a filter to the number's own tables."""
+    same = {t.casefold() for t in tables}
+    wanted = [link for link in graph.model["links"] if all(end[0].casefold() in same for end in link[:2])]
+    for table in sorted(tables - base):
+        wanted += [link for link in graph.path(table, base) or [] if link not in wanted]
+    lines = [f"  {a[0]}[{a[1]}] → {b[0]}[{b[1]}]" + (", filters both ways" if both else "") + ("" if on else ", SWITCHED OFF unless a formula turns it on")
+             for a, b, on, both in wanted]
+    return ["", "RELATIONSHIPS (the table after → filters the one before it)", *lines] if lines else []

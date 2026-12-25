@@ -4,6 +4,7 @@
 |---|---|
 | **A new look for a whole report** (`restyle`, `fleet`) | Brand colours, 18 palettes, dark mode, or the look of another report. Always a copy. Text stays readable on its background, and red, amber, green and colour scales keep their meaning. |
 | **What readers may misunderstand** (`check`) | Hidden filters nobody is told about, titles that name another field, sums of IDs or percentages, cut bar axes, charts that show only the top few, unmentioned logarithmic axes, missing or repeated titles, database names. Reads the set-up, not the numbers. `--ask` adds a sheet from which any AI finds far more. |
+| **Where a number comes from** (`check --about`) | Filters, slicers, complete formulas, functions, tables, relationships and security roles behind a number, a visual or a page. Shows how it is made, not whether the figure is right. Needs a project or a template for the formulas. |
 | **A check of any change** (`gate`) | Finds new problems, unreadable text, lost warning colours, reversed or flattened colour scales, and changed fields, filters or visuals. Names each changed formula and where readers see it. It does not matter who made the change. |
 | **Pictures before and after** (`look`) | Only the pages a change can reach, with the visuals that look different. Windows with Power BI Desktop only. VQS does not judge the pictures. |
 | **Overview and exact edits** (`xray`, `set`) | Differences between pages in one short text; edits with proof and undo. On well-made reports there is little to fix automatically. |
