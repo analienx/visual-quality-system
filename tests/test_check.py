@@ -290,6 +290,8 @@ def test_a_hidden_choice_that_is_only_a_setting(tmp_path, dax, links, silent):
         {**visual("slicer", [column("Percent")], general={"filter": {"filter": choice}}), "name": "s", "isHidden": True}, visual("card", [SALES])]})
     with_model(folder, {"Sales": f"\tmeasure Hit = {dax}\n\tcolumn Day\n", "Goal": "\tcolumn Percent\n", "Dates": "\tcolumn Day\n"}, links)
     assert bool(check(folder)["findings"]) is not silent
+    # Someone who judges the report still has to know the value.
+    assert ("setting READERS CANNOT SEE, used by formulas: Percent = 95 %" if silent else "filter READERS CANNOT SEE: shows only Percent = 95 %") in sheet(folder)
 
 
 def test_texts_made_by_formulas_are_named_and_count_as_told(tmp_path):

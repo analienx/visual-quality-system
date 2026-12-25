@@ -453,6 +453,9 @@ def test_darker_is_higher_stays_true_in_shaded_cells(report, tmp_path, fake_ms):
     doc = json.loads((out / "definition/pages/T1/visuals/heat/visual.json").read_text(encoding="utf-8"))
     [ends] = colours.scales(doc, colours.tokens(out)).values()
     assert contrast_ratio(ends["max"], "#000000") < contrast_ratio(ends["min"], "#000000")
+    for row in ("surface", "rowAlternate"):  # the highest value stands out from the table, and all are readable
+        assert contrast_ratio(ends["max"], DARK[row]) >= 1.5
+    assert contrast_ratio(ends["min"], ends["max"]) >= 1.4 and contrast_ratio(ends["min"], DARK["foreground"]) >= 4.5
     assert not meaning.compare(report, out)["problems"]
 
 

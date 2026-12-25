@@ -33,6 +33,7 @@ _DEFAULT_PAGE = re.compile(r"(?i)(?:page|seite|página|pagina|strona|sida|side) 
 _LINKED = re.compile(r"(?m)^\s*(?:from|to)Column:\s*(?:'((?:[^']|'')+)'|([^'.\s]+))\.")
 _CHOSEN = re.compile(r"(?i)\b(?:SELECTEDVALUE|CONCATENATEX)\s*\([^()\[\]]*\[([^\]]+)\]")
 _KINDS = {0: "=", 1: ">", 2: "≥", 3: "<", 4: "≤"}
+_SETTING = "vqs: only a setting"
 _SHOWN = 6  # places named per finding
 
 # rule: (what is wrong for the reader, how to fix it in Power BI Desktop); the order is the ranking.
@@ -141,7 +142,7 @@ def _hidden_filters(doc: Any, pane_hidden: bool) -> list[tuple[str, list[str], s
     rows = config.get("filters") if isinstance(config, dict) else None
     out = []
     for row in rows if isinstance(rows, list) else []:
-        if not isinstance(row, dict) or not (row.get("isHiddenInViewMode") or pane_hidden) or not isinstance(row.get("filter"), dict):
+        if not isinstance(row, dict) or row.get(_SETTING) or not (row.get("isHiddenInViewMode") or pane_hidden) or not isinstance(row.get("filter"), dict):
             continue
         where = row["filter"].get("Where")
         found = _condition(where[0].get("Condition")) if isinstance(where, list) and len(where) == 1 and isinstance(where[0], dict) else None
@@ -215,11 +216,14 @@ def _read(folder: Path, settings: set[str] = frozenset()) -> tuple[dict[str, str
         if page in reached and not doc.get("isHidden"):
             by_page[page].append(_facts(doc))
         elif page in reached and (choice := _choice(doc)) and _stays_hidden(folder, every[page], doc, [
-                other for (at, _), other in visuals.items() if at == page and not other.get("isHidden")], settings):
+                other for (at, _), other in visuals.items() if at == page and not other.get("isHidden")]):
             # A slicer nobody can see works like a hidden page filter.
+            tables = _entities(choice) & settings
+            only_set = bool(tables) and not any(tables & _entities(other["visual"].get("query")) for (at, _), other in visuals.items()
+                                                if at == page and not other.get("isHidden") and isinstance(other.get("visual"), dict))
             config = every[page].get("filterConfig")
             rows = config.get("filters") if isinstance(config, dict) else None
-            every[page] = {**every[page], "filterConfig": {"filters": [*(rows if isinstance(rows, list) else []), {**choice, "isHiddenInViewMode": True}]}}
+            every[page] = {**every[page], "filterConfig": {"filters": [*(rows if isinstance(rows, list) else []), {**choice, "isHiddenInViewMode": True, _SETTING: only_set}]}}
     order_file = folder / "definition" / "pages" / "pages.json"
     order = _read_json(order_file) if order_file.is_file() else None
     order = order.get("pageOrder") if isinstance(order, dict) else None
@@ -239,12 +243,8 @@ def _entities(node: Any) -> set[str]:
     return {value for path, value in _leaves(node) if path[-1] == "Entity" and isinstance(value, str)}
 
 
-def _stays_hidden(folder: Path, page: dict[str, Any], doc: dict[str, Any], shown: list[dict[str, Any]], settings: set[str]) -> bool:
-    """False when a button may show the slicer, some visuals ignore it, a slicer for the same field is in sight, or it
-    only holds a setting."""
-    if (tables := _entities(_choice(doc)) & settings) and not any(
-            tables & _entities(o["visual"].get("query")) for o in shown if isinstance(o.get("visual"), dict)):
-        return False
+def _stays_hidden(folder: Path, page: dict[str, Any], doc: dict[str, Any], shown: list[dict[str, Any]]) -> bool:
+    """False when a button may show the slicer, some visuals ignore it, or a slicer for the same field is in sight."""
     name, links, fields = doc.get("name"), page.get("visualInteractions"), {f["name"] for f in _facts(doc)["fields"]}
     if not isinstance(name, str) or not name or any(
             isinstance(x, dict) and x.get("source") == name and x.get("type") == "NoFilter" for x in (links if isinstance(links, list) else [])):
@@ -598,6 +598,9 @@ def _filter_lines(doc: Any, pane_hidden: bool) -> list[str]:
     for row in rows if isinstance(rows, list) else []:
         if isinstance(row, dict) and isinstance(row.get("filter"), dict):
             hidden = row.get("isHiddenInViewMode") or pane_hidden
+            if row.get(_SETTING):
+                out.append(f"  setting READERS CANNOT SEE, used by formulas: {_says(row).removeprefix('shows only ')}")
+                continue
             out.append(f"  filter{' READERS CANNOT SEE' if hidden else ''}: {_says(row)}")
     return out
 

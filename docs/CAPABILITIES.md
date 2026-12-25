@@ -16,7 +16,7 @@ Microsoft's eight public 2026 sample reports, light and dark, every visible page
 
 220 public reports from 167 GitHub projects, in the files only: 196 pass every step. 19 are incomplete projects, 2 keep their model outside the project folder, 2 had paths too long for the test folder, and in 1 `restyle` made text unreadable, which the gate caught.
 
-v0.12.0 `.pbix` route: Microsoft's eight samples, light and dark, all pass `gate --style-only`; two of the results were opened in Power BI Desktop, with data. The web page was used in Chrome and Edge. `check` ran on 241 public reports: 9 could not be read, 104 had findings, 128 had none. After that, `restyle` (light and dark), `gate`, `check` and `xray` ran on 22 larger, newer ones: every restyle was written, and `gate` accepted 43 of 44. `check` read all but one, whose pages are all hidden. The last one is a warning colour scale that cannot stay "darker = higher" on a dark page; `restyle` says so too.
+v0.12.0 `.pbix` route: Microsoft's eight samples, light and dark, all pass `gate --style-only`; two of the results were opened in Power BI Desktop, with data. The web page was used in Chrome and Edge. `check` ran on 241 public reports: 9 could not be read, 104 had findings, 128 had none. After that, `restyle` (light and dark), `gate`, `check` and `xray` ran on 22 larger, newer ones: every restyle was written, and `gate` accepted 43 of 44. `check` read all but one, whose pages are all hidden. In the last one the page says "darker = higher" about a scale that ends in a warning colour. VQS kept the colour, the scale turned, and `restyle` and `gate` both say so.
 
 ## Limits
 

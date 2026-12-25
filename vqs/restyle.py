@@ -398,6 +398,13 @@ def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any],
                 # "darker = higher" on the page stays true, also when the page itself turns light or dark.
                 low_is_pale = (colours.lightness(stops["min"]) > colours.lightness(stops["max"])) == (
                     colours.lightness(pale) > colours.lightness(strong))
+                if not low_is_pale and "dataPoint" not in path:
+                    # The highest value must not fade into the table; without room for that the scale stays turned.
+                    shown = (colours.mix(strong, ground, part / 10) for part in range(8, 0, -1))
+                    pale = next((c for c in shown if contrast_ratio(c, strong) >= 1.4 and all(
+                        contrast_ratio(c, palette[row]) >= 1.5 for row in ("surface", "rowAlternate"))), None)
+                    if pale is None:
+                        continue
             else:
                 low_is_pale = contrast_ratio(stops["min"], theme["background"]) < contrast_ratio(
                     stops["max"], theme["background"])
