@@ -1,0 +1,34 @@
+{
+  "schema": "agentic-design-review-form/1",
+  "packet_id": "<opaque_packet_id>",
+  "task_id": "<task_id>",
+  "reviewer_pseudonym": "<reviewer_id>",
+  "reviewer_discipline": "<powerbi_engineering|visual_ux_design|business_analysis>",
+  "reviewer_type": "<human|multimodal_llm_supplementary>",
+  "left_item_id": "<opaque_left_id>",
+  "right_item_id": "<opaque_right_id>",
+  "left_ratings": {
+    "analytical_storytelling": null,
+    "hierarchy_and_composition": null,
+    "readability_and_accessibility": null,
+    "density_and_whitespace": null,
+    "alignment_and_spatial_consistency": null,
+    "chart_and_visual_selection": null,
+    "aesthetic_cohesive_finish": null
+  },
+  "right_ratings": {
+    "analytical_storytelling": null,
+    "hierarchy_and_composition": null,
+    "readability_and_accessibility": null,
+    "density_and_whitespace": null,
+    "alignment_and_spatial_consistency": null,
+    "chart_and_visual_selection": null,
+    "aesthetic_cohesive_finish": null
+  },
+  "preference": null,
+  "preference_confidence": null,
+  "preference_reason": "",
+  "left_notes": "",
+  "right_notes": "",
+  "submitted_at_utc": null
+}

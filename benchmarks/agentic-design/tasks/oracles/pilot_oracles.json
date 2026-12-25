@@ -1,0 +1,156 @@
+{
+  "schema": "vqs.agentic-design-oracles/1",
+  "confidentiality_note": "Stored separately from agent-facing task briefs. Never pass oracle files or expected query values to agents.",
+  "oracles": {
+    "pilot-A1": {
+      "required_pages": ["Executive_overview", "Products_brands"],
+      "min_visuals_per_page": {"Executive_overview": 8, "Products_brands": 9},
+      "protected_visuals": {
+        "Executive_overview": ["c327d5874eb46f7c2423", "card-096ca6e7", "card-b8ef7dc2", "card-e6b9388c", "card-ab236b8f"]
+      },
+      "protected_unchanged_pages": [],
+      "forbid_model_changes": true,
+      "require_authoring_cli_valid": true,
+      "dax_numeric_scenarios": [
+        {
+          "scenario_id": "contoso_default_kpis",
+          "filter_state": "default_saved",
+          "measures": [
+            {"name": "Reporting Year Sales", "expected": 6820497.0, "abs_tol": 100.0},
+            {"name": "Reporting Year GM %", "expected": 0.339, "abs_tol": 0.002}
+          ]
+        }
+      ]
+    },
+    "pilot-A2": {
+      "required_pages": ["Plant_Overview"],
+      "min_visuals_per_page": {"Plant_Overview": 4},
+      "protected_visuals": {},
+      "protected_unchanged_pages": [],
+      "forbid_model_changes": true,
+      "require_authoring_cli_valid": true,
+      "dax_numeric_scenarios": []
+    },
+    "pilot-B1": {
+      "required_pages": [
+        "Executive_overview",
+        "Products_brands",
+        "Stores_customers",
+        "Markets_drivers",
+        "d9bc3b8f90439bcc",
+        "Returns_and_Risk"
+      ],
+      "min_visuals_per_page": {"Returns_and_Risk": 3},
+      "protected_visuals": {},
+      "protected_unchanged_pages": [
+        "Executive_overview",
+        "Products_brands",
+        "Stores_customers",
+        "Markets_drivers",
+        "d9bc3b8f90439bcc"
+      ],
+      "forbid_model_changes": true,
+      "require_authoring_cli_valid": true,
+      "dax_numeric_scenarios": []
+    },
+    "pilot-B2": {
+      "required_pages": ["PnL_Variance"],
+      "min_visuals_per_page": {"PnL_Variance": 3},
+      "protected_visuals": {},
+      "protected_unchanged_pages": [],
+      "forbid_model_changes": true,
+      "require_authoring_cli_valid": true,
+      "dax_numeric_scenarios": []
+    },
+    "pilot-C1": {
+      "required_pages": ["Operations_Control"],
+      "min_visuals_per_page": {"Operations_Control": 6},
+      "protected_visuals": {},
+      "protected_unchanged_pages": [],
+      "forbid_model_changes": true,
+      "require_authoring_cli_valid": true,
+      "dax_numeric_scenarios": []
+    },
+    "pilot-C2": {
+      "required_pages": ["Workforce_Health"],
+      "min_visuals_per_page": {"Workforce_Health": 5},
+      "protected_visuals": {},
+      "protected_unchanged_pages": [],
+      "forbid_model_changes": true,
+      "require_authoring_cli_valid": true,
+      "dax_numeric_scenarios": []
+    },
+    "pilot-D1": {
+      "required_pages": [
+        "Executive_overview",
+        "Products_brands",
+        "Stores_customers",
+        "Markets_drivers",
+        "d9bc3b8f90439bcc"
+      ],
+      "min_visuals_per_page": {
+        "Executive_overview": 10,
+        "Products_brands": 11,
+        "Stores_customers": 11,
+        "Markets_drivers": 12,
+        "d9bc3b8f90439bcc": 10
+      },
+      "protected_visuals": {
+        "Executive_overview": ["c327d5874eb46f7c2423", "card-096ca6e7", "card-b8ef7dc2", "card-e6b9388c", "card-ab236b8f", "28b18a9efa6c5ffe78f9", "364c01f845a43686f504", "cd368855f0cc75592aed"]
+      },
+      "protected_unchanged_pages": [],
+      "forbid_model_changes": true,
+      "require_authoring_cli_valid": true,
+      "dax_numeric_scenarios": [
+        {
+          "scenario_id": "contoso_verified_default_kpis",
+          "filter_state": "default_saved",
+          "measures": [
+            {"name": "Reporting Year Sales", "expected": 6820497.0, "abs_tol": 100.0},
+            {"name": "Reporting Year GM %", "expected": 0.339, "abs_tol": 0.002}
+          ]
+        }
+      ]
+    },
+    "pilot-D2": {
+      "required_pages": ["Summary", "Revenue", "Margin", "Regional", "Products", "Customers", "Operations", "Appendix"],
+      "min_visuals_per_page": {"Summary": 4},
+      "protected_visuals": {},
+      "protected_unchanged_pages": [],
+      "forbid_model_changes": true,
+      "require_authoring_cli_valid": true,
+      "dax_numeric_scenarios": []
+    },
+    "pilot-E1": {
+      "required_pages": [
+        "Executive_overview",
+        "Products_brands",
+        "Stores_customers",
+        "Markets_drivers",
+        "d9bc3b8f90439bcc"
+      ],
+      "min_visuals_per_page": {"Executive_overview": 10},
+      "protected_visuals": {
+        "Executive_overview": ["c327d5874eb46f7c2423", "card-096ca6e7", "card-b8ef7dc2", "card-e6b9388c", "card-ab236b8f"]
+      },
+      "protected_unchanged_pages": [
+        "Products_brands",
+        "Stores_customers",
+        "Markets_drivers",
+        "d9bc3b8f90439bcc"
+      ],
+      "forbid_model_changes": true,
+      "require_authoring_cli_valid": true,
+      "dax_numeric_scenarios": []
+    },
+    "pilot-E2": {
+      "required_pages": ["Board_Summary"],
+      "min_visuals_per_page": {"Board_Summary": 4},
+      "protected_visuals": {},
+      "protected_unchanged_pages": ["Board_Summary"],
+      "forbid_model_changes": true,
+      "require_authoring_cli_valid": true,
+      "dax_numeric_scenarios": []
+    }
+  }
+}
