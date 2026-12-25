@@ -25,7 +25,7 @@ The page runs VQS inside the browser. Your report is not uploaded, and the origi
 | One small report with few custom colours | Power BI's own theme switch may be enough |
 | You want a better story, other charts or a new layout | **No.** VQS does not judge taste and does not move visuals for you |
 
-**Files:** `restyle`, `fleet`, `check`, `gate`, `look`, `learn` and `xray` take ordinary `.pbix` files and Power BI projects (`.pbip` with PBIR files). `set` and `theme` need a project: in Power BI Desktop use **File > Save as > Power BI project**. A `.pbix` saved by an older Power BI must be opened and saved once in a current one. A `.pbix` that is encrypted (some sensitivity labels do that) cannot be read.
+**Files:** `restyle`, `fleet`, `check`, `gate`, `look`, `learn` and `xray` take ordinary `.pbix` files and Power BI projects (`.pbip` with PBIR files). Templates (`.pbit`) work too, except in `look`, because they hold no data. `set` and `theme` need a project: in Power BI Desktop use **File > Save as > Power BI project**. A `.pbix` saved by an older Power BI must be opened and saved once in a current one. A `.pbix` that is encrypted (some sensitivity labels do that) cannot be read.
 
 <a id="setup"></a>
 

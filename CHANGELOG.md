@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+Found by running every command on 22 large, recent public reports (up to 28 pages and 1,200 visuals):
+
+- **Templates (`.pbit`)** work like `.pbix` files in all commands except `look`, and in the browser. A template keeps its formulas readable, so `--ask` shows them. Formulas of projects with an older `model.bim` are shown too.
+- **`vqs check --ask` says where texts come from:** titles, subtitles, page texts and small card figures written by a measure are named, with their formula. So are measures that colour data. Colour codes no longer crowd out the page text, and a long formula shows its end, where its result is.
+- **Fixed false alarms in `vqs check`:** a hidden slicer that only holds a setting, such as a target of 95%, is not "part of the data". Subtitles, and texts written by a formula that names the chosen value, count as telling the reader.
+- **`vqs restyle` names formulas with fixed colours**, once each, with their colours and pages. Pictures drawn by formulas (SVG, HTML) kept their old colours without a word before. The longest output fell from 36,600 to 2,700 characters.
+- **Fixed restyles that `vqs gate` rejected:** shaded table cells keep their direction when the page says "darker = higher", and bars that shared one colour still share one.
+
 ## v0.12.1 - 2026-12-24 - who checks what
 
 - The skill now says who answers what: `vqs check` for facts, any model with `--ask` for meaning, a strong model for calculations, the person for intent. Agents prove each finding against the sheet, finish one report before the next and no longer open Power BI Desktop for this question. Tried with Claude Haiku, Sonnet and Opus on Microsoft's public samples.
