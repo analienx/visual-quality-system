@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 from pathlib import Path
 
 import pytest
@@ -10,6 +11,7 @@ import pytest
 from tests.test_check import by_measure, hidden, lit, visual
 from tests.test_reach import EVERY, _shot, change, number, of, own_formulas, pages, pair, reached, report  # noqa: F401 - fixtures
 from tests.test_trail import add, show
+from tests.test_v09_features import FakeDesktop, project  # noqa: F401 - fixtures
 from vqs import gate, look, reach, trail
 from vqs.check import check, sheet
 from vqs.cli import main
@@ -284,3 +286,14 @@ def test_goal_status_and_trend_of_a_kpi(pair):  # noqa: F811
     change(pair[1], "VAR a = [Net Sales]", "VAR a = [Net Sales] * 2")
     pages_, every = reached(*pair)
     assert every is None and len(pages_) == 1
+
+
+@pytest.mark.parametrize("broken", ["{", "[]", "null"])
+def test_h6_a_broken_page_file_blocks_before_anything_opens(project, tmp_path, broken):  # noqa: F811
+    head = tmp_path / "head"
+    shutil.copytree(project, head, ignore=shutil.ignore_patterns(".pbi"))
+    next(head.glob("*.Report/definition/pages/*/page.json")).write_text(broken, encoding="utf-8")
+    port = FakeDesktop()
+    with pytest.raises(ValueError):
+        look.look(head, project, tmp_path / "out", port=port)
+    assert not port.opened
