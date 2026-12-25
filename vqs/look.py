@@ -128,9 +128,9 @@ def _differences(rows: dict[str, dict[str, Any]], reports: dict[str, Path], canv
                 boxes.append((visual, (at["x"], at["y"], at["width"], at["height"])))
                 facts = _facts(doc)
                 labels[visual] = f"“{facts['label']}” ({facts['kind']})" if facts["label"] != facts["kind"] else facts["kind"]
-        gone = {visual: doc for (p, visual), doc in was.items() if p == page and visual not in here}
-        for visual, doc in gone.items():  # what it covered shows up now
-            place = resolve_visual_canvas_geometry(gone, visual)
+        earlier = {visual: doc for (p, visual), doc in was.items() if p == page}  # a removed visual's group may still be there
+        for visual, doc in ((v, d) for v, d in earlier.items() if v not in here):  # what it covered shows up now
+            place = resolve_visual_canvas_geometry(earlier, visual)
             if (at := place["canvas_position"]) and not place["effective_hidden"] and not is_visual_group(doc):
                 boxes.append((visual, (at["x"], at["y"], at["width"], at["height"])))
                 labels[visual] = f"“{_facts(doc)['label']}” (removed)"

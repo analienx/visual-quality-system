@@ -51,10 +51,24 @@ def _clean(header: str, body: list[str]) -> str:
     return "\n".join([header, *(line.strip() for line in body if line.strip() and not _NOISE.match(line.strip()) and not line.strip().startswith("///"))])
 
 
+def _depth(line: str) -> int:
+    return len(line.expandtabs(4)) - len(line.expandtabs(4).lstrip())
+
+
 def _formula_of(header: str, body: list[str]) -> str:
     """The formula of a calculated column, after the = or as a property; empty for a column that is loaded."""
     _, equals, value = _split_declaration(header)
-    return _clean(value, body) if equals else next((line.strip().partition(":")[2].strip() for line in body if line.strip().startswith("expression:")), "")
+    if equals:
+        return _clean(value, body)
+    for at, line in enumerate(body):
+        if found := re.match(r"\s*expression\s*[:=](.*)", line):
+            own = []
+            for more in body[at + 1:]:
+                if more.strip() and _depth(more) <= _depth(line):
+                    break
+                own.append(more)
+            return _clean(found[1].strip(), [more for more in own if more.strip() != "```"]).strip("` \n")
+    return ""
 
 
 def _add(texts: dict[str, str], key: str, text: str) -> None:

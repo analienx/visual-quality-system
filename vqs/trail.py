@@ -36,13 +36,19 @@ _LOADER = re.compile(r"\[(?:Kind|Schema|Item|Folder|Folder Path|Extension|Hidden
 # ---------------------------------------------------------------- the model
 
 def _dax(value: str, body: list[str]) -> str:
-    """Only the formula: it ends at the first property, which is less deep than its own lines."""
-    kept, depth = [value], min((len(line.expandtabs(4)) - len(line.expandtabs(4).lstrip()) for line in body if line.strip()), default=0)
+    """Only the formula: it ends at the first property, which is less deep than its own lines.
+
+    A formula between ``` fences is all of those lines, however deep they are.
+    """
+    fenced: list[str] = []
+    if value.strip() == "```" and (end := next((i for i, line in enumerate(body) if line.strip() == "```"), None)) is not None:
+        value, fenced, body = "", body[:end], body[end + 1:]
+    kept, depth = [value, *fenced], min((len(line.expandtabs(4)) - len(line.expandtabs(4).lstrip()) for line in body if line.strip()), default=0)
     for line in body:
         if len(line.expandtabs(4)) - len(line.expandtabs(4).lstrip()) == depth and (_PROPERTY.match(line.strip()) or _NOISE.match(line.strip())):
             break
         kept.append(line)
-    return _clean(kept[0], kept[1:])
+    return _clean(kept[0], [line for line in kept[1:] if line.strip() != "```"]).replace("= ```\n", "= ").strip()
 
 
 def _empty() -> dict[str, Any]:
@@ -50,7 +56,7 @@ def _empty() -> dict[str, Any]:
 
 
 def _table(model: dict[str, Any], name: str) -> dict[str, Any]:
-    return model["tables"].setdefault(name, {"columns": {}, "how": "", "text": "", "items": {}})
+    return model["tables"].setdefault(name, {"columns": {}, "how": "", "text": "", "parts": [], "items": {}})
 
 
 def _from_tmdl(folder: Path) -> dict[str, Any]:
@@ -135,8 +141,9 @@ def _tmdl_table(entry: dict[str, Any], body: list[str]) -> None:
 def _loaded(entry: dict[str, Any], how: str, text: str) -> None:
     """Adds a partition; a table can have several, each with a query of its own."""
     entry["how"] = entry["how"] or how
-    if text not in entry["text"]:
-        entry["text"] = f"{entry['text']}\n{text}".strip()
+    if text and text not in entry["parts"]:
+        entry["parts"].append(text)
+        entry["text"] = "\n".join(entry["parts"])
 
 
 def _source(body: list[str]) -> str:
@@ -419,7 +426,8 @@ def _about(view: Any, graph: _Graph, name: str) -> str:
     lines, used, tables, way = [f"ABOUT “{name}”"], sorted(formulas), set(), graph.above(formulas) if formulas else {}
     through: dict[str, None] = {}
     summed: set[str] = set()  # tables whose columns a visual adds up without a formula
-    if not places and not any(set(view.measures(v)) & way.keys() for rows in view.rows.values() for v in rows):
+    written = any(v["writes"] for page in whole for v in view.rows[page])  # a sentence can be a number
+    if not any(places.values()) and not written and not any(set(view.measures(v)) & way.keys() for rows in view.rows.values() for v in rows):
         lines.append("  no number is shown there" if whole else "  no page shows it")
     alike: dict[tuple[str, ...], list[str]] = {}  # what is on a page: the pages where exactly that is
     for page, doc in view.pages.items():
@@ -569,24 +577,46 @@ def _told(model: dict[str, Any], table: str, columns: set[str]) -> str:
     elif entry["how"] in ("entity", "directLake"):
         parts.append("read directly from a lakehouse or warehouse")
     elif text:
-        seen, todo = set(), [text]
-        while todo:  # queries that load from other queries
-            one = todo.pop()
-            for name in model["queries"].keys() - seen:
-                if re.search(rf'(?<![\w"]){re.escape(name)}(?!\w)|#"{re.escape(name)}"', one):
-                    seen.add(name)
-                    todo.append(model["queries"][name])
-        text = "\n".join([text, *(model["queries"][name] for name in sorted(seen))])
+        queries = [_with_queries(model, part) for part in entry["parts"]]
+        text = "\n".join(queries)
         origin = dict.fromkeys(label for key, label in _ORIGINS if key in text)
         parts.append("loaded from " + " and ".join(origin) if origin else "loaded by a query VQS cannot describe")
         if "Value.NativeQuery" in text or re.search(r"\[\s*Query\s*=", text):
             parts.append("by a handwritten database query, which may leave rows out")
-        if rows := _kept_rows(text):
-            parts.append("the query keeps only rows where " + "; ".join(rows[:6]))
-        if first := re.search(r"Table\.FirstN\([^()]*,\s*(\d+)\s*\)", text):
-            parts.append(f"the query keeps only the first {first[1]} rows")
+        parts += _left_out(queries)
     parts += [f"column {c} = {sheets._one_line(entry['columns'][c])[:700]}" for c in sorted(columns)]
     return "; ".join(parts) or "no source found"
+
+
+def _with_queries(model: dict[str, Any], text: str) -> str:
+    """A query with the queries it loads from."""
+    seen, todo = set(), [text]
+    while todo:
+        one = todo.pop()
+        for name in model["queries"].keys() - seen:
+            if re.search(rf'(?<![\w"]){re.escape(name)}(?!\w)|#"{re.escape(name)}"', one):
+                seen.add(name)
+                todo.append(model["queries"][name])
+    return "\n".join([text, *(model["queries"][name] for name in sorted(seen))])
+
+
+def _left_out(queries: list[str]) -> list[str]:
+    """The rows the queries of one table leave out; filters that need not all hold are not told as if they did."""
+    each = []
+    for query in queries:
+        said = []
+        if rows := _kept_rows(query):
+            lead = ("combines several sources and has these row filters, which need not apply to every row: "
+                    if re.search(r"Table\.(?:Combine|NestedJoin|Join)\b", query) else "keeps only rows where ")
+            said.append(lead + "; ".join(rows[:6]))
+        if first := re.search(r"Table\.FirstN\([^()]*,\s*(\d+)\s*\)", query):
+            said.append(f"keeps only the first {first[1]} rows")
+        each.append(said)
+    different = list(dict.fromkeys(" and ".join(said) or "keeps all rows" for said in each))
+    if len(different) == 1:
+        return [f"the query {said}" for said in each[0]]
+    more = f" | and {len(different) - 4} more kinds" if len(different) > 4 else ""
+    return [f"its {len(queries)} queries do not keep the same rows. One " + " | another ".join(different[:4]) + more]
 
 
 def _kept_rows(query: str) -> list[str]:

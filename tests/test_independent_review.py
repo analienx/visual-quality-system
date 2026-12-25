@@ -297,3 +297,74 @@ def test_h6_a_broken_page_file_blocks_before_anything_opens(project, tmp_path, b
     with pytest.raises(ValueError):
         look.look(head, project, tmp_path / "out", port=port)
     assert not port.opened
+
+
+# ---------------------------------------------------------------- the follow-up review of 8e28d8b
+
+def test_followup_a_visual_removed_from_a_group_that_stays(pair, tmp_path):  # noqa: F811
+    group = {"position": {"x": 400, "y": 0, "z": 0, "width": 300, "height": 300}, "visualGroup": {"displayName": "G", "groupMode": "ScaleMode"}}
+    for folder in pair:
+        show(folder, "Orders", group, {**visual("shape", x=10, title=None), "parentGroupName": "more0"})
+    page = pages(pair[1])["Orders"]
+    (pair[1] / "definition" / "pages" / page / "visuals" / "more1" / "visual.json").unlink()
+    row = {"before": str(_shot(tmp_path / "a.png")), "after": str(_shot(tmp_path / "b.png", (255, 5, 40, 40, 0)))}
+    look._differences({page: row}, {"before": pair[0], "after": pair[1]}, {page: (800, 400)}, expected(pair))
+    assert any("(removed)" in x for x in row["looks_different"])
+
+
+def test_followup_fences_are_no_part_of_a_formula(tmp_path):
+    fence = "```"
+    (tmp_path / "tables").mkdir()
+    (tmp_path / "tables" / "T.tmdl").write_text(
+        f"table T\n\n\tmeasure A = 1\n\t\tkpi\n\t\t\ttargetExpression = {fence}\n\t\t\t\t\t[A]\n\t\t\t\t\t{fence}\n\n"
+        f"\tcolumn C = {fence}\nVAR x = T[x]\nRETURN x\n\t\t\t{fence}\n\t\tformatString: 0\n\t\tdataType: int64\n\n"
+        f"\tcalculationGroup\n\n\t\tcalculationItem I = {fence}\n\t\t\t\tSELECTEDMEASURE()\n\t\t\t\t{fence}\n\t\t\tformatStringDefinition = \"0\"\n", encoding="utf-8")
+    (tmp_path / "functions.tmdl").write_text(f"function f = {fence}\n\t\t(a) => a\n\t\t{fence}\n\tlineageTag: 1\n", encoding="utf-8")
+    model = trail._from_tmdl(tmp_path)
+    assert model["kpis"] == {"_A Goal": "[A]"} and model["functions"] == {"f": "(a) => a"}
+    assert model["tables"]["T"]["columns"]["C"] == "VAR x = T[x]\nRETURN x"
+    item = model["tables"]["T"]["items"]["I"]
+    assert item.startswith("SELECTEDMEASURE()") and 'formatStringDefinition = "0"' in item and fence not in item
+
+
+def test_followup_a_page_without_a_number_says_so(report):  # noqa: F811
+    page = report / "definition" / "pages" / pages(report)["Orders"]
+    for file in page.glob("visuals/*/visual.json"):
+        file.unlink()
+    show(report, "Orders", visual("shape", title=None))
+    assert "no number is shown there" in trail.about(report, ["Orders"]).split("FORMULAS")[0]
+    (page / "visuals" / "more0" / "visual.json").write_text(json.dumps(
+        {"name": "more0", **visual("textbox", title=None, text={"text": by_measure("Net Sales")})}), encoding="utf-8")
+    assert "no number is shown there" not in trail.about(report, ["Orders"])
+
+
+def _queries(folder: Path, **bodies: str) -> dict:
+    (folder / "tables").mkdir(parents=True)
+    (folder / "tables" / "T.tmdl").write_text("table T\n\tcolumn k\n\t\tdataType: int64\n" + "".join(
+        f"\n\tpartition {name} = m\n\t\tsource =\n\t\t\t\t{body}\n" for name, body in bodies.items()), encoding="utf-8")
+    return trail._from_tmdl(folder)
+
+
+def test_followup_row_filters_of_several_queries_are_not_read_as_one(tmp_path):
+    year = 'Table.SelectRows(Sql.Database(s, d), each [Year] = {})'
+    text = trail._told(_queries(tmp_path / "differ", a=year.format(2023), b=year.format(2024), c="Sql.Database(s, d)"), "T", set())
+    assert "2023; [Year] = 2024" not in text and "do not keep the same rows" in text
+    assert "[Year] = 2023" in text and "[Year] = 2024" in text and "keeps all rows" in text
+    same = trail._told(_queries(tmp_path / "same", a=year.format(2023), b=year.format(2023) + " & x"), "T", set())
+    assert "the query keeps only rows where [Year] = 2023" in same and "same rows" not in same
+    both = "Table.Combine({Table.SelectRows(x, each [New]), Table.SelectRows(x, each not [New])})"
+    assert "combines several sources" in trail._told(_queries(tmp_path / "combined", a=both), "T", set())
+    one = trail._told(_queries(tmp_path / "branch", a="Table.Combine({Table.SelectRows(x, each [New]), y})"), "T", set())
+    assert "need not apply to every row: [New]" in one and "keeps only rows" not in one
+
+
+@pytest.mark.parametrize("body", [
+    ["expression: T[a] + 1"],
+    ["expression:", "\tT[a] + 1"],
+    ["expression =", "\tT[a] + 1"],
+    ["expression = ```", "\tT[a] + 1", "\t```"],
+])
+def test_followup_a_column_formula_written_as_a_property(body):
+    lines = ["\t\tdataType: int64", *(f"\t\t{line}" for line in body), "\t\tlineageTag: x"]
+    assert reach._formula_of("column C", lines) == "T[a] + 1"
+    assert reach._formula_of("column C", ["\t\tdataType: int64"]) == ""

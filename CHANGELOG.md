@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **`vqs check REPORT --about "NAME"`**: where a number comes from. Every page and visual that shows it, also inside another formula, the filters and slicers there and which slicers cannot change it, the complete formulas, functions, tables, relationships and the security roles that reach it. It warns when every row of a chart may show the same number, checked against Power BI Desktop. Data sources are named by kind only, never by server, address or path; formulas and the row filters of security roles are printed as written, and may contain such things. `about` in `vqs_check`.
+- **`vqs check REPORT --about "NAME"`**: where a number comes from. Every page and visual that shows it, also inside another formula, the filters and slicers there and which slicers cannot change it, the complete formulas, functions, tables, relationships and the security roles that reach it. It warns when every row of a chart may show the same number, checked against Power BI Desktop. Data sources are named by kind only, never by server, address or path; formulas are printed as written, and so are the row filters of security roles and queries (`Table.SelectRows`), except texts in them that look like an address, a path or an e-mail. What is printed may still contain private values. `about` in `vqs_check`.
 - **`vqs gate` names changed formulas**, before and after, and where readers see them. Notes about fields, filters and sorting say what was and what is. It now also notes changed words (titles, text boxes), and `--style-only` fails on them.
 - **`vqs look --baseline` shows fewer pages:** after a formula change only the pages that show it. Anything VQS cannot follow means every page, with the reason. It also names the visuals that look different, and those that do so without a reason in the files.
 - **Fixed: `vqs gate --style-only` passed a copy with a changed formula in the report itself** (`reportExtensions.json`, common with shared online models). It fails now, and names the formula. `vqs check --ask` shows these formulas too.
@@ -10,6 +10,7 @@
 - **Fixed: `vqs check` and `vqs gate` could miss formulas.** Three quotation marks in a row inside a text (`"""`) hid the formulas after it, 161 in 9 of 214 public reports, and a text that looked like a comment or a setting cut a formula short. Small lines in table cells, "percent of total", grouped fields and calculations made in a visual are read now too.
 - **Fixed: settings of a column or measure were read as part of its formula** (also the goal and status blocks of a KPI), and a text of several lines lost lines that looked like a setting. A KPI's goal, status and trend are followed as formulas of their own, and a calculated column written with `expression:` counts as one.
 - **Fixed:** the order of pages missing from `pages.json` changed from run to run.
+- **Fixed, from a second review before release:** `look` overlooked a visual removed from a group; backtick fences were printed as part of formulas of columns, functions and KPIs; a page without any number did not say so; row filters of several or combined queries read as if all held at once; a column formula written as an `expression` property over several lines was not read.
 
 ## v0.13.0 - 2026-12-25 - templates, and the formulas behind the words
 
