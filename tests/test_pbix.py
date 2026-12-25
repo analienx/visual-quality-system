@@ -172,7 +172,7 @@ def test_formulas_come_from_a_saved_model_script(tmp_path):
         archive.writestr("TMDLScripts/broken.tmdl", b"\xff\xfe\x00")
     with zipfile.ZipFile(tmp_path / "a.zip") as archive:
         _saved_scripts(archive, tmp_path / SCRIPTS)
-    dax, _, _, note = _model(None, tmp_path)
+    dax, _, _, note = _model(None, tmp_path / "R.Report")
     text = "\n".join(_formulas(dax, note, {"Goal", "Gone"}))
     assert "Goal = [Won] * 0.6" in text and "Won = SUM(T[Sales])" in text and "no formula found for: Gone" in text
     assert "secret-server" not in text and "may be older" in text

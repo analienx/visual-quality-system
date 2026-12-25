@@ -114,6 +114,7 @@ def _projections(visual: dict[str, Any]) -> list[dict[str, Any]]:
             if isinstance(row, dict):
                 kind, name, function = _field(row.get("field"))
                 out.append({"role": part, "kind": kind, "name": name, "function": function,
+                            "table": next((v for p, v in _leaves(row.get("field")) if p[-1] == "Entity" and isinstance(v, str)), ""),
                             "shown": str(row.get("displayName") or row.get("nativeQueryRef") or name)})
     return out
 
@@ -186,20 +187,20 @@ def check(report: str | Path) -> dict[str, Any]:
             "note": "VQS reads how the report is set up, not its numbers: it cannot tell whether the figures are right."}
 
 
-def _read(folder: Path, settings: set[str] = frozenset()) -> tuple[dict[str, str], dict[str, Any], dict[str, list[dict[str, Any]]]]:
+def _read(folder: Path, settings: set[str] = frozenset(), whole: bool = False) -> tuple[dict[str, str], dict[str, Any], dict[str, list[dict[str, Any]]]]:
     """Page names, the pages readers can reach (hidden ones too when a button leads there) and what is on them.
 
-    A choice from a table of `settings`, such as a target of 95%, leaves no data out.
+    A choice from a table of `settings`, such as a target of 95%, leaves no data out. `whole` takes every page.
     """
     names, every = _page_names(folder), {}
     for file in sorted((folder / "definition" / "pages").glob("*/page.json")):
         doc = _read_json(file)
         if not isinstance(doc, dict):
             raise ValueError(f"malformed page.json: {file.parent.name}")  # noqa: TRY004 - blocks as unreadable
-        if doc.get("type") != "Tooltip":
+        if whole or doc.get("type") != "Tooltip":
             every[file.parent.name] = doc
     visuals = _visuals(folder)
-    reached = {page for page, doc in every.items() if doc.get("visibility") != "HiddenInViewMode" and doc.get("type") != "Drillthrough"}
+    reached = {page for page, doc in every.items() if whole or doc.get("visibility") != "HiddenInViewMode" and doc.get("type") != "Drillthrough"}
     if not reached:
         raise ValueError("no visible page")
     links = defaultdict(set)
@@ -272,7 +273,7 @@ def _leads_to(doc: dict[str, Any], pages: set[str]) -> set[str]:
 
 def _find(folder: Path, model: Path | None = None) -> tuple[dict[str, list[str]], int]:
     found: dict[str, list[str]] = defaultdict(list)
-    dax, unsorted, settings, _ = _model(model, folder.parent)
+    dax, unsorted, settings, _ = _model(model, folder)
     names, pages, by_page = _read(folder, settings)
     known = {_words(f["name"]) for rows in by_page.values() for v in rows for f in v["fields"] if len(f["name"]) > 3}
     root = _read_json(folder / "definition" / "report.json")
@@ -313,7 +314,7 @@ def _facts(doc: dict[str, Any]) -> dict[str, Any]:
               *(str(value) for path, value in _leaves(visual.get("objects"))
                 if path[-2:] == ("Measure", "Property") and ("textRuns" in path or "properties" in path[:-1] and path[path.index("properties") + 1] == "text"))]
     label = text or " by ".join(dict.fromkeys(f["shown"] for f in reversed(fields[:2]))) or kind
-    return {"kind": kind, "off": off, "title": "" if off else text, "computed": "text" in title and not text,
+    return {"id": doc.get("name"), "kind": kind, "off": off, "title": "" if off else text, "computed": "text" in title and not text,
             "fields": fields, "box": _box(doc), "text": f"{text if fields and not off or _literal(title.get('show')) == 'true' else ''} {below} {body}", "label": label[:70],
             "below": below, "writes": list(dict.fromkeys(writes)),
             "objects": visual.get("objects"), "sort": _sort(visual), "filters": [f.strip() for f in _filter_lines(doc, False)]}
@@ -443,36 +444,47 @@ def render_text(result: dict[str, Any], limit: int = 5) -> str:
 _TOTALS = {0: "sum", 1: "average", 2: "distinct count", 3: "minimum", 4: "maximum", 5: "count", 6: "median"}
 
 
+class View:
+    """One report as its readers meet it, with the formulas behind it."""
+
+    def __init__(self, folder: Path, model: str | Path | None, whole: bool = False) -> None:
+        self.dax, _, settings, self.note = _model(model, folder)
+        self.names, self.pages, self.rows = _read(folder, settings, whole)
+        # Colours that depend on no figure, such as one ink per light or dark mode, tell a reader nothing.
+        self.fixed = {n for n, text in self.dax.items() if '"#' in text and not re.search(r"(?i)\b(?:SUM|COUNT|AVERAGE|MAX|MIN|DIVIDE|CALCULATE)\w*\s*\(", text)
+                      and not any(m in self.dax for m in re.findall(r"\[([^\]]+)\]", text))}
+        root = _read_json(folder / "definition" / "report.json")
+        pane = _properties(root.get("objects") if isinstance(root, dict) else None, "outspacePane")
+        self.pane_hidden = _literal(pane.get("visible")) == "false"
+        self.everywhere = _filter_lines(root, self.pane_hidden)
+
+    def page_text(self, page: str) -> list[str]:
+        lines, rows = [], self.rows[page]
+        if text := " | ".join(dict.fromkeys(" ".join(v["text"].split()) for v in rows if not v["fields"] and v["text"].strip())):
+            lines.append(f"  text on the page: {text[:1200]}")
+        if live := dict.fromkeys(n for v in rows if not v["fields"] for n in v["writes"]):
+            lines.append(f"  text written by measures: {', '.join(live)}")
+        return lines
+
+    def measures(self, visual: dict[str, Any]) -> list[str]:
+        """Every measure a visual shows, writes with or is coloured by."""
+        return [*(f["name"] for f in visual["fields"] if f["kind"] == "Measure"), *visual["writes"], *(n for names in _extra(visual, self.fixed) for n in names)]
+
+
 @accepts_pbix("report")
 def sheet(report: str | Path) -> str:
     """What readers see on each page and how it is made, short enough for any AI to judge what they would misunderstand."""
     from vqs.source_paths import resolve_project_input
 
     source, model = resolve_project_input(str(report))
-    folder = Path(source)
-    dax, _, settings, note = _model(model, folder.parent)
-    names, pages, by_page = _read(folder, settings)
-    # Colours that depend on no figure, such as one ink per light or dark mode, tell a reader nothing.
-    fixed = {n for n, text in dax.items() if '"#' in text and not re.search(r"(?i)\b(?:SUM|COUNT|AVERAGE|MAX|MIN|DIVIDE|CALCULATE)\w*\s*\(", text)
-             and not any(m in dax for m in re.findall(r"\[([^\]]+)\]", text))}
-    root = _read_json(folder / "definition" / "report.json")
-    pane = _properties(root.get("objects") if isinstance(root, dict) else None, "outspacePane")
-    pane_hidden = _literal(pane.get("visible")) == "false"
-    lines = []
-    if every := _filter_lines(root, pane_hidden):
-        lines += ["All pages", *every]
-    for page, doc in pages.items():
-        rows = by_page[page]
-        lines += ["", f"PAGE {names.get(page, page)}", *_filter_lines(doc, pane_hidden)]
-        if text := " | ".join(dict.fromkeys(" ".join(v["text"].split()) for v in rows if not v["fields"] and v["text"].strip())):
-            lines.append(f"  text on the page: {text[:1200]}")
-        if live := dict.fromkeys(n for v in rows if not v["fields"] for n in v["writes"]):
-            lines.append(f"  text written by measures: {', '.join(live)}")
-        lines += [_line(v, fixed) for v in sorted(rows, key=lambda v: (v["box"] or (0, 0))[1::-1]) if v["fields"]]
-    used = {n for rows in by_page.values() for v in rows
-            for n in (*(f["name"] for f in v["fields"] if f["kind"] == "Measure"), *v["writes"], *(n for names in _extra(v, fixed) for n in names))}
-    if used:
-        lines += ["", "FORMULAS", *_formulas(dax, note, used)]
+    view = View(Path(source), model)
+    lines = ["All pages", *view.everywhere] if view.everywhere else []
+    for page, doc in view.pages.items():
+        rows = view.rows[page]
+        lines += ["", f"PAGE {view.names.get(page, page)}", *_filter_lines(doc, view.pane_hidden), *view.page_text(page)]
+        lines += [_line(v, view.fixed) for v in sorted(rows, key=lambda v: (v["box"] or (0, 0))[1::-1]) if v["fields"]]
+    if used := {n for rows in view.rows.values() for v in rows for n in view.measures(v)}:
+        lines += ["", "FORMULAS", *_formulas(view.dax, view.note, used)]
     return "\n".join(lines).strip()
 
 
@@ -490,14 +502,29 @@ def _one_line(dax: str) -> str:
     return re.sub(r"(?: changedProperty = \w+| isHidden)+$", "", " ".join(text.split()))
 
 
-def _model(model: str | Path | None, project: Path) -> tuple[dict[str, str], set[str], set[str], list[str]]:
+def _extension(folder: Path) -> dict[str, str]:
+    """Measures written in the report itself, on top of a shared model."""
+    file = folder / "definition" / "reportExtensions.json"
+    try:
+        doc = _read_json(file) if file.is_file() else None
+    except (OSError, ValueError, RecursionError):
+        return {}
+    out = {}
+    for table in doc.get("entities") if isinstance(doc, dict) and isinstance(doc.get("entities"), list) else []:
+        for row in table.get("measures") if isinstance(table, dict) and isinstance(table.get("measures"), list) else []:
+            if isinstance(row, dict) and isinstance(row.get("name"), str) and isinstance(row.get("expression"), str):
+                out[row["name"]] = row["expression"]
+    return out
+
+
+def _model(model: str | Path | None, folder: Path) -> tuple[dict[str, str], set[str], set[str], list[str]]:
     """DAX by measure, text columns without a sort-by column, tables that hold settings only, and a note.
 
     A .pbix has only what saved scripts hold.
     """
     from vqs.data.tmdl import inventory_model
 
-    tables, linked = {}, set()
+    project, tables, linked = folder.parent, {}, set()
     if model:
         tables = inventory_model(Path(model)).get("tables", {})
         linked = {(quoted or bare).replace("''", "'") for file in Path(model).rglob("*.tmdl")
@@ -512,6 +539,7 @@ def _model(model: str | Path | None, project: Path) -> tuple[dict[str, str], set
         tables = inventory_model(project / SCRIPTS).get("tables", {})
         note = ["  from a script saved in the file, which may be older than the report"]
     known = {name: _one_line(str(dax)) for table in tables.values() for name, dax in table.get("measures", {}).items() if dax}
+    known |= {name: _one_line(dax) for name, dax in _extension(folder).items()}
     every = " ".join(known.values())
     settings = {t for t in set(tables) - linked if linked and _only_chosen_from(t, every)}
     return known, {name for name, loose in columns.items() if all(loose)}, settings, note
@@ -550,29 +578,30 @@ def formulas(report: str | Path) -> dict[str, str]:
 
     try:
         folder, model = resolve_project_input(str(report))
-        return _model(model, Path(folder).parent)[0]
+        return _model(model, Path(folder))[0]
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return {}
 
 
-def _formulas(known: dict[str, str], note: list[str], used: set[str]) -> list[str]:
+def _formulas(known: dict[str, str], note: list[str], used: set[str], long: int = 700) -> list[str]:
     """DAX of the measures on the pages and of the measures those use."""
     if not known:
         return ["  not readable here (a .pbix keeps its data model closed): judge measures by their names only, and say so"]
     if missing := sorted(used - known.keys()):
         note.append(f"  no formula found for: {', '.join(missing)}")
     # What a long formula returns is at its end.
-    return note + [f"  {name} = {dax if len(dax := known[name]) <= 700 else f'{dax[:400]} ... {dax[-250:]}'}" for name in _with_used(known, used)]
+    return note + [f"  {name} = {dax if len(dax := known[name]) <= long else f'{dax[:long - 300]} ... {dax[-250:]}'}" for name in _with_used(known, used)]
 
 
 def _with_used(known: dict[str, str], names: set[str]) -> list[str]:
     """The measures with a readable formula, followed by those their formulas use."""
+    same = {name.casefold(): name for name in known}  # DAX does not care about upper and lower case
     todo, seen = sorted(names), []
     while todo:
         name = todo.pop(0)
         if name in known and name not in seen:
             seen.append(name)
-            todo += [other for other in re.findall(r"\[([^\]]+)\]", known[name]) if other in known]
+            todo += [same[other.casefold()] for other in re.findall(r"\[([^\]]+)\]", known[name]) if other.casefold() in same]
     return seen
 
 
@@ -625,14 +654,18 @@ def _says(row: dict[str, Any]) -> str:
     return f"{name}: a condition VQS cannot put in words"
 
 
+def _named(field: dict[str, Any]) -> str:
+    how = _TOTALS.get(field["function"]) if field["kind"] == "Column" else "measure" if field["kind"] == "Measure" else None
+    real = f"{how} of {field['name']}" if how and how != "measure" else field["name"]
+    same = field["shown"].casefold() in (field["name"].casefold(), real.casefold())
+    return (real if same else f"{real} SHOWN AS “{field['shown']}”") + (" (measure)" if how == "measure" else "")
+
+
 def _line(visual: dict[str, Any], fixed: set[str]) -> str:
     objects, parts = visual["objects"], []
     by_role = defaultdict(list)
     for field in visual["fields"]:
-        how = _TOTALS.get(field["function"]) if field["kind"] == "Column" else "measure" if field["kind"] == "Measure" else None
-        real = f"{how} of {field['name']}" if how and how != "measure" else field["name"]
-        same = field["shown"].casefold() in (field["name"].casefold(), real.casefold())
-        by_role[field["role"]].append((real if same else f"{real} SHOWN AS “{field['shown']}”") + (" (measure)" if how == "measure" else ""))
+        by_role[field["role"]].append(_named(field))
     parts += [f"{role}: {', '.join(values)}" for role, values in by_role.items()]
     title = "title off" if visual["off"] else f"title “{visual['title']}”" if visual["title"] else "title set by a rule" if visual["computed"] else "automatic title"
     if visual["computed"] and visual["writes"]:

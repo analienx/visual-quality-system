@@ -306,7 +306,7 @@ def test_xray_malformed_visual_position_fails_closed(tmp_path: Path):
     assert p2.get("geometry_errors") or p2.get("source_issues")
 
 
-def test_xray_model_only_tmdl_format_change_triggers_full_recapture(tmp_path: Path):
+def test_xray_model_only_change_recaptures_the_pages_it_can_reach(tmp_path: Path):
     base_dir = tmp_path / "base"
     model_dir = base_dir / "Demo.SemanticModel" / "definition" / "tables"
     model_dir.mkdir(parents=True)
@@ -337,7 +337,11 @@ def test_xray_model_only_tmdl_format_change_triggers_full_recapture(tmp_path: Pa
     assert res["status"] != "blocked"
     bdiff = res["baseline_diff"]
     assert bdiff["model_changed"] is True
-    assert bdiff["global_changed"] is True
+    assert bdiff["recommended_recapture_pages"] == []  # no page shows this measure; tests/test_trail.py has the rest
+    (edited_dir / "Demo.SemanticModel" / "definition" / "tables" / "Sales.tmdl").write_text(
+        "table Sales\n\tmeasure Margin = 0.5\n\t\tformatString: 0\n\tcolumn Amount\n", encoding="utf-8")
+    bdiff = xray_report(edited_dir / "Demo.Report", baseline=rep_base)["baseline_diff"]
+    assert bdiff["global_changed"] is True and "column Amount" in bdiff["every_page_because"]
     assert bdiff["recommended_recapture_pages"] == ["p1", "p2"]
 
 

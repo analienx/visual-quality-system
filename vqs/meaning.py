@@ -130,6 +130,9 @@ def compare(base: str | Path, head: str | Path, base_model: str | Path | None = 
             head_model: str | Path | None = None) -> dict[str, list[dict[str, Any]]]:
     """{"problems": [...], "notes": [...]}; each entry has rule, page, visual, message."""
     base, head = Path(base), Path(head)
+    from vqs import check as sheets
+    from vqs.trail import changed_formulas, reach
+
     before, after = _visuals(base), _visuals(head)
     names = {**_page_names(base), **_page_names(head)}
     problems, notes = [], []
@@ -137,6 +140,11 @@ def compare(base: str | Path, head: str | Path, base_model: str | Path | None = 
     def add(target: list, rule: str, page: str | None, visual: str | None, text: str) -> None:
         where = " / ".join(x for x in (names.get(page, page), visual) if x)
         target.append({"rule": rule, "page": page, "visual": visual, "message": f"{where}: {text}" if where else text})
+
+    def moved(was: list[str], now: list[str]) -> str:
+        """What went and what came, in words; nothing when only the order or hidden settings changed."""
+        gone, came = [x for x in was if x not in now], [x for x in now if x not in was]
+        return f": {', '.join(gone) or 'none'} -> {', '.join(came) or 'none'}"[:400] if gone or came else ""
 
     themes = shown.tokens(base), shown.tokens(head)
     old, new = ({k: _colours(d, themes[i], i == 0) for k, d in docs.items()} for i, docs in enumerate((before, after)))
@@ -217,17 +225,32 @@ def compare(base: str | Path, head: str | Path, base_model: str | Path | None = 
     for label, here, there in (("removed", before, after), ("added", after, before)):
         for page, visual in sorted(here.keys() - there.keys()):
             add(notes, f"visual_{label}", page, visual, f"visual {label}")
+    for key in sorted(before.keys() & after.keys()):
+        said = [[t for t in (f["title"], f["below"], "" if f["fields"] else " ".join(f["text"].split())) if t] for f in map(sheets._facts, (before[key], after[key]))]
+        if text := moved(*said):
+            add(notes, "words_changed", *key, f"words changed{text}")
     was, now = _invariant_snapshot(base), _invariant_snapshot(head)
     for key in sorted(k for k in was.keys() | now.keys() if was.get(k) != now.get(k)):
         page, visual, *_, field = key.split("/")
         on_page = visual == "page"
         if field in _NOTES and (on_page or ((page, visual) in before and (page, visual) in after)):
-            add(notes, f"{_NOTES[field]}_changed", page, None if on_page else visual, f"{_NOTES[field]} changed")
+            pair = (papers[0].get(page), papers[1].get(page)) if on_page else (before[page, visual], after[page, visual])
+            facts = [] if on_page else [sheets._facts(d) for d in pair]
+            text = (moved(*([sheets._named(x) for x in f["fields"]] for f in facts)) if field == "queryState" else
+                    moved(*(f["sort"] or ["automatic"] for f in facts)) if field == "sortDefinition" else
+                    moved(*([line.strip() for line in sheets._filter_lines(d, False)] for d in pair)) if _NOTES[field] == "filters" else "")
+            add(notes, f"{_NOTES[field]}_changed", page, None if on_page else visual, f"{_NOTES[field]} changed{text}")
     reports = [_read_json(r / "definition" / "report.json") for r in (base, head)]
     if any(not isinstance(r, dict) for r in reports):
         raise ValueError("malformed report.json")
     if reports[0].get("filterConfig") != reports[1].get("filterConfig"):
-        add(notes, "filters_changed", None, None, "report-level filters changed")
+        add(notes, "filters_changed", None, None, "report-level filters changed"
+            + moved(*([line.strip() for line in sheets._filter_lines(r, False)] for r in reports)))
+    formulas = []
     if base_model and head_model and _model_digest(base_model) != _model_digest(head_model):
-        add(notes, "model_changed", None, None, "semantic model files changed")
-    return {"problems": problems, "notes": notes}
+        found = reach(base_model, head_model, head)
+        formulas = changed_formulas(found, head)
+        why = [f"{len(formulas)} formula{'s' * (len(formulas) > 1)} ({', '.join(f['formula'] for f in formulas[:5])}{', ...' * (len(formulas) > 5)})"] if formulas else []
+        why += [f"every page may show something else: {found['every']}"] if found["every"] else [] if formulas else ["nothing readers can see"]
+        add(notes, "model_changed", None, None, f"semantic model files changed: {'; '.join(why)}")
+    return {"problems": problems, "notes": notes, "formulas": formulas}

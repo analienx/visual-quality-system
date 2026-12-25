@@ -53,6 +53,7 @@ vqs fleet "C:/Reports" --style "Best.pbip"                  # the same for every
 vqs check "Sales.pbix"
 vqs check "Sales.pbix" --format json
 vqs check "Sales.pbix" --ask            # a question for any AI, with a sheet of what each page shows and hides
+vqs check "Sales.pbip" --about "Net sales" --about "Margin %"   # where these numbers come from
 ```
 
 Read-only. Prints the five worst kinds of findings with places and the fix, and names the rest. JSON has all.
@@ -73,7 +74,9 @@ Read-only. Prints the five worst kinds of findings with places and the fix, and 
 | Readers see names from the database | `cust_nm` or "Sum of Qty" shown in a table, a card or an automatic title |
 | Page tabs still have their default name | "Page 1", in reports with more than one page |
 
-**`--ask`** prints a question and, for every page readers can reach: page texts, filters (and whether readers can see them), and for each visual its title, fields, how they are added up, labels that differ from the field's name, axis starts, log scales, sorting, top-N limits, what drives the colours, and the measures that write titles and texts. For projects and templates the DAX of the measures follows; a very long formula shows its start and its end. A `.pbix` shows formulas only when someone left a model script (TMDL view) in it, and the sheet says that they may be out of date. Queries and data sources are never included. Exit `0`, or `2` when the report cannot be read. The MCP tool `vqs_check` returns the same text as `judge`, cut at 60,000 characters with a note.
+**`--ask`** prints a question and, for every page readers can reach: page texts, filters (and whether readers can see them), and for each visual its title, fields, how they are added up, labels that differ from the field's name, axis starts, log scales, sorting, top-N limits, what drives the colours, and the measures that write titles and texts. For projects and templates the DAX of the measures follows; a very long formula shows its start and its end. A `.pbix` shows formulas only when someone left a model script (TMDL view) in it, and the sheet says that they may be out of date. The sheet never includes queries or data sources. Exit `0`, or `2` when the report cannot be read. The MCP tool `vqs_check` returns the same text as `judge`, cut at 60,000 characters with a note.
+
+**`--about NAME`** follows one number back to its data: a number, a field, a visual's title or a page, in any case, and repeatable. It prints the pages and visuals that show it, every filter and slicer that reaches it (and slicers that do not), the complete formulas step by step, the functions and calculation groups they use, where each table is loaded from, the rows its query leaves out, relationships including switched-off ones, and security roles. A line `NO RELATIONSHIP` warns when a chart splits a number by a table that is not connected to it. Server names, addresses, paths and e-mail addresses are never printed; the conditions of row filters in queries and roles are. It shows how the number is made, not whether the figure is right. An unknown name is refused with close matches (exit `2`). In `vqs_check` pass `about`, a list. A `.pbix` hides its formulas, so there only filters and fields appear.
 
 Hidden visuals are skipped, and so are hidden pages unless a button leads there. VQS reads the set-up, not the numbers. We read samples of every rule's hits in 241 public reports and removed the rules that were often wrong, so silence is not proof that a report is clear. Exit `0` nothing found, `1` findings, `2` could not be read. Up to v0.10.0 another command had this name.
 
@@ -91,6 +94,11 @@ deletes the copies. About 12 seconds per picture. A `.pbix` brings its own data.
 original's when the model is identical; without any loaded data the command is `blocked` instead of showing blank
 pages. **The pictures show your report's data:** they stay in a local folder until you share them. Hidden pages
 are not rendered. VQS does not judge the pictures.
+
+With `--baseline`, only pages the change can reach are shown. When only formulas changed, those are the pages that show
+them, directly or through another formula. Any other change of the model (a column, a relationship, a query, a role), or a formula
+used outside formulas, means every page, and the result says why. The picture list also names, per page, the visuals that
+**look different**, those that look different **without a reason in the files**, and those that **changed but look the same**.
 
 **Reader test (optional).** With `--baseline`, `vqs look` also writes `reader-before.txt` and `reader-after.txt`:
 the same questions about both versions, made from the report's own visuals ("In "Regional sales", which category
@@ -185,7 +193,8 @@ checked. If the online models differ or cannot be read, the gate blocks. A model
 a whole file.
 
 Changed fields, filters, sorting, interactions, units and decimals, visuals or model files are listed under
-`meaning.notes`, because they are often the purpose of the change. For work that should only change styling,
+`meaning.notes` with the old and the new value, because they are often the purpose of the change. `meaning.formulas` names every
+changed formula with its text before and after and where readers see it. For work that should only change styling,
 `--style-only` fails on them too, except units, decimals and a colour scale that turned because the page went from light to dark or back. `--style REPORT_OR_FILE` also fails on colours
 outside a house style (with a baseline, only new ones); shades of a house colour and red, amber and green pass. Colours from the report's theme are resolved, but colours that a measure returns are not compared;
 bookmarks are not compared. A stored JSON baseline cannot be checked for meaning, and the result says so.

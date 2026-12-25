@@ -17,8 +17,10 @@ import time
 from pathlib import Path
 from typing import Any
 
+from vqs.check import _facts
 from vqs.evidence import _decode_png, _unfilter_scanlines
-from vqs.meaning import _model_digest
+from vqs.meaning import _model_digest, _visuals
+from vqs.pbir import is_visual_group, resolve_visual_canvas_geometry
 from vqs.pbix import is_pbix, unpack
 from vqs.reader import write_prompts
 from vqs.repair.runtime import BridgeUnavailable, LocalBridgePort, _same_path
@@ -26,6 +28,7 @@ from vqs.source_paths import resolve_project_input
 from vqs.visual.canvas import CanvasUnproven, crop_canvas, locate_desktop_canvas
 
 _TRIES, _PAUSE = 8, 3.0  # a page is ready when two captures in a row are identical
+_VISIBLE, _PIXELS = 24, 12  # a pixel differs by more than this (of 255), and at least so many of them, before a visual counts as changed
 
 
 def _pages(report: Path) -> dict[str, dict[str, Any]]:
@@ -45,14 +48,87 @@ def _pages(report: Path) -> dict[str, dict[str, Any]]:
     return found
 
 
-def _changed(report: Path, baseline: Path) -> set[str]:
+def _changed(report: Path, baseline: Path) -> dict[str, Any]:
     from vqs.pbir import read_report_files
     from vqs.xray import _diff_against_baseline
 
     diff = _diff_against_baseline(report, read_report_files(report), baseline)
     if "error" in diff:
         raise ValueError(diff["error"])
-    return set(diff["recommended_recapture_pages"])
+    return diff
+
+
+def _expected(sides: dict[str, tuple[str, str | None]], everything: bool) -> dict[str, set[str]] | None:
+    """{page: visuals that may look different}, by their own files and the formulas they show; None when all may."""
+    from vqs.trail import reach
+
+    if everything:
+        return None
+    (base, base_model), (head, head_model) = sides["before"], sides["after"]
+    out: dict[str, set[str]] = {}
+    docs = [_visuals(Path(r)) for r in (base, head)]
+    for page, visual in docs[0].keys() | docs[1].keys():
+        if docs[0].get((page, visual)) != docs[1].get((page, visual)):
+            out.setdefault(page, set()).add(visual)
+    if base_model and head_model and _model_digest(base_model) != _model_digest(head_model):
+        for places in reach(base_model, head_model, head)["visuals"].values():
+            for page, visual in places:
+                out.setdefault(page, set()).add(visual)
+    return out
+
+
+def _moved(before: Path, after: Path, canvas: tuple[Any, Any], boxes: list[tuple[str, tuple[float, ...]]]) -> list[str] | None:
+    """Visuals whose pixels differ between two pictures of a page; None when the pictures cannot be compared.
+
+    A difference belongs to the smallest visual around it, so a panel behind a changed card is not reported.
+    """
+    (width, height, channels, _), other = (shots := [_decode_png(p) for p in (before, after)])
+    if (width, height, channels) != other[:3] or not all(isinstance(n, (int, float)) and n > 0 for n in canvas):
+        return None
+    if abs(width / height - canvas[0] / canvas[1]) > 0.02:  # the whole window: the page was not found in it
+        return None
+    old, new = (_unfilter_scanlines(width, channels, s[3]) for s in shots)
+    scale, stride, areas = width / canvas[0], width * channels, []
+    for name, (x, y, w, h) in sorted(boxes, key=lambda b: b[1][2] * b[1][3]):
+        areas.append((name, max(0, round(x * scale)), max(0, round(y * scale)), min(width, round((x + w) * scale)), min(height, round((y + h) * scale))))
+    hits = dict.fromkeys((a[0] for a in areas), 0)
+    for row in range(height):
+        a, b = old[row * stride:(row + 1) * stride], new[row * stride:(row + 1) * stride]
+        if a == b or not (here := [area for area in areas if area[2] <= row < area[4]]):
+            continue
+        for x in range(width):
+            i = x * channels
+            if (a[i:i + channels] != b[i:i + channels] and max(abs(p - q) for p, q in zip(a[i:i + channels], b[i:i + channels])) > _VISIBLE
+                    and (name := next((n for n, left, _, right, _ in here if left <= x < right), None))):
+                hits[name] += 1
+    return [name for name in hits if hits[name] >= _PIXELS]
+
+
+def _differences(rows: dict[str, dict[str, Any]], reports: dict[str, Path], canvases: dict[str, tuple[Any, Any]], expected: dict[str, set[str]] | None) -> None:
+    """Say on each row which visuals look different, and which of them have no reason in the files."""
+    docs = _visuals(reports["after"])
+    for page, row in rows.items():
+        if "before" not in row or "after" not in row:
+            continue
+        here = {visual: doc for (p, visual), doc in docs.items() if p == page}
+        boxes, labels = [], {}
+        for visual, doc in here.items():
+            place = resolve_visual_canvas_geometry(here, visual)
+            if (at := place["canvas_position"]) and not place["effective_hidden"] and not is_visual_group(doc):
+                boxes.append((visual, (at["x"], at["y"], at["width"], at["height"])))
+                facts = _facts(doc)
+                labels[visual] = f"“{facts['label']}” ({facts['kind']})" if facts["label"] != facts["kind"] else facts["kind"]
+        moved = _moved(Path(row["before"]), Path(row["after"]), canvases[page], boxes)
+        if moved is None:
+            row["looks_different"] = "not compared: the pictures differ in size or show the whole window"
+            continue
+        row["looks_different"] = [labels[v] for v in moved] if len(moved) < len(boxes) or len(boxes) < 2 else "every visual"
+        if expected is not None:
+            may = expected.get(page, set())
+            if odd := [labels[v] for v in moved if v not in may]:
+                row["without_a_reason_in_the_files"] = odd
+            if same := [labels[v] for v in sorted(may & labels.keys()) if v not in moved]:
+                row["changed_but_looks_the_same"] = same
 
 
 def _stage(source: str | Path, report: Path, model: str | None, cache: Path | None, root: Path) -> Path:
@@ -162,7 +238,10 @@ def _write_html(out: Path, title: str, rows: list[dict[str, Any]]) -> Path:
         shots = "".join(f'<figure><figcaption>{side}</figcaption><img src="{Path(row[side]).parent.name}/'
                         f'{Path(row[side]).name}" alt="{html.escape(row["name"])}, {side}"></figure>'
                         for side in ("before", "after") if side in row)
-        body.append(f"<h2>{html.escape(row['name'])}</h2><div>{shots}</div>")
+        said = [f"{text}: {html.escape(', '.join(row[key]) if isinstance(row[key], list) else row[key]) or 'nothing'}" for key, text in (
+            ("looks_different", "Looks different"), ("without_a_reason_in_the_files", "Changed without a reason in the files"),
+            ("changed_but_looks_the_same", "Changed in the files, but looks the same")) if key in row]
+        body.append(f"<h2>{html.escape(row['name'])}</h2><p>{'<br>'.join(said)}</p><div>{shots}</div>")
     path = out / "look.html"
     path.write_text(
         '<!doctype html><html lang="en"><meta charset="utf-8"><title>' + html.escape(title) + "</title><style>"
@@ -194,13 +273,16 @@ def _look(files: dict[str, str | Path], sides: dict[str, tuple[str, str | None]]
     reports = {side: Path(path) for side, (path, _) in sides.items()}
     listed = {side: _pages(path) for side, path in reports.items()}
     wanted, notes = listed["after"], []
+    diff = _changed(reports["after"], reports["before"]) if baseline is not None else {}
     if pages:
         keys = {p.casefold() for p in pages}
         wanted = {p: i for p, i in wanted.items() if p.casefold() in keys or i["name"].casefold() in keys}
         if len(wanted) < len(keys):
             raise ValueError("unknown page; pages are: " + ", ".join(i["name"] for i in listed["after"].values()))
     elif baseline is not None:
-        changed = _changed(reports["after"], reports["before"])
+        changed = set(diff["recommended_recapture_pages"])
+        if why := diff.get("every_page_because"):
+            notes.append(f"every page is shown, because a change in the model may reach them all: {why}")
         wanted = {p: i for p, i in wanted.items() if p in changed}
         if hidden := len(changed - listed["after"].keys()):
             notes.append(f"{hidden} changed hidden page(s) not rendered")
@@ -211,8 +293,9 @@ def _look(files: dict[str, str | Path], sides: dict[str, tuple[str, str | None]]
     for side, (_, model) in sides.items():
         if model is None:
             continue
-        # A copy made by restyle has no data; an identical model can lend its own.
-        donors = [side, *(s for s in sides if s != side and digests[s] == digests[side])]
+        # A copy made by restyle has no data; a model that is identical but for formulas on the pages can lend its own.
+        same = len(set(digests.values())) == 1 or (diff.get("model_changed") and "every_page_because" not in diff)
+        donors = [side, *(s for s in sides if s != side and same)]
         caches[side] = next((c for s in donors if (c := Path(sides[s][1]).parent / ".pbi" / "cache.abf").is_file()), None)
         if caches[side] is None:
             raise ValueError(f"{reports[side].name} has no loaded data, so its pages would be blank: open the original "
@@ -239,6 +322,9 @@ def _look(files: dict[str, str | Path], sides: dict[str, tuple[str, str | None]]
             time.sleep(1)
         else:
             notes.append(f"could not delete the temporary copy, which contains report data: {tmp}")
+    if baseline is not None:
+        everything = not diff.get("model_changed") and diff.get("global_changed") or "every_page_because" in diff
+        _differences(rows, reports, {p: i["canvas"] for p, i in wanted.items()}, _expected(sides, bool(everything)))
     done = list(rows.values())
     prompts = write_prompts(out, done, reports["before"]) if baseline is not None else []
     return {"tool": "vqs.look", "verdict": "pass", "html": str(_write_html(out, reports["after"].stem, done)),

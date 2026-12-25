@@ -766,13 +766,13 @@ def _meaning(head: str, model: str | None, head_eval: dict[str, Any], base: str,
                             resolve_project_input(base, None)[1] or _unread_model(base),
                             resolve_project_input(head, model)[1] or _unread_model(head))
     # Units, decimals and a scale that turns with dark mode are styling: worth a note, never a style-only failure.
-    kept = [n for n in found["notes"] if not style_only or n["rule"] in ("number_format_changed", "scale_turned_with_page")]
+    kept = [n for n in found["notes"] if not style_only or n["rule"] in ("number_format_changed", "scale_turned_with_page", "words_changed")]
     failing = found["problems"] + [n for n in found["notes"] if n not in kept]
     head_eval["items"] += [{
         "subject": ":".join(filter(None, (f"meaning.{f['rule']}", f["page"], f["visual"]))),
         "check": f"meaning.{f['rule']}", "status": "fail", "page": f["page"], "visual": f["visual"],
         "message": f"meaning.{f['rule']}: {f['message']}"[:600]} for f in failing]
-    return {"status": "checked", "notes": [n["message"] for n in kept]}
+    return {"status": "checked", "notes": [n["message"] for n in kept], **({"formulas": found["formulas"]} if found["formulas"] else {})}
 
 
 def compact(result: dict[str, Any], limit: int = 50) -> dict[str, Any]:
@@ -782,6 +782,8 @@ def compact(result: dict[str, Any], limit: int = 50) -> dict[str, Any]:
     if "meaning" in result:
         notes = result["meaning"]["notes"]
         out["meaning"] = {**result["meaning"], "notes": notes[:limit], "notes_total": len(notes)}
+        if formulas := result["meaning"].get("formulas"):
+            out["meaning"] |= {"formulas": formulas[:limit], "formulas_total": len(formulas)}
     out["new"] = [{key: item[key] for key in (
         "check", "subject", "message", "classification", "before", "after", "decision_id")
         if key in item} for item in result.get("new", [])][:limit]
