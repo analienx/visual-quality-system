@@ -77,7 +77,7 @@ def test_brief_is_short_and_shows_values_as_set_takes_them():
     candidates = sorted(report.glob("*.pbip")) if report.exists() else []
     text = agent_edit.brief(candidates[0] if candidates else FIXTURE)
     assert len(text) < 16_000  # ~4K tokens: the whole point is one cheap read
-    assert "vqs set COPY --apply all --dry-run" in text and "vqs set --help" in text
+    assert "vqs set REPORT --apply all --dry-run" in text and "vqs set --help" in text
     assert not any(token.endswith(("D", "L")) and token.split("=")[-1][:-1].isdigit()
                    for token in text.split() if "=" in token)  # 8D/1L would not round-trip through vqs set
 
