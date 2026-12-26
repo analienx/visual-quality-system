@@ -17,6 +17,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SKILL = ROOT / ".agents" / "skills" / "powerbi-report-cli"
 LOCK = ROOT / ".agents" / "skills" / "powerbi-report-cli-upstream.json"
+PACKAGED = ROOT / "vqs" / "approved_skill"  # the copy inside the package, pinned in vqs/powerbi/author/skill_attest.py
 UPSTREAM = "https://github.com/microsoft/skills-for-fabric"
 CLI_PACKAGE = "@microsoft/powerbi-report-authoring-cli"
 PINNED_CLI_VERSION = "0.5.0"
@@ -171,10 +172,13 @@ def sync_from(upstream_skill: Path, commit: str) -> dict:
                     "hash_algorithm": "sha256-lf-v1",
                     "cli_package": CLI_PACKAGE, "cli_version": PINNED_CLI_VERSION}
             LOCK.write_text(json.dumps(lock, indent=2, sort_keys=True) + "\n",
-                            encoding="utf-8")
+                            encoding="utf-8", newline="\n")
             result = check()
             if result["status"] != "pass":
                 raise ValueError("new vendor snapshot did not verify")
+            shutil.rmtree(PACKAGED / SKILL.name)
+            shutil.copytree(SKILL, PACKAGED / SKILL.name)
+            shutil.copyfile(LOCK, PACKAGED / LOCK.name)
             if backup.exists():
                 shutil.rmtree(backup)
             return result

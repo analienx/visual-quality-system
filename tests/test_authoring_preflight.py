@@ -90,14 +90,14 @@ def test_preflight_checker_crash_and_malformed_result_block():
 
 
 def test_source_worktree_approved_toolchain_attested_in_full():
-    from vqs.powerbi.author import mscli
+    from vqs.powerbi.author import mscli, skill_attest
 
     probe = mscli.probe()
     if not probe["available"]:
         pytest.skip("real CLI unavailable")
     attested = preflight.check("microsoft", prober=lambda: probe)
     assert attested["status"] == "pass", attested.get("reason")
-    assert attested["skill"]["snapshot"]["file_count"] == 88
+    assert attested["skill"]["snapshot"]["file_count"] == skill_attest.APPROVED_FILE_COUNT
     assert attested["cli"]["version"] == "0.5.0"
 
 
