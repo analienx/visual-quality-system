@@ -31,7 +31,8 @@ After EVERY change to a visual, page, filter, title, measure or table, before yo
    number in every bar (add --style-only if only the look may change)
    vqs check REPORT : all that readers may misunderstand, old problems too; long lists are shortened
 A valid file can still show wrong or meaningless charts, and Microsoft's validator does not see that. Fix what
-gate names, and tell the person about old problems that affect your work. Exit code 1 = findings, 2 = not checked.
+gate names (for a switched-off relationship: a measure with USERELATIONSHIP, or switch it on if the task is to
+repair the report), say so, and tell the person about old problems that affect your work. Exit code 1 = findings, 2 = not checked.
 
 Instead of reading or editing visual.json by hand:
 - What would readers misunderstand? vqs check REPORT --ask, then answer the question it prints.
