@@ -25,6 +25,9 @@ from pathlib import Path
 EXPECTED_VERSION = tomllib.loads(
     (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(encoding="utf-8")
 )["project"]["version"]
+# The checkout's own pin of Microsoft's skill, which the installed package must match.
+EXPECTED_SKILL = json.loads(
+    (Path(__file__).resolve().parents[1] / ".agents/skills/powerbi-report-cli-upstream.json").read_text(encoding="utf-8"))
 
 
 def require(condition: bool, message: str) -> None:
@@ -123,7 +126,8 @@ def main() -> int:
         reviewed = [name for name in names
                     if name.startswith("vqs/approved_skill/powerbi-report-cli/")
                     and name.endswith((".md", ".json", ".yaml", ".yml"))]
-        require(len(reviewed) == 88, f"wheel must contain 88 locked skill files, got {len(reviewed)}")
+        require(len(reviewed) == EXPECTED_SKILL["file_count"],
+                f"wheel must contain {EXPECTED_SKILL['file_count']} locked skill files, got {len(reviewed)}")
         require("vqs/approved_skill/powerbi-report-cli-upstream.json" in names,
                 "wheel must contain skill provenance lock")
         mit = "vqs/approved_skill/MICROSOFT_SKILLS_FOR_FABRIC_LICENSE.txt"
@@ -137,7 +141,7 @@ def main() -> int:
         reviewed = [name for name in names
                     if "/vqs/approved_skill/powerbi-report-cli/" in name
                     and name.endswith((".md", ".json", ".yaml", ".yml"))]
-        require(len(reviewed) == 88, "source archive omits reviewed skill files")
+        require(len(reviewed) == EXPECTED_SKILL["file_count"], "source archive omits reviewed skill files")
         license_names = [n for n in names if n.endswith(
             "vqs/approved_skill/MICROSOFT_SKILLS_FOR_FABRIC_LICENSE.txt")]
         require(len(license_names) == 1, "source archive missing Microsoft license")
@@ -170,10 +174,9 @@ def main() -> int:
             f"pinned Microsoft authoring preflight failed: {preflight}")
     require(preflight["assurance"] == "microsoft_structural_only",
             "real Microsoft-backed authoring assurance required")
-    require(preflight["skill"]["snapshot"]["file_count"] == 88,
+    require(preflight["skill"]["snapshot"]["file_count"] == EXPECTED_SKILL["file_count"],
             "attested skill file count mismatched")
-    require(preflight["skill"]["snapshot"]["sha256"] ==
-            "82a19935d88def4600522430fa61cbdcee689f9d3e76db2a57b1eea0983b1eda",
+    require(preflight["skill"]["snapshot"]["sha256"] == EXPECTED_SKILL["sha256"],
             "attested Microsoft skill bytes differ")
     require("2026-07-28" in doctor["checks"]["mcp_protocols"],
             "modern protocol unavailable")
