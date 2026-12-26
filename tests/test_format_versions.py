@@ -317,7 +317,7 @@ def test_dark_mode_leaves_no_light_button_or_card(tmp_path, monkeypatch, kind, f
     report = build_report(tmp_path / "src")
     file = next(report.glob("definition/pages/*/visuals/*/visual.json"))
     doc = json.loads(file.read_text(encoding="utf-8"))
-    colour = lambda c: {"solid": {"color": {"expr": {"Literal": {"Value": f"'{c}'"}}}}}  # noqa: E731
+    colour = lambda c: {"solid": {"color": {"expr": {"Literal": {"Value": f"'{c}'"}}}}}
     doc["visual"].update(visualType=kind, objects={
         fill_group: [{"properties": {"fillColor": colour(fill)}, "selector": {"id": "default"}}],
         ink_group: [{"properties": {ink_name: colour(ink)}, "selector": {"id": "default"}}]})
@@ -326,7 +326,7 @@ def test_dark_mode_leaves_no_light_button_or_card(tmp_path, monkeypatch, kind, f
     out = tmp_path / "out"
     assert main(["restyle", str(report), "--brand", "#2F9BFF", "--mode", "dark", "--out", str(out)]) == 0
     objects = json.loads((next(out.glob("*.Report")) / file.relative_to(report)).read_text(encoding="utf-8"))["visual"]["objects"]
-    get = lambda g, k: objects[g][0]["properties"][k]["solid"]["color"]["expr"]["Literal"]["Value"].strip("'")  # noqa: E731
+    get = lambda g, k: objects[g][0]["properties"][k]["solid"]["color"]["expr"]["Literal"]["Value"].strip("'")
     new_fill, new_ink = get(fill_group, "fillColor"), get(ink_group, ink_name)
     assert contrast(new_fill, "#FFFFFF") > 2 and contrast(new_fill, new_ink) >= 4.5
 
