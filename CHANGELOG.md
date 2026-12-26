@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Fixed: `vqs restyle` left white buttons and light cards in dark mode.** A button's fill got the colour meant for text, and new-style cards (`cardVisual`) kept their own fills and text colours, so light text could land on a light card. Found on large public reports; afterwards five other large reports (1,850 visuals) had 16 unreadable texts out of 2,908.
 - **The skill no longer lets agents rely on VQS alone.** They start with `vqs check` and then read the formulas, data queries and relationships themselves. On 30 random public reports Claude Haiku with the old text found 97 real problems, without VQS 132. With the new text, on 8 other reports: 26 against 24, serious ones 12 against 14, at about a fifth of the cost.
 - **AI agents use VQS when it matters.** The texts agents read (`AGENTS.md`, the skill and the MCP server) now start with when to use VQS: after every change, not only for formatting. In our test, small models asked to swap a table for a chart had ignored the old text.
 - **`vqs gate` fails when a change adds something readers would misunderstand**, such as a chart that shows the same number in every bar or an axis that no longer starts at zero, and names the chart and the fix. Before, an agent had to find its own mistake in the shortened list of `vqs check`.

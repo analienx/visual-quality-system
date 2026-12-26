@@ -120,7 +120,7 @@ def _preset_override(preset: str, mode: str) -> dict[str, Any]:
 
 
 SUPPORTED_TYPES = frozenset({
-    "slicer", "filterSlicer", "card",
+    "slicer", "filterSlicer", "card", "cardVisual",
     "multiRowCard", "kpi", "textbox", "shape",
     "basicShape", "tableEx", "pivotTable", "barChart", "columnChart",
     "lineChart", "areaChart", "comboChart", "donutChart", "pieChart",
@@ -580,6 +580,8 @@ def role_for(path: list[Any], visual_type: str, file_kind: str) -> str | None:
             return "surface"
         return "foreground"
     if vtype in CARD_TYPES:
+        if group_l == "fillcustom":
+            return "surface"
         if group_l in ("labels", "value", "values", "calloutvalue"):
             return "foreground"
         if group_l in ("categorylabels", "label", "categorylabel"):
@@ -599,6 +601,8 @@ def role_for(path: list[Any], visual_type: str, file_kind: str) -> str | None:
         if "line" in prop or "border" in prop:
             return "outline"
         return "foreground"
+    if vtype in ("button", "actionButton") and group_l == "fill":
+        return "accent"  # else "fillColor" ends in the text rule below: a white button on a dark page
     # charts and generic visuals
     if group_l == "grid" and "color" in prop:
         return "gridline"

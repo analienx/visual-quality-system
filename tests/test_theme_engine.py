@@ -724,7 +724,7 @@ def test_modern_visuals_get_only_their_fixed_light_colours_replaced() -> None:
     assert set(styles["cardVisual"]["*"]) == {"referenceLabelDetail", "outline", "divider"}
     assert "rowHeaders" not in styles["tableEx"]["*"]
     assert "advancedSlicerVisual" not in SUPPORTED_TYPES
-    assert "cardVisual" not in SUPPORTED_TYPES
+    assert "cardVisual" in SUPPORTED_TYPES  # its own fills and texts must follow, or light cards stay on a dark page
 
 def test_registered_theme_avoids_pinned_cli_unknown_report_groups() -> None:
     theme = compile_theme(load_palette("dark", None), "dark", "Demo.json")

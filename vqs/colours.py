@@ -510,7 +510,8 @@ def page_text(page: dict[str, Any], docs: dict[str, dict[str, Any]], theme: dict
                 rows += pairs(objects, "objects", "labels", "color")
             if "card" in kind.casefold():
                 rows += [r for g, p in (("labels", "color"), ("categoryLabels", "color"), ("value", "fontColor"),
-                                        ("label", "fontColor")) for r in pairs(objects, "objects", g, p)]
+                                        ("label", "fontColor"))
+                         for r in pairs(objects, "objects", g, p, "fillColor", back_group="fillCustom")]
         yield from rows
         if kind == "textbox" and behind:
             for i, entry in enumerate(objects.get("general") or [] if isinstance(objects, dict) else []):

@@ -309,6 +309,28 @@ def test_funnel_numbers_are_readable_on_their_bars(tmp_path, monkeypatch, brand,
     assert (ink in json.dumps(copy["visual"]["objects"].get("labels"))) is light
 
 
+@pytest.mark.parametrize("kind,fill_group,ink_group,ink_name,fill,ink", [
+    ("actionButton", "fill", "text", "fontColor", "#E31B1E", "#FFFFFF"),
+    ("cardVisual", "fillCustom", "value", "fontColor", "#F6F6F6", "#141414")])
+def test_dark_mode_leaves_no_light_button_or_card(tmp_path, monkeypatch, kind, fill_group, ink_group, ink_name, fill, ink):
+    from vqs.colours import contrast
+    report = build_report(tmp_path / "src")
+    file = next(report.glob("definition/pages/*/visuals/*/visual.json"))
+    doc = json.loads(file.read_text(encoding="utf-8"))
+    colour = lambda c: {"solid": {"color": {"expr": {"Literal": {"Value": f"'{c}'"}}}}}  # noqa: E731
+    doc["visual"].update(visualType=kind, objects={
+        fill_group: [{"properties": {"fillColor": colour(fill)}, "selector": {"id": "default"}}],
+        ink_group: [{"properties": {ink_name: colour(ink)}, "selector": {"id": "default"}}]})
+    file.write_text(json.dumps(doc), encoding="utf-8")
+    monkeypatch.setattr(mscli, "validate", lambda *a, **k: _answer())
+    out = tmp_path / "out"
+    assert main(["restyle", str(report), "--brand", "#2F9BFF", "--mode", "dark", "--out", str(out)]) == 0
+    objects = json.loads((next(out.glob("*.Report")) / file.relative_to(report)).read_text(encoding="utf-8"))["visual"]["objects"]
+    get = lambda g, k: objects[g][0]["properties"][k]["solid"]["color"]["expr"]["Literal"]["Value"].strip("'")  # noqa: E731
+    new_fill, new_ink = get(fill_group, "fillColor"), get(ink_group, ink_name)
+    assert contrast(new_fill, "#FFFFFF") > 2 and contrast(new_fill, new_ink) >= 4.5
+
+
 @pytest.mark.parametrize("change", [
     {"objects": []}, {"objects": "x"}, {"objects": {"background": "x", "outspace": 3}}, {"objects": {"background": [7]}},
     {"width": "1280"}, {"height": None}, {"objects": {"outspace": [{"properties": 5}]}}])
