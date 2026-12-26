@@ -19,7 +19,7 @@ VQS is a command line tool (`vqs`). With the `vqs-mcp` server connected, use the
 | "Is this report clear?", "review it", "does it make sense?" | `vqs check REPORT --ask` as a start, then read the model and pages yourself (see below) |
 | "Where does this number come from?", "how is it calculated?", "what filters it?" | `vqs check REPORT --about "NAME"`: a number, a visual's title or a page |
 | "Polish it", "make it consistent" | `vqs xray` and `vqs set`, see below |
-| Add, replace, remove or edit a visual, page, filter or measure | Copy the report, make the edit, then `vqs gate REPORT --baseline COPY`: it names every problem the edit added, also for readers. Fix those. `vqs check REPORT` lists the old ones too: tell the person about those that affect your work |
+| Add, replace, remove or edit a visual, page, filter or measure | Copy the whole project folder (report and model), make the edit, then `vqs gate REPORT --baseline COPY`: it names every problem the edit added, also for readers. Fix those. `vqs check REPORT` lists the old ones too: tell the person about those that affect your work |
 | A few named formatting changes | `vqs set COPY "VISUAL object.property=value" ...` in one call |
 | "Did this change break anything?", a pull request | `vqs gate CHANGED --baseline ORIGINAL` |
 | One reusable house style | `vqs learn BEST_REPORT --out house-style.json`, then pass it as `--style` |

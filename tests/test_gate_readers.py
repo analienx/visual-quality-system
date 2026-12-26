@@ -53,3 +53,11 @@ def test_a_known_problem_stays_known_when_its_title_changes(copies):
     assert _new(before, after)[1] == []
     _edit(after, "2c82531fad7beac43747", "valueAxis", "start", "1000000D")
     assert any("“Sales by subcategory” starts at 1,000,000" in i["message"] for i in _new(before, after)[1])
+
+
+def test_a_copy_without_its_model_blocks_and_says_what_to_copy(copies):
+    before, after = copies
+    shutil.rmtree(next(before.glob("*.SemanticModel")))
+    result = run(str(next(after.glob("*.Report"))), baseline=next(before.glob("*.Report")))
+    assert result["verdict"] == "blocked"
+    assert result["reason"].startswith("baseline:") and "copy the whole project folder" in result["reason"]

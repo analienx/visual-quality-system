@@ -230,7 +230,11 @@ def _blocking_coverage(issues: Any) -> list[dict]:
 def _coverage_reason(issue: dict) -> str:
     location = _coverage_location(issue)
     where = f" at {location}" if location else ""
-    return f"{issue.get('rule', 'unknown')}{where} blocks approval"
+    reason = f"{issue.get('rule', 'unknown')}{where} blocks approval"
+    if issue.get("rule") == "model_reference_unresolved" and issue.get("detail"):
+        reason += (f" ({issue['detail']}). The report's semantic model is not where definition.pbir points. "
+                   "If this is a copy, copy the whole project folder, not only the .Report folder")
+    return reason
 
 
 def run_check(facts: dict[str, Any], config: dict[str, Any] | None = None) -> dict[str, Any]:

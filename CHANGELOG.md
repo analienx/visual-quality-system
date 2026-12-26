@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Fixed: a false page-margin warning.** A visual ending a fraction of a pixel past the page edge was left out, so the margin was measured from another visual. An agent moved an unrelated title box because of it.
+- **`vqs gate` says what is missing** when the original was copied without its semantic model, and agents are told to copy the whole project folder.
 - **Fixed: `vqs restyle` left white buttons and light cards in dark mode.** A button's fill got the colour meant for text, and new-style cards (`cardVisual`) kept their own fills and text colours, so light text could land on a light card. Found on large public reports.
 - **The skill no longer lets agents rely on VQS alone.** They start with `vqs check` and then read the formulas, data queries and relationships themselves. On 30 random public reports Claude Haiku with the old text found 97 real problems, without VQS 132. With the new text, on 8 other reports: 26 against 24, serious ones 12 against 14, at about a fifth of the cost.
 - **AI agents use VQS when it matters.** The texts agents read (`AGENTS.md`, the skill and the MCP server) now start with when to use VQS: after every change, not only for formatting. In our test, small models asked to swap a table for a chart had ignored the old text.

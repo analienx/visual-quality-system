@@ -24,7 +24,8 @@ from vqs.powerbi.author import mscli
 
 GUIDE = """\
 `vqs` checks and edits Power BI reports (PBIR). REPORT = the .pbip, its folder or the *.Report folder; most
-commands also take a .pbix. Before the first edit, copy the report: that untouched copy is ORIGINAL.
+commands also take a .pbix. Before the first edit, copy the whole project
+folder (report and model): the report in that untouched copy is ORIGINAL.
 
 After EVERY change to a visual, page, filter, title, measure or table, before you say it is done:
    vqs gate REPORT --baseline ORIGINAL : names every problem your change added, e.g. a new chart that repeats one
