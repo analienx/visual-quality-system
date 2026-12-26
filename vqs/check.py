@@ -6,7 +6,7 @@ kept only after reading its hits in public reports; when a rule cannot be sure, 
 from __future__ import annotations
 
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
@@ -194,6 +194,14 @@ def check(report: str | Path) -> dict[str, Any]:
     return {"tool": "vqs.check", "verdict": "needs_review" if findings else "pass", "report": str(report), "pages": pages,
             "findings": findings,
             "note": "VQS reads how the report is set up, not its numbers: it cannot tell whether the figures are right."}
+
+
+def added(before: tuple[Path, Path | None], after: tuple[Path, Path | None]) -> list[tuple[str, str]]:
+    """(rule, place) of what readers would newly misunderstand; each side is (report folder, model or None)."""
+    old, new = _find(*before)[0], _find(*after)[0]
+    # shortcut: by number per rule, so a renamed title or page is not new; misses one fixed while another is added. Compare ids if that happens.
+    return [(rule, place) for rule in RULES if len(new.get(rule, ())) > len(old.get(rule, ()))
+            for place in (Counter(new[rule]) - Counter(old.get(rule, ())))]
 
 
 def _read(folder: Path, settings: set[str] = frozenset(), whole: bool = False) -> tuple[dict[str, str], dict[str, Any], dict[str, list[dict[str, Any]]]]:

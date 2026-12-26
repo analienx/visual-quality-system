@@ -19,7 +19,7 @@ VQS is a command line tool (`vqs`). With the `vqs-mcp` server connected, use the
 | "Is this report clear?", "review it", "does it make sense?" | `vqs check REPORT --ask`, then answer it (see below) |
 | "Where does this number come from?", "how is it calculated?", "what filters it?" | `vqs check REPORT --about "NAME"`: a number, a visual's title or a page |
 | "Polish it", "make it consistent" | `vqs xray` and `vqs set`, see below |
-| Add, replace, remove or edit a visual, page, filter or measure | Copy the report, make the edit, then `vqs check REPORT` and `vqs gate REPORT --baseline COPY`. Fix what concerns the visuals you touched, tell the person about the rest |
+| Add, replace, remove or edit a visual, page, filter or measure | Copy the report, make the edit, then `vqs gate REPORT --baseline COPY`: it names every problem the edit added, also for readers. Fix those. `vqs check REPORT` lists the old ones too: tell the person about those that affect your work |
 | A few named formatting changes | `vqs set COPY "VISUAL object.property=value" ...` in one call |
 | "Did this change break anything?", a pull request | `vqs gate CHANGED --baseline ORIGINAL` |
 | One reusable house style | `vqs learn BEST_REPORT --out house-style.json`, then pass it as `--style` |
@@ -77,7 +77,7 @@ VQS sees files, not taste. It does not know whether a chart type, a title or the
 - **Exit code:** `0` fine, `1` something needs attention, `2` could not be done or checked. `2` is never a pass: show the reason.
 - **`vqs set`** proves its own work: old and new values, files changed, all other files identical, validation and the undo command. Do not repeat that with your own scripts or backups.
 - **`vqs restyle`:** `CHECK in Desktop` names a place to look at in the pictures. `not validated` means Microsoft's validator gave no answer, not that the copy is fine.
-- **`vqs gate`:** a new finding means your change caused it. Fix it. If it is intended, show the person the finding and its `decision_id` and let them accept it.
+- **`vqs gate`:** a new finding means your change caused it. Fix it. `meaning.readers...` is something people would now misunderstand, such as a chart with the same number in every bar. If the cause is in the model, for example a relationship that is switched off, tell the person before you change it for the whole report. If it is intended, show the person the finding and its `decision_id` and let them accept it.
 - **`vqs look` says there is no loaded data:** the person must open the report in Power BI Desktop, refresh and save once. Do not judge empty pictures.
 
 ## What to look for in the pictures

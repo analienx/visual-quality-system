@@ -179,6 +179,8 @@ vqs gate Sales.pbip --emit-baseline vqs-baseline.json      # store a baseline
 vqs gate Sales.pbip --baseline vqs-baseline.json --decisions answers.json
 ```
 
+With a baseline report, the gate also fails when a change adds something from the list of `vqs check`, such as a chart that repeats one number in every bar. It names the visual and the fix (`meaning.readers...`). Problems the baseline already had do not count.
+
 **Meaning checks.** Against a baseline *report* the gate also asks whether the change made the report say
 something else. These fail like any new finding and can be excused with the same `accept` answer:
 

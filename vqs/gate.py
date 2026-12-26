@@ -759,12 +759,13 @@ def run(head: str, *, baseline: Path | None = None, model: str | None = None,
 def _meaning(head: str, model: str | None, head_eval: dict[str, Any], base: str,
              base_eval: dict[str, Any], style_only: bool) -> dict[str, Any]:
     """Add meaning problems to the head's items (so waivers apply); return the notes."""
+    from vqs.check import RULES, added
     from vqs.meaning import compare as compare_meaning
     from vqs.source_paths import resolve_project_input
 
+    models = [Path(m) if m else None for m in (resolve_project_input(base, None)[1], resolve_project_input(head, model)[1])]
     found = compare_meaning(base_eval["report"], head_eval["report"],
-                            resolve_project_input(base, None)[1] or _unread_model(base),
-                            resolve_project_input(head, model)[1] or _unread_model(head))
+                            models[0] or _unread_model(base), models[1] or _unread_model(head))
     # Units, decimals and a scale that turns with dark mode are styling: worth a note, never a style-only failure.
     kept = [n for n in found["notes"] if not style_only or n["rule"] in ("number_format_changed", "scale_turned_with_page")]
     failing = found["problems"] + [n for n in found["notes"] if n not in kept]
@@ -772,6 +773,10 @@ def _meaning(head: str, model: str | None, head_eval: dict[str, Any], base: str,
         "subject": ":".join(filter(None, (f"meaning.{f['rule']}", f["page"], f["visual"]))),
         "check": f"meaning.{f['rule']}", "status": "fail", "page": f["page"], "visual": f["visual"],
         "message": f"meaning.{f['rule']}: {f['message']}"[:600]} for f in failing]
+    head_eval["items"] += [{
+        "subject": f"meaning.readers.{rule}:{place}", "check": f"meaning.readers.{rule}", "status": "fail", "page": None, "visual": None,
+        "message": f"{place}. {RULES[rule][0]}. Fix: {RULES[rule][1]}"[:600]}
+        for rule, place in added((Path(base_eval["report"]), models[0]), (Path(head_eval["report"]), models[1]))]
     return {"status": "checked", "notes": [n["message"] for n in kept], **({"formulas": found["formulas"]} if found["formulas"] else {})}
 
 

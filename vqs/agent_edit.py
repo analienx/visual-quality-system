@@ -27,10 +27,11 @@ GUIDE = """\
 commands also take a .pbix. Before the first edit, copy the report: that untouched copy is ORIGINAL.
 
 After EVERY change to a visual, page, filter, title, measure or table, before you say it is done:
-   vqs check REPORT : what readers would misunderstand, e.g. a new chart that repeats one number in every bar
-   vqs gate REPORT --baseline ORIGINAL : what your change broke (add --style-only if only the look may change)
+   vqs gate REPORT --baseline ORIGINAL : names every problem your change added, e.g. a new chart that repeats one
+   number in every bar (add --style-only if only the look may change)
+   vqs check REPORT : all that readers may misunderstand, old problems too; long lists are shortened
 A valid file can still show wrong or meaningless charts, and Microsoft's validator does not see that. Fix what
-concerns the visuals you touched; tell the person about the rest. Exit code 1 = findings, 2 = not checked.
+gate names, and tell the person about old problems that affect your work. Exit code 1 = findings, 2 = not checked.
 
 Instead of reading or editing visual.json by hand:
 - What would readers misunderstand? vqs check REPORT --ask, then answer the question it prints.
