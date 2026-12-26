@@ -39,6 +39,8 @@ _SHOWN = 6  # places named per finding
 
 # rule: (what is wrong for the reader, how to fix it in Power BI Desktop); the order is the ranking.
 RULES = {
+    "same_in_every_row": ("A chart repeats the same number in every row or bar, because nothing connects it with what it is split by",
+                          "Model view: connect the two tables, or switch their relationship on. If it only filters the other way, split the chart by a field that does filter the number."),
     "hidden_filter": ("Readers see only part of the data and are not told",
                       "Say it in the page title or a text box, or make the filter visible: View > Filters, eye icon on the filter. A hidden slicer: View > Selection."),
     "adds_up_ids": ("A visual adds up IDs, years or codes, so its number means nothing",
@@ -300,6 +302,8 @@ def _leads_to(doc: dict[str, Any], pages: set[str]) -> set[str]:
 
 
 def _find(folder: Path, model: Path | None = None) -> tuple[dict[str, list[str]], int]:
+    from vqs.trail import repeats  # builds on this module
+
     found: dict[str, list[str]] = defaultdict(list)
     dax, unsorted, settings, _ = _model(model, folder)
     names, pages, by_page = _read(folder, settings)
@@ -326,6 +330,8 @@ def _find(folder: Path, model: Path | None = None) -> tuple[dict[str, list[str]]
             _visual(found, name, visual, rows, known)
             _scales(found, name, visual, rows)
         _with_model(found, name, rows, unsorted)
+    for page, place in repeats(folder, model, dax, by_page):
+        found["same_in_every_row"].append(f"{names.get(page, page)}: {place}")
     return {rule: list(dict.fromkeys(places)) for rule, places in found.items()}, len(pages)
 
 
