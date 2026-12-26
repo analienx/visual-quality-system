@@ -48,7 +48,7 @@ Use the cheapest level that can answer. Always do 1 and 2, one `vqs` command per
 
 | Level | Who | Settles |
 |---|---|---|
-| 1. Facts | `vqs check REPORT`, no AI | Hidden filters, bars not from zero, summed IDs or percentages, unmentioned top 10 or logarithmic axis, missing or repeated titles |
+| 1. Facts | `vqs check REPORT`, no AI | One number repeated in every row because tables are not connected, hidden filters, bars not from zero, summed IDs or percentages, unmentioned top 10 or logarithmic axis, missing or repeated titles |
 | 2. Meaning | Any model, for ordinary reports a small one is enough, with `vqs check REPORT --ask` | Titles, labels and axis names that say something else than the chart shows, odd sorting, a goal made from its own results |
 | 3. Numbers | A strong model with `vqs check REPORT --about "NAME"`; for the figures themselves, the data | Whether calculations are right: running totals called monthly, a profit that leaves out a cost, made-up categories, rows the query leaves out |
 | 4. Intent | The person | Whether a filter is deliberate, which goal is the real one |

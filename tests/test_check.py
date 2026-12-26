@@ -107,7 +107,7 @@ def test_names(report):
 def test_the_text_is_for_people_and_ranked(tmp_path):
     rows = [{"rule": r, "problem": RULES[r][0], "count": 9, "where": ["Page: x"], "fix": RULES[r][1]} for r in RULES]
     text = render_text({"verdict": "needs_review", "report": "a/Sales.pbix", "pages": 2, "findings": rows, "note": "n"})
-    assert text.startswith("Sales.pbix: 2 pages, 13 things readers may trip over, the worst 5 first\n\n1. Readers see only part")
+    assert text.startswith("Sales.pbix: 2 pages, 14 things readers may trip over, the worst 5 first\n\n1. A chart repeats the same number")
     assert "and 8 more" in text and "\nAlso: " in text and not any(rule in text for rule in RULES if "_" in rule)
     (tmp_path / "R.Report" / "definition" / "pages").mkdir(parents=True)
     assert check(tmp_path / "R.Report")["verdict"] == "blocked" and check(Path("nowhere"))["verdict"] == "blocked"

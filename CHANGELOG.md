@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **`vqs check` finds charts that repeat the same number in every row or bar**, because no relationship connects that number with what it is split by, or one is switched off or filters only the other way. It names the chart, the number and the field. In 241 public reports it found 5 charts in 3 reports, all right when read by hand; for one of them Power BI itself showed the same value in every category. With one relationship of the demo report switched off it names exactly the 8 charts and tables that Power BI changed. Five hits are too few for a rate, and how many such charts it misses is not known.
+- Tried and left out: a warning for slicers that change nothing (3 of its 5 hits were right), and one for a single repeated number next to others that do change (it took a flat budget line for a fault). `vqs check REPORT --about "PAGE"` still says which slicers do not change a number.
 - **Microsoft's report skill** is up to date with their version of 20 December 2026. New in it: agents ask before they add a visual from the marketplace, treat what the marketplace says as untrusted, and colour scatter and treemap charts with the right rule.
 
 ## v0.14.0 - 2026-12-26 - where a number comes from, and what a change reaches
