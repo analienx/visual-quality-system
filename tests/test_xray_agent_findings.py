@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 from tests.test_xray import _cat_query, _dp_entry, _make_minimal_report, _visual_doc
-from vqs.xray import format_xray_markdown, xray_report
+from vqs.xray import flat_findings, format_xray_markdown, xray_report
 
 
 def _lit(value: str) -> dict:
@@ -95,3 +95,13 @@ def test_same_highlight_on_every_page_is_advisory_not_a_regression(tmp_path: Pat
         return {f"k{i}": _card(f"k{i}", 24 + i * 312, "#EAF1F8" if i == 0 else "#FFFFFF") for i in range(4)}
     res = xray_report(_make_minimal_report(tmp_path / "R.Report", {"p1": row(), "p2": row()}))
     assert {f["severity"] for f in _by_rule(res, "kpi_fill_outlier")} == {"advisory"}
+
+
+def test_a_page_with_only_some_of_the_usual_values_is_not_odd():
+    def odd(values):
+        drift = [{"dimension": "container_padding_table", "values_by_page": values}]
+        return [f["message"] for f in flat_findings({"cross_page_drift": drift}, {})]
+
+    usual = {"a": ["8", "unset"], "b": ["8", "unset"]}
+    assert odd({**usual, "c": ["8"]}) == []  # one of its tables was removed
+    assert "c=['12']" in odd({**usual, "c": ["12"]})[0] and "c=['12', '8']" in odd({**usual, "c": ["12", "8"]})[0]

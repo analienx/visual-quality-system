@@ -1286,7 +1286,11 @@ def flat_findings(payload: Mapping[str, Any], visuals_docs: Mapping[tuple[str, s
     for drift in payload.get("cross_page_drift") or []:
         values = drift["values_by_page"]
         usual = _mode_value(list(values.values()))
-        off = sorted(pid for pid, value in values.items() if value != usual)
+        # A page using only some of the usual values is not odd: removing one table must not raise a finding.
+        off = sorted(pid for pid, value in values.items() if value != usual
+                     and not (isinstance(value, list) and isinstance(usual, list) and all(v in usual for v in value)))
+        if not off:
+            continue
         odd = ", ".join(f"{pid}={values[pid]}" for pid in off)
         distinct = len({json.dumps(v, sort_keys=True) for v in values.values()})
         add(f"drift.{drift['dimension']}", None, None,

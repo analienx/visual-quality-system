@@ -1,6 +1,6 @@
 ---
 name: vqs
-description: Improve how Power BI reports look, find what readers may misunderstand, trace where a number comes from, and prove nothing was harmed. Use for any .pbix, .pbip or PBIR report when the person asks whether a report is clear or makes sense, where a number, KPI or visual comes from, how it is calculated, which filters, slicers or tables are behind it or why it looks wrong, or to restyle, recolour, apply brand colours or dark mode, make a report look like another one, polish or clean up formatting, fix inconsistent cards, tables or number formats, apply one look to many reports, compare a report before and after a change, or review a report pull request.
+description: Check and improve Power BI reports. Use it for every task on a .pbix, .pbip or PBIR report, also when you add, replace, remove or edit a visual, page, filter or measure, because it shows mistakes the files hide, such as a chart that repeats one number in every bar. Use it when the person asks whether a report is clear or makes sense, where a number, KPI or visual comes from, how it is calculated, which filters, slicers or tables are behind it or why it looks wrong, or to restyle, recolour, apply brand colours or dark mode, make a report look like another one, polish or clean up formatting, fix inconsistent cards, tables or number formats, apply one look to many reports, compare a report before and after a change, or review a report pull request.
 ---
 <!-- vqs:skill (written by `vqs agents-md`; replaced on the next run) -->
 
@@ -19,6 +19,7 @@ VQS is a command line tool (`vqs`). With the `vqs-mcp` server connected, use the
 | "Is this report clear?", "review it", "does it make sense?" | `vqs check REPORT --ask`, then answer it (see below) |
 | "Where does this number come from?", "how is it calculated?", "what filters it?" | `vqs check REPORT --about "NAME"`: a number, a visual's title or a page |
 | "Polish it", "make it consistent" | `vqs xray` and `vqs set`, see below |
+| Add, replace, remove or edit a visual, page, filter or measure | Copy the report, make the edit, then `vqs check REPORT` and `vqs gate REPORT --baseline COPY`. Fix what concerns the visuals you touched, tell the person about the rest |
 | A few named formatting changes | `vqs set COPY "VISUAL object.property=value" ...` in one call |
 | "Did this change break anything?", a pull request | `vqs gate CHANGED --baseline ORIGINAL` |
 | One reusable house style | `vqs learn BEST_REPORT --out house-style.json`, then pass it as `--style` |

@@ -77,7 +77,7 @@ def test_brief_is_short_and_shows_values_as_set_takes_them():
     candidates = sorted(report.glob("*.pbip")) if report.exists() else []
     text = agent_edit.brief(candidates[0] if candidates else FIXTURE)
     assert len(text) < 16_000  # ~4K tokens: the whole point is one cheap read
-    assert "vqs set REPORT --apply all --dry-run" in text and "vqs set --help" in text
+    assert "vqs set COPY --apply all --dry-run" in text and "vqs set --help" in text
     assert not any(token.endswith(("D", "L")) and token.split("=")[-1][:-1].isdigit()
                    for token in text.split() if "=" in token)  # 8D/1L would not round-trip through vqs set
 
@@ -163,7 +163,7 @@ def test_guide_section_is_written_once_and_keeps_existing_notes(tmp_path):
     agent_edit.write_guide(tmp_path)
     text = (tmp_path / "AGENTS.md").read_text(encoding="utf-8")
     assert text.startswith("# Team notes\nkeep me\n") and text.count("<!-- vqs:start -->") == 1
-    assert "vqs set REPORT --apply all --dry-run" in text and "describe-property" in text
+    assert "vqs set COPY --apply all --dry-run" in text and "describe-property" in text
 
 
 def test_judgement_fixes_are_never_part_of_apply_all():
@@ -227,6 +227,7 @@ def test_agent_docs_teach_the_same_quick_path_as_the_guide():
         assert step in skill and step in quickstart, step
     assert "vqs/agent_skill/SKILL.md" in (root / ".agents/skills/vqs/SKILL.md").read_text(encoding="utf-8")
     assert "OPTIONAL" in skill and "OPTIONAL" in agent_edit.GUIDE
+    assert agent_edit.GUIDE.index("vqs check REPORT") < agent_edit.GUIDE.index("vqs set")  # agents skipped a text that began with formatting
     assert "working copy" in agent_edit.GUIDE  # the AGENTS.md text must not invite editing the original
 
 
