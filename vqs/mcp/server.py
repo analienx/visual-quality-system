@@ -30,7 +30,8 @@ Work on a copy or a committed project, never the only original.
 After every change you make to a visual, page, filter, title, measure or table, with whatever tool: vqs_gate against
 the original. It names every problem the change added, e.g. a new chart that repeats one number in every bar.
 Fix it, do not hand it over (switched-off relationship: a measure with USERELATIONSHIP, or switch it on if the task is to repair).
-Without a copy of the original, use vqs_check. For "is it clear?" or "where does this number come from?" use vqs_check (judge, about) instead of reading the JSON.
+Without a copy of the original, use vqs_check. For "is it clear?" or "where does this number come from?" start with vqs_check (judge, about), then read the
+formulas, data queries and relationships yourself: no findings does not mean no problems.
 To change the look:
 1. vqs_xray brief=true: every visual with its current formatting, and what is inconsistent.
 2. vqs_set apply=["all"] dry_run=true, then without dry_run: the exact fixes; or your own edits.

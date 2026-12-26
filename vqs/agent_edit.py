@@ -34,8 +34,9 @@ A valid file can still show wrong or meaningless charts, and Microsoft's validat
 gate names (for a switched-off relationship: a measure with USERELATIONSHIP, or switch it on if the task is to
 repair the report), say so, and tell the person about old problems that affect your work. Exit code 1 = findings, 2 = not checked.
 
-Instead of reading or editing visual.json by hand:
-- What would readers misunderstand? vqs check REPORT --ask, then answer the question it prints.
+Faster than reading or editing visual.json by hand:
+- What would readers misunderstand? Start with vqs check REPORT --ask, then read the formulas, data queries and
+  relationships (.tmdl files) yourself: no rule sees a wrong calculation, and no findings does not mean no problems.
 - Where does a number come from? vqs check REPORT --about "NAME" (a number, a visual's title or a page).
 - Every visual (id, type, box, title, fields, formatting) and what is inconsistent: vqs xray REPORT --brief
 - Formatting and titles, many per call: vqs set COPY "VISUAL object.property=value" ...

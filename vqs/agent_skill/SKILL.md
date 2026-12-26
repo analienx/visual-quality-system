@@ -16,7 +16,7 @@ VQS is a command line tool (`vqs`). With the `vqs-mcp` server connected, use the
 | "Like our best report" | `vqs restyle REPORT --style BEST_REPORT` |
 | To choose a look first | `vqs restyle REPORT --gallery`, give them the HTML page, wait for the choice |
 | The same look on many reports | `vqs fleet FOLDER` with the same options; open only the reports it lists |
-| "Is this report clear?", "review it", "does it make sense?" | `vqs check REPORT --ask`, then answer it (see below) |
+| "Is this report clear?", "review it", "does it make sense?" | `vqs check REPORT --ask` as a start, then read the model and pages yourself (see below) |
 | "Where does this number come from?", "how is it calculated?", "what filters it?" | `vqs check REPORT --about "NAME"`: a number, a visual's title or a page |
 | "Polish it", "make it consistent" | `vqs xray` and `vqs set`, see below |
 | Add, replace, remove or edit a visual, page, filter or measure | Copy the report, make the edit, then `vqs gate REPORT --baseline COPY`: it names every problem the edit added, also for readers. Fix those. `vqs check REPORT` lists the old ones too: tell the person about those that affect your work |
@@ -45,20 +45,25 @@ REPORT is a `.pbix`, a template (`.pbit`), a `.pbip`, its folder or a `*.Report`
 
 ## What would readers misunderstand?
 
-Use the cheapest level that can answer. Always do 1 and 2, one `vqs` command per call. They take seconds and need no pictures: do not run `vqs look` for this question, offer it afterwards.
+VQS is where you start, not where you stop. Its rules know about a dozen mistakes; many serious ones sit in formulas and data queries that no rule judges. "No findings" never means "no problems". For one report do 1, 2 and 3, one `vqs` command per call. Do not run `vqs look` for this question, offer it afterwards.
 
 | Level | Who | Settles |
 |---|---|---|
 | 1. Facts | `vqs check REPORT`, no AI | One number repeated in every row because tables are not connected, hidden filters, bars not from zero, summed IDs or percentages, unmentioned top 10 or logarithmic axis, missing or repeated titles |
 | 2. Meaning | Any model, for ordinary reports a small one is enough, with `vqs check REPORT --ask` | Titles, labels and axis names that say something else than the chart shows, odd sorting, a goal made from its own results |
-| 3. Numbers | A strong model with `vqs check REPORT --about "NAME"`; for the figures themselves, the data | Whether calculations are right: running totals called monthly, a profit that leaves out a cost, made-up categories, rows the query leaves out |
+| 3. Your own reading | You, in the model and page files. A strong model finds more; the figures themselves need the data | What no rule sees: an amount multiplied twice, a percentage with the wrong rows, months the query drops, blanks turned into a real category |
 | 4. Intent | The person | Whether a filter is deliberate, which goal is the real one |
 
-1. **Facts.** Rule hits are few but certain: do not leave one out without a reason.
-2. **Meaning.** `--ask` (MCP: `judge` in `vqs_check`) prints a question and a short sheet of the report. Answer it yourself. If the sheet lists formulas, read them too: a goal, a percentage or a profit is often not what its name says, and a title "written by measure X" says what X returns. **Several reports:** run `--ask` for one report, write down its findings under its name, and only then open the next. Small models mix reports up otherwise: with a small model, take at most five large reports in one session and offer the rest for a new one. Do not read the report's JSON files for this.
+1. **Facts.** Rule hits are few but reliable: do not leave one out without a reason, and do not stop at them.
+2. **Meaning.** `--ask` (MCP: `judge` in `vqs_check`) prints a question and a short sheet of the report. Answer it yourself. If the sheet lists formulas, read them too: a goal, a percentage or a profit is often not what its name says, and a title "written by measure X" says what X returns. **Several reports:** run `--ask` for one report, write down its findings under its name, and only then open the next. Small models mix reports up otherwise: with a small model, take at most five large reports in one session and offer the rest for a new one.
    If the sheet is too long to read at once, ask page by page: `--about "PAGE NAME"`.
-3. **Prove every finding**, yours or a subagent's: find the line in the sheet that shows it. Read filters slowly: "shows only X" and "leaves out X" are opposites. No line, no finding. If a text on that page already says it, drop it for that page. If it depends on the numbers, make it a question.
-4. **Go to level 3 only if** big decisions depend on the report, a finding or question depends on a calculation or the numbers, or the sheet says formulas are not readable and the person wants certainty. Check only the numbers in question, several in one call: `vqs check REPORT --about "Net sales" --about "Margin %"` (MCP: `about`). Open `.tmdl` files only for what it does not print. A `.pbix` usually hides its formulas: ask the person for a template (File > Export > Power BI template, `.pbit`: no data, but queries and server names stay in it) or a project (`.pbip`), and ask before you install anything. If you stop at level 2, say that the calculations were not checked.
+3. **Your own reading.** Open the measures and columns behind the main numbers, their tables and `relationships.tmdl` (in the `.SemanticModel` folder, under `definition`), then the visuals that still puzzle you. Look for:
+   - **Formulas:** does it calculate what its name says? Something multiplied or counted twice, wrong rows above or below the line, blanks counted, a filter ignored or fixed inside.
+   - **Data queries** (`partition` in the `.tmdl` files): rows or months left out, blanks replaced by a real value, random or made-up data, duplicates removed.
+   - **Time:** which date splits the numbers, part-years, months of several years added together, a snapshot shown as a trend.
+   - **Slicers and tables:** what does not react to a choice, tables that show more or less than their title says.
+   `vqs check REPORT --about "Net sales" --about "Margin %"` (MCP: `about`) prints a number's formulas, filters and slicers in one call. A `.pbix` usually hides its formulas: ask the person for a template (File > Export > Power BI template, `.pbit`: no data, but queries and server names stay in it) or a project (`.pbip`), and ask before you install anything. Stop after 2 only for a quick look the person asked for or for many reports at once, and say that nobody checked the calculations.
+4. **Prove every finding**, from VQS, your own or a subagent's: find the line in the sheet or file that shows it. Read filters slowly: "shows only X" and "leaves out X" are opposites. No line, no finding. If a text on that page already says it, drop it for that page. If it depends on the numbers, make it a question.
 5. **Report** the worst first, in the person's language: page, visual, what readers would wrongly believe, the fix. Then what you could not judge, and the questions only the person can answer. The usual fix for a deliberate filter is to say it on the page ("2014 only").
 6. Change titles, labels or filters only if the person asked for changes, and run `vqs gate` without `--style-only` afterwards.
 
