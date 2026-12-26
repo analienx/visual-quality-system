@@ -6,7 +6,7 @@ kept only after reading its hits in public reports; when a rule cannot be sure, 
 from __future__ import annotations
 
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
@@ -39,6 +39,8 @@ _SHOWN = 6  # places named per finding
 
 # rule: (what is wrong for the reader, how to fix it in Power BI Desktop); the order is the ranking.
 RULES = {
+    "same_in_every_row": ("A chart repeats the same number in every row or bar, because nothing connects it with what it is split by",
+                          "Model view: connect the two tables, or switch their relationship on. If it only filters the other way, split the chart by a field that does filter the number."),
     "hidden_filter": ("Readers see only part of the data and are not told",
                       "Say it in the page title or a text box, or make the filter visible: View > Filters, eye icon on the filter. A hidden slicer: View > Selection."),
     "adds_up_ids": ("A visual adds up IDs, years or codes, so its number means nothing",
@@ -194,6 +196,14 @@ def check(report: str | Path) -> dict[str, Any]:
             "note": "VQS reads how the report is set up, not its numbers: it cannot tell whether the figures are right."}
 
 
+def added(before: tuple[Path, Path | None], after: tuple[Path, Path | None]) -> list[tuple[str, str]]:
+    """(rule, place) of what readers would newly misunderstand; each side is (report folder, model or None)."""
+    old, new = _find(*before)[0], _find(*after)[0]
+    # shortcut: by number per rule, so a renamed title or page is not new; misses one fixed while another is added. Compare ids if that happens.
+    return [(rule, place) for rule in RULES if len(new.get(rule, ())) > len(old.get(rule, ()))
+            for place in (Counter(new[rule]) - Counter(old.get(rule, ())))]
+
+
 def _read(folder: Path, settings: set[str] = frozenset(), whole: bool = False) -> tuple[dict[str, str], dict[str, Any], dict[str, list[dict[str, Any]]]]:
     """Page names, the pages readers can reach (hidden ones too when a button leads there) and what is on them.
 
@@ -300,6 +310,8 @@ def _leads_to(doc: dict[str, Any], pages: set[str]) -> set[str]:
 
 
 def _find(folder: Path, model: Path | None = None) -> tuple[dict[str, list[str]], int]:
+    from vqs.trail import repeats  # builds on this module
+
     found: dict[str, list[str]] = defaultdict(list)
     dax, unsorted, settings, _ = _model(model, folder)
     names, pages, by_page = _read(folder, settings)
@@ -326,6 +338,8 @@ def _find(folder: Path, model: Path | None = None) -> tuple[dict[str, list[str]]
             _visual(found, name, visual, rows, known)
             _scales(found, name, visual, rows)
         _with_model(found, name, rows, unsorted)
+    for page, place in repeats(folder, model, dax, by_page):
+        found["same_in_every_row"].append(f"{names.get(page, page)}: {place}")
     return {rule: list(dict.fromkeys(places)) for rule, places in found.items()}, len(pages)
 
 

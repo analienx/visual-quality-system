@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+import tomllib
 from pathlib import Path
 
 from vqs.mcp.schemas import TOOL_SPECS
@@ -26,11 +27,11 @@ def test_both_documented_mcp_config_shapes_launch_real_server():
     guide = GUIDE.read_text(encoding="utf-8")
     sections = re.findall(r"```json\n(.*?)\n```", guide, re.DOTALL)
     assert len(sections) == 2
+    scripts = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["scripts"]
     for section, section_name in zip(sections, ("mcpServers", "servers")):
         configuration = json.loads(section)
         entry = configuration[section_name]["vqs"]
-        assert entry["command"] == "python"
-        assert entry["args"] == ["-m", "vqs.mcp"]
+        assert entry["command"] in scripts and "args" not in entry
 
 
 def test_documented_mcp_tools_exist_and_links_resolve():

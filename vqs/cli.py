@@ -209,11 +209,13 @@ def _main(argv: list[str] | None = None) -> int:
                      "  vqs restyle REPORT --style BEST       the same, copying the look of another report\n"
                      "  vqs fleet FOLDER --style BEST         every report in a folder; lists the exceptions\n"
                      "  vqs check REPORT                      will readers understand it, in plain words\n"
+                     "  vqs check REPORT --ask                the same as a question for any AI\n"
+                     "  vqs check REPORT --about \"NAME\"       where a number comes from, step by step\n"
                      "  vqs xray REPORT                       what is inconsistent (--brief for agents)\n"
                      "  vqs set COPY --apply all --dry-run    exact fixes on a working copy, with undo\n"
                      "  vqs gate HEAD --baseline BASE         did a change make the report worse\n"
                      "  vqs look COPY --baseline ORIGINAL     pictures before and after (Windows)\n"
-                     "  vqs agents-md FOLDER                  teach AI agents this path"))
+                     "  vqs agents-md FOLDER                  teach AI agents when and how to use VQS"))
     parser.add_argument("--version", action="version",
                         version=f"vqs {package_version() or 'unknown'}")
     commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND",
@@ -320,8 +322,11 @@ def _main(argv: list[str] | None = None) -> int:
     set_cmd.add_argument("--dry-run", action="store_true", help="Print the edits; write nothing")
     set_cmd.add_argument("--undo", metavar="DIR", help="Restore the files one earlier vqs set changed")
     set_cmd.add_argument("--no-validate", action="store_true")
-    guide_cmd = commands.add_parser("agents-md", help="Teach AI agents VQS: FOLDER/AGENTS.md plus an agent skill")
-    guide_cmd.add_argument("folder", type=Path, nargs="?", default=Path("."))
+    guide_cmd = commands.add_parser("agents-md", help="Teach AI agents VQS: FOLDER/AGENTS.md plus an agent skill",
+                                    description="Writes a VQS section into FOLDER/AGENTS.md and the skill into FOLDER/.claude/skills/vqs "
+                                                "(Claude Code) and FOLDER/.agents/skills/vqs (Codex and others). Your own notes and "
+                                                "skills are kept. Run it again after a VQS update.")
+    guide_cmd.add_argument("folder", type=Path, nargs="?", default=Path("."), help="The folder with your reports; default: this one")
     commands.add_parser("doctor", help="Report external tool capabilities; never installs")
     gate_cmd = commands.add_parser(
         "gate", help="PR gate: fail only on findings a change introduces (SARIF/GitHub)")

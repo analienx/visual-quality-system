@@ -25,8 +25,13 @@ SERVER_META = "io.modelcontextprotocol/serverInfo"
 SERVER_NAME = "vqs-mcp"
 _VERDICTS = {0: "pass", 1: "fail", 2: "blocked"}
 # Clients put this in front of the model, so MCP agents need no AGENTS.md setup.
-INSTRUCTIONS = """VQS improves how Power BI reports (PBIR, .pbip) look and checks that a change did no harm.
-Work on a copy or a committed project, never the only original. The usual path:
+INSTRUCTIONS = """VQS checks and improves Power BI reports (PBIR, .pbip, .pbix).
+Work on a copy or a committed project, never the only original.
+After every change you make to a visual, page, filter, title, measure or table, with whatever tool: vqs_gate against
+the original. It names every problem the change added, e.g. a new chart that repeats one number in every bar.
+Fix it, do not hand it over (switched-off relationship: a measure with USERELATIONSHIP, or switch it on if the task is to repair).
+Without a copy of the original, use vqs_check. For "is it clear?" or "where does this number come from?" use vqs_check (judge, about) instead of reading the JSON.
+To change the look:
 1. vqs_xray brief=true: every visual with its current formatting, and what is inconsistent.
 2. vqs_set apply=["all"] dry_run=true, then without dry_run: the exact fixes; or your own edits.
    For a recolour, dark mode, brand colours or "make it look like report X" (style) use vqs_restyle once

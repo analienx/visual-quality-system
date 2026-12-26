@@ -53,6 +53,20 @@ def test_set_writes_all_or_nothing_and_places_container_objects(tmp_path, monkey
     assert doc["visual"]["visualContainerObjects"]["border"][0]["properties"]["radius"]["expr"]["Literal"]["Value"] == "8D"
 
 
+@pytest.mark.parametrize("title", ["GM vs 35% target", "P&L; costs < $5 | \u20ac", "It's this year's plan"])
+def test_ordinary_titles_are_written_the_way_power_bi_stores_them(tmp_path, monkeypatch, title):
+    report = _offline(tmp_path, monkeypatch)
+    text = {"data": {"property": {"type": "text"}, "_source": "visualContainerObjects"}}
+    monkeypatch.setattr(agent_edit, "_cli", lambda *args: text if args[0] == "formatting" else pytest.fail(f"launched {args}"))
+    name = _visual(report, "*").parent.name
+
+    out, rc = agent_edit.set_properties(report, [f"{name} title.text={title}"])
+    assert rc == 0, out
+    raw = json.loads(_visual(report, name).read_text(encoding="utf-8"))["visual"]["visualContainerObjects"]["title"][0]["properties"]["text"]
+    assert raw["expr"]["Literal"]["Value"] == "'" + title.replace("'", "''") + "'"
+    assert agent_edit._typeable(raw["expr"]["Literal"]["Value"]) == title
+
+
 def test_unparseable_line_is_refused():
     out, rc = agent_edit.set_properties(FIXTURE, ["just words"])
     assert rc == 2 and "cannot parse" in out[0]
@@ -149,7 +163,7 @@ def test_guide_section_is_written_once_and_keeps_existing_notes(tmp_path):
     agent_edit.write_guide(tmp_path)
     text = (tmp_path / "AGENTS.md").read_text(encoding="utf-8")
     assert text.startswith("# Team notes\nkeep me\n") and text.count("<!-- vqs:start -->") == 1
-    assert "vqs set REPORT --apply all --dry-run" in text and "describe-property" in text
+    assert "vqs set COPY --apply all --dry-run" in text and "describe-property" in text
 
 
 def test_judgement_fixes_are_never_part_of_apply_all():
@@ -213,6 +227,7 @@ def test_agent_docs_teach_the_same_quick_path_as_the_guide():
         assert step in skill and step in quickstart, step
     assert "vqs/agent_skill/SKILL.md" in (root / ".agents/skills/vqs/SKILL.md").read_text(encoding="utf-8")
     assert "OPTIONAL" in skill and "OPTIONAL" in agent_edit.GUIDE
+    assert agent_edit.GUIDE.index("vqs check REPORT") < agent_edit.GUIDE.index("vqs set")  # agents skipped a text that began with formatting
     assert "working copy" in agent_edit.GUIDE  # the AGENTS.md text must not invite editing the original
 
 

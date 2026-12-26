@@ -47,7 +47,7 @@ TOOL_SPECS: tuple[dict[str, Any], ...] = (
     {"name": "vqs_gate", "tool": "vqs.gate",
      "description": (
          "Did a change make the report worse? Read-only comparison of report_dir with the original (baseline). "
-         "Fails on new consistency problems, lost or unreadable red/amber/green signals and colour scales that "
+         "Fails on what readers would newly misunderstand (such as a chart that repeats one number in every bar), new consistency problems, lost or unreadable red/amber/green signals and colour scales that "
          "contradict the page text; meaning.notes lists changed words, fields, filters, sorting, visuals and model, "
          "meaning.formulas every changed formula with the visuals that show it. "
          "style_only=true fails on those too. style = a report or `vqs learn` file whose colours are allowed."),

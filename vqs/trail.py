@@ -7,6 +7,7 @@ from __future__ import annotations
 import difflib
 import re
 from collections import defaultdict, deque
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -343,6 +344,41 @@ class _Graph:
         # A calculation group or a choice of fields works without either.
         return sorted(t for t in rows if data and not (e := self.model["tables"][t])["items"] and "NAMEOF" not in e["text"].upper()
                       and self.path(t, data, any_way, turned_on) is None)
+
+
+# ---------------------------------------------------------------- charts that nothing connects
+
+_ROWS = re.compile(r"(?i)chart|pie|donut|treemap|funnel|map|table|matrix|card")  # shows a number for every row, bar or place
+_ADD_ON = re.compile(r"\d{3}|[0-9A-F]{8}|_")  # its generated name; it may draw anything
+
+
+def repeats(folder: Path, model_dir: Path | None, dax: dict[str, str], pages: dict[str, list[dict[str, Any]]]) -> Iterator[tuple[str, str]]:
+    """(page, place) of charts and tables in which no number depends on what they are split by.
+
+    Silent where that cannot be seen: in a .pbix or a damaged data model, and next to a calculation group, which can change any number.
+    """
+    try:
+        model = _model(model_dir, folder.parent)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        return
+    graph = _Graph({**model["kpis"], **dax}, model)
+    if any(table["items"] for table in model["tables"].values()):
+        return
+    for page, visuals in pages.items():
+        for visual in visuals:
+            fields = [f for f in visual["fields"] if f["role"] != "Tooltips"]
+            if not _ROWS.search(visual["kind"]) or _ADD_ON.search(visual["kind"]) or not all(
+                    f["kind"] == "Measure" or f["kind"] in ("Column", "HierarchyLevel") and f["table"].casefold() in graph.tables for f in fields):
+                continue
+            split = [f for f in fields if f["kind"] != "Measure" and f["function"] is None]
+            numbers, loose = [f for f in fields if f not in split], [f["table"] for f in split]
+            for number in numbers:  # when one does respond, a flat line next to it can be a target
+                names, also = ([number["name"]], set()) if number["kind"] == "Measure" else ([], {graph.tables[number["table"].casefold()]})
+                loose = graph.apart(names, set(loose), also, any_way=False)
+            blind = [f["shown"] for f in split if f["table"].casefold() in {t.casefold() for t in loose}]
+            if numbers and blind:
+                same, each = (" and ".join(list(dict.fromkeys(some))[:3]) for some in ([f["shown"] for f in numbers], blind))
+                yield page, f"“{visual['label']}” shows the same {same} for every {each}"
 
 
 # ---------------------------------------------------------------- where a number comes from

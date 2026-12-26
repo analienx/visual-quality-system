@@ -23,33 +23,32 @@ from vqs.pbix import accepts_pbix
 from vqs.powerbi.author import mscli
 
 GUIDE = """\
-VQS quick path for Power BI report formatting (PBIR); REPORT = the .pbip or *.Report folder.
-restyle, check, gate, look and xray also take a .pbix; restyle then writes a new .pbix with its data.
-What would readers misunderstand? vqs check REPORT --ask, then answer the question it prints
-vqs set edits REPORT in place: run it on a working copy or a committed project, never the only original.
-1. vqs xray REPORT --brief : every visual (id, type, box, title, fields, current formatting) + findings.
-2. vqs set REPORT --apply all --dry-run : the exact edits VQS makes for findings marked AUTO (cross-page
-   majority style; same-kind number formats). Review, then run without --dry-run. Choose findings:
-   --apply drift.kpi_label_weight ; limit pages: --pages 01,02 (name prefixes). OPTIONAL findings are
-   judgement calls: apply them by name only when the task asks for that change.
-3. Your own edits, many per call: vqs set REPORT "VISUAL object.property=value" ...
-   e.g. "p1_kpi1 labels.labelPrecision=1" "p3_kpi1 border.radius=8" "p2_hubs padding.top=8"
-   (PAGE/VISUAL if a name repeats; a wrong property name prints the valid ones).
-Recolour the whole report (theme, dark mode, brand colours) with one command, not per visual:
-   vqs restyle REPORT --palette NAME|--brand "#0B5FFF"|--style OTHER_REPORT [--mode dark] [--out DIR]
-   (--style copies the look of OTHER_REPORT; vqs fleet FOLDER does every report) writes a themed copy
-   (DIR must be outside the project folder) and prints what it changed, left alone and validated.
-4. Check the result: vqs gate RESULT --baseline ORIGINAL --style-only fails on new inconsistencies, lost
-   warning colours, colour scales that contradict the text, and changed fields, filters, sorting or model.
-   (Leave out --style-only if the task was to change those.)
-   Then look, because files do not show what a reader sees: vqs look RESULT --baseline ORIGINAL (Windows,
-   Power BI Desktop) writes pictures of the changed pages, before and after. Open and compare them.
-   Warning colours must still stand out and texts such as "darker = higher" must still be true.
+`vqs` checks and edits Power BI reports (PBIR). REPORT = the .pbip, its folder or the *.Report folder; most
+commands also take a .pbix. Before the first edit, copy the report: that untouched copy is ORIGINAL.
+
+After EVERY change to a visual, page, filter, title, measure or table, before you say it is done:
+   vqs gate REPORT --baseline ORIGINAL : names every problem your change added, e.g. a new chart that repeats one
+   number in every bar (add --style-only if only the look may change)
+   vqs check REPORT : all that readers may misunderstand, old problems too; long lists are shortened
+A valid file can still show wrong or meaningless charts, and Microsoft's validator does not see that. Fix what
+gate names (for a switched-off relationship: a measure with USERELATIONSHIP, or switch it on if the task is to
+repair the report), say so, and tell the person about old problems that affect your work. Exit code 1 = findings, 2 = not checked.
+
+Instead of reading or editing visual.json by hand:
+- What would readers misunderstand? vqs check REPORT --ask, then answer the question it prints.
+- Where does a number come from? vqs check REPORT --about "NAME" (a number, a visual's title or a page).
+- Every visual (id, type, box, title, fields, formatting) and what is inconsistent: vqs xray REPORT --brief
+- Formatting and titles, many per call: vqs set COPY "VISUAL object.property=value" ...
+  e.g. "p1_kpi1 labels.labelPrecision=1" "p2_bar title.text=Sales by region" "p3_kpi1 border.radius=8"
+  (PAGE/VISUAL if a name repeats; a wrong property name prints the valid ones). It edits in place, so run it on
+  a working copy or a committed project. It proves its own work and prints an undo command.
+- Make the pages consistent: vqs set COPY --apply all --dry-run, read the edits, then without --dry-run. This makes
+  the findings marked AUTO. Apply OPTIONAL ones by name, and only if the task asks: --apply RULE [--pages 01,02]
+- New colours, dark mode, brand or the look of another report, all pages at once, as a copy outside the project:
+  vqs restyle REPORT --palette NAME|--brand "#0B5FFF"|--style OTHER_REPORT [--mode dark] [--out DIR]
+- See the pages before and after: vqs look COPY --baseline ORIGINAL (Windows with Power BI Desktop)
 Values: labelDisplayUnits = unit divisor (1000 thousands, 1000000 millions); labelPrecision = decimals;
 columnAdjustment fitToContent|growToFit|fixedWidth; gridlineStyle solid|dashed|dotted; radius/padding px.
-Every set run is all-or-nothing and prints its own proof: old -> new per edit, the changed files, that
-every other report/model file is byte-identical, xray findings before -> after, Microsoft validation,
-and an undo command. No backup copy, diff script or re-reading visual.json is needed.
 """
 
 # Microsoft catalog property type -> `expr encode --kind`; None = infer from the value.
@@ -118,7 +117,7 @@ def _typeable(raw: Any) -> str:
     if not isinstance(raw, str):
         return json.dumps(raw)
     if len(raw) > 1 and raw[0] == raw[-1] == "'":
-        return raw[1:-1]
+        return raw[1:-1].replace("''", "'")
     return raw[:-1] if re.fullmatch(r"-?\d+(\.\d+)?[DLM]", raw) else raw
 
 
@@ -213,7 +212,10 @@ def _resolve(line: str, visuals: list[dict]) -> tuple[tuple | None, str | None]:
             f" Available: {', '.join(avail)}" if avail else "")
     data = info.get("data") or {}
     kind = _kind((data.get("property") or {}).get("type"), value)
-    encoded = _cli("expr", "encode", "--kind", kind, value)
+    if kind == "string":  # Power BI doubles an apostrophe, Microsoft's encoder does not; its launcher refuses & % $ ;
+        encoded = {"data": {"expr": {"Literal": {"Value": "'" + value.replace("'", "''") + "'"}}}}
+    else:
+        encoded = _cli("expr", "encode", "--kind", kind, value)
     if "data" not in encoded:
         return None, f"{sel} {obj}.{prop}={value}: {(encoded.get('error') or {}).get('message')}"
     section = "visualContainerObjects" if data.get("_source") == "visualContainerObjects" else "objects"
@@ -518,7 +520,7 @@ def write_skill(folder: str | Path) -> list[str]:
 
 def _title(doc: dict) -> str:
     try:
-        return doc["visual"]["visualContainerObjects"]["title"][0]["properties"]["text"]["expr"]["Literal"]["Value"].strip("'")
+        return _typeable(doc["visual"]["visualContainerObjects"]["title"][0]["properties"]["text"]["expr"]["Literal"]["Value"])
     except (KeyError, IndexError, TypeError, AttributeError):
         return ""
 

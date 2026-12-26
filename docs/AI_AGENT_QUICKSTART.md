@@ -23,8 +23,8 @@ This writes three files: `.claude/skills/vqs/SKILL.md` (Claude Code), `.agents/s
 ### B. MCP server (agents without a terminal, or if you prefer tools)
 
 ```bash
-claude mcp add vqs -- python -m vqs.mcp     # Claude Code
-codex mcp add vqs -- python -m vqs.mcp      # Codex
+claude mcp add vqs -- vqs-mcp     # Claude Code
+codex mcp add vqs -- vqs-mcp      # Codex
 ```
 
 Claude Desktop and other clients with an `mcpServers` setting:
@@ -33,8 +33,7 @@ Claude Desktop and other clients with an `mcpServers` setting:
 {
   "mcpServers": {
     "vqs": {
-      "command": "python",
-      "args": ["-m", "vqs.mcp"]
+      "command": "vqs-mcp"
     }
   }
 }
@@ -47,14 +46,13 @@ VS Code (`.vscode/mcp.json`):
   "servers": {
     "vqs": {
       "type": "stdio",
-      "command": "python",
-      "args": ["-m", "vqs.mcp"]
+      "command": "vqs-mcp"
     }
   }
 }
 ```
 
-Use the full path to `python` if VQS is installed in a virtual environment, then restart the client. The agent sees seven tools: `vqs_check`, `vqs_xray`, `vqs_set`, `vqs_restyle`, `vqs_fleet`, `vqs_gate` and `vqs_look`. The server runs on your computer; a cloud chat cannot reach it.
+If the client cannot find `vqs-mcp`, give its full path (`where vqs-mcp` on Windows, `which vqs-mcp` elsewhere). Then restart the client. The agent sees seven tools: `vqs_check`, `vqs_xray`, `vqs_set`, `vqs_restyle`, `vqs_fleet`, `vqs_gate` and `vqs_look`. The server runs on your computer; a cloud chat cannot reach it.
 
 ## 2. What to ask
 

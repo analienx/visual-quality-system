@@ -1,6 +1,6 @@
 ---
 name: vqs
-description: Improve how Power BI reports look, find what readers may misunderstand, trace where a number comes from, and prove nothing was harmed. Use for any .pbix, .pbip or PBIR report when the person asks whether a report is clear or makes sense, where a number, KPI or visual comes from, how it is calculated, which filters, slicers or tables are behind it or why it looks wrong, or to restyle, recolour, apply brand colours or dark mode, make a report look like another one, polish or clean up formatting, fix inconsistent cards, tables or number formats, apply one look to many reports, compare a report before and after a change, or review a report pull request.
+description: Check and improve Power BI reports. Use it for every task on a .pbix, .pbip or PBIR report, also when you add, replace, remove or edit a visual, page, filter or measure, because it shows mistakes the files hide, such as a chart that repeats one number in every bar. Use it when the person asks whether a report is clear or makes sense, where a number, KPI or visual comes from, how it is calculated, which filters, slicers or tables are behind it or why it looks wrong, or to restyle, recolour, apply brand colours or dark mode, make a report look like another one, polish or clean up formatting, fix inconsistent cards, tables or number formats, apply one look to many reports, compare a report before and after a change, or review a report pull request.
 ---
 <!-- vqs:skill (written by `vqs agents-md`; replaced on the next run) -->
 
@@ -19,6 +19,7 @@ VQS is a command line tool (`vqs`). With the `vqs-mcp` server connected, use the
 | "Is this report clear?", "review it", "does it make sense?" | `vqs check REPORT --ask`, then answer it (see below) |
 | "Where does this number come from?", "how is it calculated?", "what filters it?" | `vqs check REPORT --about "NAME"`: a number, a visual's title or a page |
 | "Polish it", "make it consistent" | `vqs xray` and `vqs set`, see below |
+| Add, replace, remove or edit a visual, page, filter or measure | Copy the report, make the edit, then `vqs gate REPORT --baseline COPY`: it names every problem the edit added, also for readers. Fix those. `vqs check REPORT` lists the old ones too: tell the person about those that affect your work |
 | A few named formatting changes | `vqs set COPY "VISUAL object.property=value" ...` in one call |
 | "Did this change break anything?", a pull request | `vqs gate CHANGED --baseline ORIGINAL` |
 | One reusable house style | `vqs learn BEST_REPORT --out house-style.json`, then pass it as `--style` |
@@ -48,7 +49,7 @@ Use the cheapest level that can answer. Always do 1 and 2, one `vqs` command per
 
 | Level | Who | Settles |
 |---|---|---|
-| 1. Facts | `vqs check REPORT`, no AI | Hidden filters, bars not from zero, summed IDs or percentages, unmentioned top 10 or logarithmic axis, missing or repeated titles |
+| 1. Facts | `vqs check REPORT`, no AI | One number repeated in every row because tables are not connected, hidden filters, bars not from zero, summed IDs or percentages, unmentioned top 10 or logarithmic axis, missing or repeated titles |
 | 2. Meaning | Any model, for ordinary reports a small one is enough, with `vqs check REPORT --ask` | Titles, labels and axis names that say something else than the chart shows, odd sorting, a goal made from its own results |
 | 3. Numbers | A strong model with `vqs check REPORT --about "NAME"`; for the figures themselves, the data | Whether calculations are right: running totals called monthly, a profit that leaves out a cost, made-up categories, rows the query leaves out |
 | 4. Intent | The person | Whether a filter is deliberate, which goal is the real one |
@@ -76,7 +77,7 @@ VQS sees files, not taste. It does not know whether a chart type, a title or the
 - **Exit code:** `0` fine, `1` something needs attention, `2` could not be done or checked. `2` is never a pass: show the reason.
 - **`vqs set`** proves its own work: old and new values, files changed, all other files identical, validation and the undo command. Do not repeat that with your own scripts or backups.
 - **`vqs restyle`:** `CHECK in Desktop` names a place to look at in the pictures. `not validated` means Microsoft's validator gave no answer, not that the copy is fine.
-- **`vqs gate`:** a new finding means your change caused it. Fix it. If it is intended, show the person the finding and its `decision_id` and let them accept it.
+- **`vqs gate`:** a new finding means your change caused it. Fix it. `meaning.readers...` is something people would now misunderstand, such as a chart with the same number in every bar. Finish the job instead of handing over a wrong chart. If the cause is a relationship that is switched off: for one new chart, add a measure that uses it (`CALCULATE([Sales], USERELATIONSHIP('Sales'[Store], 'Store'[Store]))`); if the task is to repair the report, switch it on in the copy. Say which you did and which numbers change. If it is intended, show the person the finding and its `decision_id` and let them accept it.
 - **`vqs look` says there is no loaded data:** the person must open the report in Power BI Desktop, refresh and save once. Do not judge empty pictures.
 
 ## What to look for in the pictures
