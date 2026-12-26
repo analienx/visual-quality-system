@@ -53,6 +53,20 @@ def test_set_writes_all_or_nothing_and_places_container_objects(tmp_path, monkey
     assert doc["visual"]["visualContainerObjects"]["border"][0]["properties"]["radius"]["expr"]["Literal"]["Value"] == "8D"
 
 
+@pytest.mark.parametrize("title", ["GM vs 35% target", "P&L; costs < $5 | \u20ac", "It's this year's plan"])
+def test_ordinary_titles_are_written_the_way_power_bi_stores_them(tmp_path, monkeypatch, title):
+    report = _offline(tmp_path, monkeypatch)
+    text = {"data": {"property": {"type": "text"}, "_source": "visualContainerObjects"}}
+    monkeypatch.setattr(agent_edit, "_cli", lambda *args: text if args[0] == "formatting" else pytest.fail(f"launched {args}"))
+    name = _visual(report, "*").parent.name
+
+    out, rc = agent_edit.set_properties(report, [f"{name} title.text={title}"])
+    assert rc == 0, out
+    raw = json.loads(_visual(report, name).read_text(encoding="utf-8"))["visual"]["visualContainerObjects"]["title"][0]["properties"]["text"]
+    assert raw["expr"]["Literal"]["Value"] == "'" + title.replace("'", "''") + "'"
+    assert agent_edit._typeable(raw["expr"]["Literal"]["Value"]) == title
+
+
 def test_unparseable_line_is_refused():
     out, rc = agent_edit.set_properties(FIXTURE, ["just words"])
     assert rc == 2 and "cannot parse" in out[0]

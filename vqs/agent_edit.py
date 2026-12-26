@@ -118,7 +118,7 @@ def _typeable(raw: Any) -> str:
     if not isinstance(raw, str):
         return json.dumps(raw)
     if len(raw) > 1 and raw[0] == raw[-1] == "'":
-        return raw[1:-1]
+        return raw[1:-1].replace("''", "'")
     return raw[:-1] if re.fullmatch(r"-?\d+(\.\d+)?[DLM]", raw) else raw
 
 
@@ -213,7 +213,10 @@ def _resolve(line: str, visuals: list[dict]) -> tuple[tuple | None, str | None]:
             f" Available: {', '.join(avail)}" if avail else "")
     data = info.get("data") or {}
     kind = _kind((data.get("property") or {}).get("type"), value)
-    encoded = _cli("expr", "encode", "--kind", kind, value)
+    if kind == "string":  # Power BI doubles an apostrophe, Microsoft's encoder does not; its launcher refuses & % $ ;
+        encoded = {"data": {"expr": {"Literal": {"Value": "'" + value.replace("'", "''") + "'"}}}}
+    else:
+        encoded = _cli("expr", "encode", "--kind", kind, value)
     if "data" not in encoded:
         return None, f"{sel} {obj}.{prop}={value}: {(encoded.get('error') or {}).get('message')}"
     section = "visualContainerObjects" if data.get("_source") == "visualContainerObjects" else "objects"
@@ -518,7 +521,7 @@ def write_skill(folder: str | Path) -> list[str]:
 
 def _title(doc: dict) -> str:
     try:
-        return doc["visual"]["visualContainerObjects"]["title"][0]["properties"]["text"]["expr"]["Literal"]["Value"].strip("'")
+        return _typeable(doc["visual"]["visualContainerObjects"]["title"][0]["properties"]["text"]["expr"]["Literal"]["Value"])
     except (KeyError, IndexError, TypeError, AttributeError):
         return ""
 
