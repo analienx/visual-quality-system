@@ -979,7 +979,8 @@ def audit_spacing(
             })
 
         outer_findings, outer_metrics = _check_outer_layout(
-            page_id, float(width), float(height), parsed_items, rules, complete=not invalid_geometry,
+            page_id, float(width), float(height), parsed_items, rules,
+            complete=not invalid_geometry and not page.get("edges_unknown"),
         )
         pad_findings = _check_internal_padding(page_id, parsed_items, rules)
         drift_findings = _check_design_system_drift(page_id, parsed_items, rules, measure_formats)
