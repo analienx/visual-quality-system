@@ -453,7 +453,8 @@ def _is_panel(doc: dict[str, Any], path: tuple) -> bool:
     group, prop = names[at - 1], names[at + 1]
     box = doc["position"] if isinstance(doc.get("position"), dict) else doc  # a page carries its size itself
     width, height = (v if isinstance(v := box.get(k), (int, float)) else 0 for k in ("width", "height"))
-    if group in ("background", "outspace", "fillCustom") or prop == "backColor":
+    if (group in ("background", "outspace", "fillCustom") or prop.startswith("backColor")
+            or (prop == "background" and group in ("items", "header"))):  # a slicer's own list and title
         return min(width, height) >= 24 or not (width and height)
     visual = doc.get("visual")
     return group == "fill" and isinstance(visual, dict) and visual.get("visualType") in (

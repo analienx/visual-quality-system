@@ -338,6 +338,8 @@ def test_dark_mode_leaves_no_light_button_or_card(tmp_path, monkeypatch, kind, f
     ("actionButton", "fill", "fillColor", (120, 36), "dark", False),  # a button is an accent
     ("shape", "background", "color", (1280, 4), "dark", False),  # so is a thin strip
     ("lineChart", "dataPoint", "fill", (400, 300), "dark", False),
+    ("slicer", "items", "background", (200, 300), "dark", True),
+    ("tableEx", "values", "backColorPrimary", (500, 300), "dark", True),
     ("gauge", "background", "color", (310, 396), "light", False),
     ("shape", "fill", "fillColor", ("wide", None), "dark", False)])
 def test_dark_mode_dims_panels_that_take_a_theme_colour(tmp_path, monkeypatch, kind, group, prop, size, mode, dimmed):

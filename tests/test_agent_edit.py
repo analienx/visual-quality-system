@@ -496,7 +496,7 @@ def test_a_theme_schema_that_cannot_be_downloaded_is_a_note_not_a_new_problem(mo
 
     mscli = agent_edit.mscli
     failed = "Theme schema validation skipped because schema could not be loaded: https://example.invalid/theme.json"
-    fine, skipped = _parsed(), _parsed(warning={mscli.THEME_UNREACHABLE: [failed]})
+    fine, skipped = _parsed(), _parsed(warning={mscli.THEME_UNCHECKED: [failed]})
     check = compare_validation(fine, skipped)
     assert check["state"] == "ok" and check["themeUnchecked"]
     assert not compare_validation(fine, fine)["themeUnchecked"]
@@ -504,12 +504,16 @@ def test_a_theme_schema_that_cannot_be_downloaded_is_a_note_not_a_new_problem(mo
     assert code == 0 and "  " + mscli.THEME_NOTE in lines and not any(failed in line for line in lines)
     assert "were there before" not in lines[0]
     # A real new warning beside it still counts.
-    both = _parsed(warning={mscli.THEME_UNREACHABLE: [failed], "PBIR_W": ["a"]})
+    both = _parsed(warning={mscli.THEME_UNCHECKED: [failed], "PBIR_W": ["a"]})
     assert compare_validation(fine, both)["new_warnings"] == [{"code": "PBIR_W", "before": 0, "after": 1}]
     assert agent_edit._validation_lines(fine, both)[1] == 1
+    # The same code for a $schema the validator does not trust is a problem of the report.
+    message = 'Theme schema validation skipped because "$schema" is neither a trusted HTTPS URL nor a local file'
+    untrusted = _parsed(warning={mscli.THEME_UNCHECKED: [message]})
+    assert compare_validation(fine, untrusted)["state"] == "new_warnings" and not mscli.theme_unchecked(untrusted)
     # The download is tried again before it is given up.
     out = json.dumps({"data": {"result": "succeededWithWarnings", "errorCount": 0, "warningCount": 1, "diagnostics": {
-        mscli.THEME_UNREACHABLE: {"severity": "warning", "items": [{"message": failed}]}}}})
+        mscli.THEME_UNCHECKED: {"severity": "warning", "items": [{"message": failed}]}}}})
     calls = []
     monkeypatch.setattr(mscli.shutil, "which", lambda t: "tool")
     monkeypatch.setattr(mscli.time, "sleep", lambda s: None)

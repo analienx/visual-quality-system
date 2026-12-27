@@ -26,8 +26,10 @@ FULL_DIAGNOSTIC_CHAR_LIMIT = 4096
 SCHEMA_UNREACHABLE = "PBIR_SCHEMA_UNREACHABLE"
 # The schema host is flaky; a retry re-runs the full check, it never skips it.
 SCHEMA_RETRY_DELAYS = (3, 10)
-# The same download failure for the schema a custom theme names has its own code: only that one check is skipped.
-THEME_UNREACHABLE = "PBIR_THEME_SCHEMA_UNREACHABLE"
+# Microsoft has one code for a theme whose schema was not checked. VQS renames the case where the download failed;
+# a $schema the validator does not trust is the report's own fault and stays a warning.
+THEME_UNCHECKED = "PBIR_THEME_SCHEMA_UNREACHABLE"
+THEME_UNREACHABLE = "PBIR_THEME_SCHEMA_DOWNLOAD_FAILED"
 THEME_NOTE = ("Note: Microsoft's theme schema could not be downloaded, so the theme was not checked against it; "
               "the other checks ran. Run again to check it")
 SCHEMA_NOTE = ("Note: Microsoft has not published the file schemas for this Power BI version yet, so its validator "
@@ -140,11 +142,13 @@ def _structured(stdout: str, returncode: int) -> dict[str, Any]:
             if not isinstance(item, dict) or not isinstance(item.get("message"), str):
                 return {"status": "error", "note": "malformed diagnostic item",
                         "errors": [], "warnings": [], "result": result}
-            target.append(f"{code}: {item['message']}"[:300])
+            name = (THEME_UNREACHABLE if code == THEME_UNCHECKED and "could not be loaded: http" in item["message"]
+                    else code)
+            target.append(f"{name}: {item['message']}"[:300])
             digest = hashlib.sha256(item["message"].encode("utf-8", "replace")).hexdigest()[:12]
-            ids[f"{group['severity']} {code}#{digest}"] += 1
+            ids[f"{group['severity']} {name}#{digest}"] += 1
             (full_errors if group["severity"] == "error"
-             else full_warnings).append(f"{code}: {item['message'][:FULL_DIAGNOSTIC_CHAR_LIMIT]}")
+             else full_warnings).append(f"{name}: {item['message'][:FULL_DIAGNOSTIC_CHAR_LIMIT]}")
             if code == SCHEMA_UNREACHABLE:
                 missing.update(re.findall(r'JSON Schema "([^"]{1,300})"', item["message"][:400]) or ["(unnamed)"])
             if group["severity"] == "error":

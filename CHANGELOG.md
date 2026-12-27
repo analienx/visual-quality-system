@@ -3,7 +3,7 @@
 ## Unreleased
 
 - **Fixed: a small button or shape under the middle of a visual was taken for its background**, so `vqs restyle` could write dark text on a dark page (seven invisible slicer headers in one public report).
-- **Fixed: `vqs restyle` left bright panels in dark mode** when a background, or a large shape or button, took a colour from the theme's chart colours (a pink gauge panel, a yellow page-wide button). They get a dark tint of that colour now.
+- **Fixed: `vqs restyle` left bright panels in dark mode** when a background (also a slicer's or table's own), or a large shape or button, took a colour from the theme's chart colours (a pink gauge panel, a yellow page-wide button). They get a dark tint of that colour now.
 - **Fixed: `vqs set` and `vqs restyle` failed when Microsoft's theme schema could not be downloaded.** They try again, and if it still fails they say the theme was not checked against that schema instead of reporting a new problem.
 - **Fixed: a false page-margin warning.** A visual ending a fraction of a pixel past the page edge was left out, so the margin was measured from another visual. An agent moved an unrelated title box because of it.
 - **`vqs gate` says what is missing** when the original was copied without its semantic model, and agents are told to copy the whole project folder.
