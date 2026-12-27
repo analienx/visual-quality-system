@@ -331,6 +331,37 @@ def test_dark_mode_leaves_no_light_button_or_card(tmp_path, monkeypatch, kind, f
     assert contrast(new_fill, "#FFFFFF") > 2 and contrast(new_fill, new_ink) >= 4.5
 
 
+@pytest.mark.parametrize("kind,group,prop,size,mode,dimmed", [
+    ("gauge", "background", "color", (310, 396), "dark", True),
+    ("shape", "fill", "fillColor", (1280, 80), "dark", True),
+    ("actionButton", "fill", "fillColor", (1280, 720), "dark", True),
+    ("actionButton", "fill", "fillColor", (120, 36), "dark", False),  # a button is an accent
+    ("shape", "background", "color", (1280, 4), "dark", False),  # so is a thin strip
+    ("lineChart", "dataPoint", "fill", (400, 300), "dark", False),
+    ("gauge", "background", "color", (310, 396), "light", False),
+    ("shape", "fill", "fillColor", ("wide", None), "dark", False)])
+def test_dark_mode_dims_panels_that_take_a_theme_colour(tmp_path, monkeypatch, kind, group, prop, size, mode, dimmed):
+    from vqs.colours import contrast
+    report = build_report(tmp_path / "src")
+    file = min(report.rglob("visual.json"))
+    doc = json.loads(file.read_text(encoding="utf-8"))
+    themed = {"ThemeDataColor": {"ColorId": 3, "Percent": 0}}
+    entry = [{"properties": {prop: {"solid": {"color": {"expr": themed}}}}}]
+    holder = "visualContainerObjects" if group == "background" else "objects"
+    doc["visual"].update({"visualType": kind, "objects": {}, "visualContainerObjects": {}, holder: {group: entry}})
+    doc["position"].update(width=size[0], height=size[1])
+    file.write_text(json.dumps(doc), encoding="utf-8")
+    monkeypatch.setattr(mscli, "validate", lambda *a, **k: _answer())
+    out = tmp_path / "out"
+    assert main(["restyle", str(report), "--brand", "#2F9BFF,#FFF200", "--mode", mode, "--out", str(out)]) == 0
+    copy = json.loads((next(out.glob("*.Report")) / file.relative_to(report)).read_text(encoding="utf-8"))
+    expr = copy["visual"][holder][group][0]["properties"][prop]["solid"]["color"]["expr"]
+    if dimmed:
+        assert contrast(expr["Literal"]["Value"].strip("'"), "#FFFFFF") > 4.5
+    else:
+        assert expr == themed
+
+
 @pytest.mark.parametrize("change", [
     {"objects": []}, {"objects": "x"}, {"objects": {"background": "x", "outspace": 3}}, {"objects": {"background": [7]}},
     {"width": "1280"}, {"height": None}, {"objects": {"outspace": [{"properties": 5}]}}])
@@ -355,3 +386,24 @@ def test_gate_judges_text_on_the_page_colour_a_reader_sees(through, margin, seen
     page = {"objects": {"background": fill("#102030", through), **({"outspace": fill(margin)} if margin else {})}}
     found = colours._paper(page, {})
     assert all(abs(a - b) < 0.01 for a, b in zip(colours.rgb(found), colours.rgb(seen)))
+
+
+@pytest.mark.parametrize("shape,behind", [((175, 25, 50, 10), "#FFFFFF"), ((0, 0, 400, 80), "#2F9BFF")])
+def test_only_a_shape_covering_half_is_the_background_of_a_text(tmp_path, shape, behind):
+    from vqs import colours
+
+    def ink(color):
+        return {"solid": {"color": {"expr": {"Literal": {"Value": f"'{color}'"}}}}}
+
+    box = dict(zip(("x", "y", "width", "height"), shape))
+    docs = {
+        "under": {"position": {**box, "z": 1}, "visual": {"visualType": "shape", "objects": {
+            "fill": [{"properties": {"fillColor": ink("#2F9BFF")}}]}}},
+        "over": {"position": {"x": 0, "y": 0, "width": 400, "height": 60, "z": 2}, "visual": {
+            "visualType": "slicer", "visualContainerObjects": {
+                "background": [{"properties": {"show": {"expr": {"Literal": {"Value": "false"}}}}}],
+                "title": [{"properties": {"fontColor": ink("#EEEEEE")}}]}}}}
+    page = {"objects": {"background": [{"properties": {"color": ink("#FFFFFF"),
+                                                       "transparency": {"expr": {"Literal": {"Value": "0D"}}}}}]}}
+    rows = colours.page_text(page, docs, colours.tokens(tmp_path))
+    assert [ground for name, _, _, ground in rows if name == "over"] == [behind]

@@ -489,3 +489,30 @@ def test_a_missing_microsoft_tool_is_named_in_the_error(monkeypatch):
     monkeypatch.setattr(agent_edit.mscli, "_run", lambda *a: {"returncode": 1, "stdout": "", "stderr": "tool not found\n", "note": None})
     assert agent_edit._cli("expr", "encode") == {"error": {"message": "tool not found"}}
     agent_edit._cli.cache_clear()
+
+
+def test_a_theme_schema_that_cannot_be_downloaded_is_a_note_not_a_new_problem(monkeypatch):
+    from vqs.restyle import compare_validation
+
+    mscli = agent_edit.mscli
+    failed = "Theme schema validation skipped because schema could not be loaded: https://example.invalid/theme.json"
+    fine, skipped = _parsed(), _parsed(warning={mscli.THEME_UNREACHABLE: [failed]})
+    check = compare_validation(fine, skipped)
+    assert check["state"] == "ok" and check["themeUnchecked"]
+    assert not compare_validation(fine, fine)["themeUnchecked"]
+    lines, code = agent_edit._validation_lines(fine, skipped)
+    assert code == 0 and "  " + mscli.THEME_NOTE in lines and not any(failed in line for line in lines)
+    assert "were there before" not in lines[0]
+    # A real new warning beside it still counts.
+    both = _parsed(warning={mscli.THEME_UNREACHABLE: [failed], "PBIR_W": ["a"]})
+    assert compare_validation(fine, both)["new_warnings"] == [{"code": "PBIR_W", "before": 0, "after": 1}]
+    assert agent_edit._validation_lines(fine, both)[1] == 1
+    # The download is tried again before it is given up.
+    out = json.dumps({"data": {"result": "succeededWithWarnings", "errorCount": 0, "warningCount": 1, "diagnostics": {
+        mscli.THEME_UNREACHABLE: {"severity": "warning", "items": [{"message": failed}]}}}})
+    calls = []
+    monkeypatch.setattr(mscli.shutil, "which", lambda t: "tool")
+    monkeypatch.setattr(mscli.time, "sleep", lambda s: None)
+    monkeypatch.setattr(mscli, "_run", lambda *a: calls.append(a) or
+                        {"returncode": 0, "stdout": out, "stderr": "", "note": None})
+    assert mscli.theme_unchecked(mscli.validate("r")) and len(calls) == 3

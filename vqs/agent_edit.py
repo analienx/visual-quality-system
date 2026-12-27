@@ -331,13 +331,16 @@ def _validation_lines(before: dict, after: dict) -> tuple[list[str], int]:
     if unchecked:
         return [line, f"  not validated: {unchecked}. This is not a pass."], 2
     rows = mscli.introduced(before, after, same_folder=True)
-    old = errors + warnings - sum(r["new"] for r in rows)
     # The listed messages are capped; a code without a listed message is named by its row.
     listed = list((Counter(problems(after)) - Counter(problems(before))).elements())
+    unfetched = [p for p in listed if p.startswith(mscli.THEME_UNREACHABLE)]  # said once, as a note
+    listed = [p for p in listed if p not in unfetched]
+    old = errors + warnings - sum(r["new"] for r in rows) - len(unfetched)
     unlisted = [f"new {r['severity']}: {r['new']} x {r['code']}" for r in rows
                 if not any(p.startswith(r["code"]) for p in listed)]
     return [line + (f" ({old} were there before the edit)" if old > 0 else ""),
             *(["  " + mscli.SCHEMA_NOTE] if after.get("missingSchemas") else []),
+            *(["  " + mscli.THEME_NOTE] if mscli.theme_unchecked(after) else []),
             *(f"  {p}"[:240] for p in [*unlisted, *listed][:10])], int(bool(rows))
 
 

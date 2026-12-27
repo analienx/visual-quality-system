@@ -26,6 +26,10 @@ FULL_DIAGNOSTIC_CHAR_LIMIT = 4096
 SCHEMA_UNREACHABLE = "PBIR_SCHEMA_UNREACHABLE"
 # The schema host is flaky; a retry re-runs the full check, it never skips it.
 SCHEMA_RETRY_DELAYS = (3, 10)
+# The same download failure for the schema a custom theme names has its own code: only that one check is skipped.
+THEME_UNREACHABLE = "PBIR_THEME_SCHEMA_UNREACHABLE"
+THEME_NOTE = ("Note: Microsoft's theme schema could not be downloaded, so the theme was not checked against it; "
+              "the other checks ran. Run again to check it")
 SCHEMA_NOTE = ("Note: Microsoft has not published the file schemas for this Power BI version yet, so its validator "
                "ran all other checks and skipped that one")
 
@@ -178,6 +182,10 @@ def _schema_unreachable(result: dict[str, Any]) -> bool:
     return any(key.split(" ", 1)[1].startswith(SCHEMA_UNREACHABLE) for key in _problem_ids(result))
 
 
+def theme_unchecked(result: dict[str, Any]) -> bool:
+    return any(key.split(" ", 1)[1].startswith(THEME_UNREACHABLE) for key in _problem_ids(result))
+
+
 def _outage(result: dict[str, Any]) -> bool:
     """Nothing could be fetched. Microsoft publishes the schemas of a new Power BI version late, so single ones may be
     missing for months; versionMetadata, which every report names, and pagesMetadata have long been there, so if one
@@ -210,10 +218,13 @@ def introduced(before: dict[str, Any], after: dict[str, Any], *, same_folder: bo
     shortcut: a copy elsewhere is compared per code, so one fixed plus one new problem of the same
     code cancel out; compare paths relative to the report if a restyle ever fixes errors.
     """
-    # A schema missing in both runs (see schema_gap) is no problem of the report.
-    before, after = ({**r, "problemIds": {k: n for k, n in _problem_ids(r).items() if SCHEMA_UNREACHABLE not in k},
+    # A schema that could not be fetched is no problem of the report (see schema_gap and theme_unchecked).
+    def fetch(key: str) -> bool:
+        return SCHEMA_UNREACHABLE in key or THEME_UNREACHABLE in key
+
+    before, after = ({**r, "problemIds": {k: n for k, n in _problem_ids(r).items() if not fetch(k)},
                       "warningCount": (r.get("warningCount") or 0) - sum(
-                          n for k, n in _problem_ids(r).items() if SCHEMA_UNREACHABLE in k)} for r in (before, after))
+                          n for k, n in _problem_ids(r).items() if fetch(k))} for r in (before, after))
 
     def code(key: str) -> str:
         return re.split(r"[#:]", key, maxsplit=1)[0]
@@ -259,7 +270,10 @@ def validate(report_dir: str | Path, timeout: int = 300,
             time.sleep(delay)
         result = _run([path, "validate", str(report_dir)], timeout)
         # Retry while any schema fetch failed: a real warning beside it must not hide the outage.
-        if result["returncode"] is None or not _outage(_structured(result["stdout"], result["returncode"])):
+        if result["returncode"] is None:
+            break
+        answer = _structured(result["stdout"], result["returncode"])
+        if not (_outage(answer) or theme_unchecked(answer)):
             break
     record["schema_retries"] = attempt
     record["returncode"] = result["returncode"]

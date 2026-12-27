@@ -408,6 +408,11 @@ def _box(doc: dict[str, Any], docs: dict[str, dict[str, Any]]) -> tuple[float, f
         return None
 
 
+def _shared(a: tuple, b: tuple) -> float:
+    """Area two boxes have in common."""
+    return max(0.0, min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0])) * max(0.0, min(a[1] + a[3], b[1] + b[3]) - max(a[1], b[1]))
+
+
 def _surface(doc: dict[str, Any], theme: dict[str, Any]) -> tuple[bool, str | None]:
     """(something opaque is drawn, its colour or None when unknown) for one visual."""
     visual = doc.get("visual")
@@ -461,7 +466,8 @@ def page_text(page: dict[str, Any], docs: dict[str, dict[str, Any]], theme: dict
         if not drawn:
             cx, cy, behind = box[0] + box[2] / 2, box[1] + box[3] / 2, paper
             for _, other in sorted((b[4], n) for n, b in boxes.items() if b and n != name and b[4] < box[4]
-                                   and b[0] <= cx <= b[0] + b[2] and b[1] <= cy <= b[1] + b[3]):
+                                   and b[0] <= cx <= b[0] + b[2] and b[1] <= cy <= b[1] + b[3] and 2 * _shared(b, box)
+                                   >= box[2] * box[3]):  # a small button under the middle is not the background
                 covered, colour = _surface(docs[other], theme)
                 if covered:
                     behind = colour

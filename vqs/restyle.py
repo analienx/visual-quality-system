@@ -52,6 +52,7 @@ _AREAS = ("background", "backcolor", "fill", "grid", "border", "outline", "divid
 _DECORATION = {"textbox", "shape", "basicShape", "image", "actionButton", "pageNavigator", "bookmarkNavigator"}
 _TOUCHING = 4  # pixels
 _DATA_CONTRAST = 3.0  # WCAG 1.4.11 non-text contrast for chart marks against the surface
+_LIGHT_PANEL = 0.65  # lightness above which a panel glares on a dark page
 
 
 def _hls(color: str, hue: float | None = None, light: float | None = None, sat: float | None = None) -> str:
@@ -311,12 +312,17 @@ def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any],
             need = 0 if area else min(_DATA_CONTRAST, contrast_ratio(
                 colours.shade(colours.slot_colour(slot, theme), percent), theme["background"]))
             was = colours.shade(colours.slot_colour(slot, theme), percent)
+            shown = colours.shade(colours.slot_colour(slot, now), percent)
+            if (mode != "light" and slot > 1 and colours.lightness(shown) > _LIGHT_PANEL and _is_panel(doc, path)
+                    and (flipped or colours.lightness(was) <= _LIGHT_PANEL)):
+                # The palette's slot can be a pastel or a yellow: a panel keeps only a dark tint of it.
+                put(copy, path, colours.mix(shown, ground, 0.75))
+                continue
             if percent and colours.is_neutral(was) and any(step in ("background", "outspace") for step in path) and not (
                     colours.is_neutral(colours.shade(colours.slot_colour(slot, now), percent))):
                 put(copy, path, move(was))  # a barely tinted background stays one, whatever the new chart colour is
                 continue
             if not flipped:
-                shown = colours.shade(colours.slot_colour(slot, now), percent)
                 if percent and contrast_ratio(shown, ground) < need - 0.05:
                     put(copy, path, _readable_on(shown, [ground], mode, need))
                 continue
@@ -437,6 +443,23 @@ def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any],
     return count
 
 
+def _is_panel(doc: dict[str, Any], path: tuple) -> bool:
+    """A colour that fills an area others sit on: a background, or a large shape or button. Thin strips and small
+    shapes are accents, which stay bright."""
+    names = [step for step in path if isinstance(step, str)]
+    if "properties" not in names[1:-1] or "dataPoint" in names or "FillRule" in names:
+        return False
+    at = names.index("properties")
+    group, prop = names[at - 1], names[at + 1]
+    box = doc["position"] if isinstance(doc.get("position"), dict) else doc  # a page carries its size itself
+    width, height = (v if isinstance(v := box.get(k), (int, float)) else 0 for k in ("width", "height"))
+    if group in ("background", "outspace", "fillCustom") or prop == "backColor":
+        return min(width, height) >= 24 or not (width and height)
+    visual = doc.get("visual")
+    return group == "fill" and isinstance(visual, dict) and visual.get("visualType") in (
+        "shape", "basicShape", "actionButton") and width * height >= 40_000
+
+
 def _at(node: Any, path: tuple) -> Any:
     for step in path:
         node = node[step]
@@ -479,7 +502,7 @@ def compare_validation(source: dict[str, Any], copy: dict[str, Any]) -> dict[str
     return {"state": "new_errors" if new["error"] else "new_warnings" if new["warning"] else "ok",
             "new_errors": new["error"], "new_warnings": new["warning"],
             "original_errors": source.get("errorCount", 0), "copy_errors": copy.get("errorCount", 0), "reason": None,
-            "unpublished_schemas": copy.get("missingSchemas") or []}
+            "unpublished_schemas": copy.get("missingSchemas") or [], "themeUnchecked": mscli.theme_unchecked(copy)}
 
 
 def _discount_own_theme(report_dir: Path, copy: dict[str, Any], check: dict[str, Any], validate) -> None:
@@ -672,6 +695,8 @@ def render_text(result: dict[str, Any]) -> str:
     if check.get("own_theme_problems"):
         lines.append(f"Note: the copy shows {check['own_theme_problems']} problems from the report's own theme, which "
                      "Microsoft's validator did not check in the original; VQS did not add them")
+    if check.get("themeUnchecked"):
+        lines.append(mscli.THEME_NOTE)
     if check.get("unpublished_schemas"):
         lines.append(mscli.SCHEMA_NOTE)
     if result["integrity"] != "pass":
