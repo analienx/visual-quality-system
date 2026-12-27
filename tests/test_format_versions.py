@@ -476,3 +476,19 @@ def test_a_pale_table_stripe_turns_into_a_quiet_dark_one(tmp_path, monkeypatch):
     visual, theme_doc = _restyled_visual(tmp_path, monkeypatch, visualType="tableEx", objects=objects)
     stripe = _hex(visual["objects"]["values"][0]["properties"]["backColorSecondary"])
     assert stripe == mix(theme_doc["dataColors"][1], theme_doc["background"], 0.6)
+
+
+@pytest.mark.parametrize("change", [
+    {"objects": "x"}, {"objects": [1]}, {"objects": {"labels": "x", "dataPoint": 3}},
+    {"objects": {"labels": [{"properties": "y"}], "dataPoint": ["x"]}},
+    {"objects": {"labels": [{"properties": {"color": _themed(0)}}], "dataPoint": ["x", {"properties": 5}]}},
+    {"visualContainerObjects": "x"}, {"visualContainerObjects": {"visualTooltip": [{"properties": 5}]}}])
+def test_a_wrongly_shaped_funnel_or_tooltip_never_crashes_restyle(tmp_path, monkeypatch, change):
+    report = build_report(tmp_path / "src")
+    file = min(report.rglob("visual.json"))
+    doc = json.loads(file.read_text(encoding="utf-8"))
+    doc["visual"].update({"visualType": "funnel", **change})
+    file.write_text(json.dumps(doc), encoding="utf-8")
+    monkeypatch.setattr(mscli, "validate", lambda *a, **k: _answer())
+    assert main(["restyle", str(report), "--brand", "#2F9BFF,#FFF200", "--mode", "dark",
+                 "--out", str(tmp_path / "out")]) in (0, 1, 2)

@@ -356,9 +356,9 @@ def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any],
             # The numbers keep the colour the report gave them: where the new theme changed it, the bars make room.
             shown_doc = docs.get(copy) or _read_json(copy)
             label, was_label = _funnel_label(shown_doc, now), _funnel_label(doc, theme)
-            points = (shown_doc["visual"].get("objects") or {}).get("dataPoint")
-            for i, entry in enumerate(points if label and label != was_label and isinstance(points, list) else []):
-                fill = colours.resolve((entry.get("properties") or {}).get("fill"), now)
+            points = _properties(shown_doc["visual"], "dataPoint")
+            for i, props in enumerate(points if label and label != was_label else []):
+                fill = colours.resolve(props.get("fill"), now)
                 if fill and contrast_ratio(label, fill) < 4.5:
                     away = "dark" if colours.lightness(label) < 0.5 else "light"
                     put(copy, ("visual", "objects", "dataPoint", i, "properties", "fill"),
@@ -460,11 +460,17 @@ def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any],
     return count
 
 
+def _properties(visual: dict[str, Any], group: str) -> list[dict[str, Any]]:
+    """The property sets of one object group, an empty one for each wrongly shaped entry."""
+    objects = visual.get("objects")
+    entries = objects.get(group) if isinstance(objects, dict) else None
+    return [props if isinstance(entry, dict) and isinstance(props := entry.get("properties"), dict) else {}
+            for entry in entries] if isinstance(entries, list) else []
+
+
 def _funnel_label(doc: dict[str, Any], theme: dict[str, Any]) -> str | None:
     """The colour a funnel's own settings give its numbers, else None."""
-    entries = (doc["visual"].get("objects") or {}).get("labels")
-    first = entries[0] if isinstance(entries, list) and entries and isinstance(entries[0], dict) else {}
-    return colours.resolve((first.get("properties") or {}).get("color"), theme)
+    return colours.resolve((_properties(doc["visual"], "labels") or [{}])[0].get("color"), theme)
 
 
 def _is_panel(doc: dict[str, Any], path: tuple) -> bool:
