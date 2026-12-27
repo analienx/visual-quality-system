@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Fixed, dark mode:** the area around the page stayed white; a darker shade of a theme colour turned into a pale panel; small buttons and chart tooltips stayed bright; and funnel numbers that VQS recoloured could sit at 3:1 on a dark bar.
 - **Fixed: a small button or shape under the middle of a visual was taken for its background**, so `vqs restyle` could write dark text on a dark page (seven invisible slicer headers in one public report).
 - **Fixed: `vqs restyle` left bright panels in dark mode** when a background (also a slicer's or table's own), or a large shape or button, took a colour from the theme's chart colours (a pink gauge panel, a yellow page-wide button). They get a dark tint of that colour now.
 - **Fixed: `vqs set` and `vqs restyle` failed when Microsoft's theme schema could not be downloaded.** They try again, and if it still fails they say the theme was not checked against that schema instead of reporting a new problem.

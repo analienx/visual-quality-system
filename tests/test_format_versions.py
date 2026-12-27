@@ -335,7 +335,10 @@ def test_dark_mode_leaves_no_light_button_or_card(tmp_path, monkeypatch, kind, f
     ("gauge", "background", "color", (310, 396), "dark", True),
     ("shape", "fill", "fillColor", (1280, 80), "dark", True),
     ("actionButton", "fill", "fillColor", (1280, 720), "dark", True),
-    ("actionButton", "fill", "fillColor", (120, 36), "dark", False),  # a button is an accent
+    ("actionButton", "fill", "fillColor", (120, 36), "dark", True),
+    ("actionButton", "fill", "fillColor", (67, 22), "dark", True),
+    ("shape", "fill", "fillColor", (16, 16), "dark", False),  # a marker is an accent
+    ("lineChart", "visualTooltip", "background", (400, 300), "dark", True),
     ("shape", "background", "color", (1280, 4), "dark", False),  # so is a thin strip
     ("lineChart", "dataPoint", "fill", (400, 300), "dark", False),
     ("slicer", "items", "background", (200, 300), "dark", True),
@@ -349,7 +352,7 @@ def test_dark_mode_dims_panels_that_take_a_theme_colour(tmp_path, monkeypatch, k
     doc = json.loads(file.read_text(encoding="utf-8"))
     themed = {"ThemeDataColor": {"ColorId": 3, "Percent": 0}}
     entry = [{"properties": {prop: {"solid": {"color": {"expr": themed}}}}}]
-    holder = "visualContainerObjects" if group == "background" else "objects"
+    holder = "visualContainerObjects" if group in ("background", "visualTooltip") else "objects"
     doc["visual"].update({"visualType": kind, "objects": {}, "visualContainerObjects": {}, holder: {group: entry}})
     doc["position"].update(width=size[0], height=size[1])
     file.write_text(json.dumps(doc), encoding="utf-8")
@@ -409,3 +412,67 @@ def test_only_a_shape_covering_half_is_the_background_of_a_text(tmp_path, shape,
                                                        "transparency": {"expr": {"Literal": {"Value": "0D"}}}}}]}}
     rows = colours.page_text(page, docs, colours.tokens(tmp_path))
     assert [ground for name, _, _, ground in rows if name == "over"] == [behind]
+
+
+def _themed(slot, percent=0):
+    return {"solid": {"color": {"expr": {"ThemeDataColor": {"ColorId": slot, "Percent": percent}}}}}
+
+
+def _restyled_visual(tmp_path, monkeypatch, **change):
+    report = build_report(tmp_path / "src")
+    file = min(report.rglob("visual.json"))
+    doc = json.loads(file.read_text(encoding="utf-8"))
+    doc["visual"].update(change)
+    file.write_text(json.dumps(doc), encoding="utf-8")
+    monkeypatch.setattr(mscli, "validate", lambda *a, **k: _answer())
+    out = tmp_path / "out"
+    assert main(["restyle", str(report), "--brand", "#2F9BFF,#FFF200", "--mode", "dark", "--out", str(out)]) == 0
+    copy = next(out.glob("*.Report"))
+    theme_file = next(copy.glob("StaticResources/RegisteredResources/VQS*.json"))
+    return json.loads((copy / file.relative_to(report)).read_text(encoding="utf-8"))["visual"], json.loads(
+        theme_file.read_text(encoding="utf-8"))
+
+
+def _hex(color):
+    return color["solid"]["color"]["expr"]["Literal"]["Value"].strip("'")
+
+
+def test_dark_mode_colours_the_area_around_the_page_and_keeps_dark_shades_dark(tmp_path, monkeypatch):
+    from vqs.colours import lightness
+
+    entry = [{"properties": {"color": _themed(3, -0.5)}}]
+    visual, theme_doc = _restyled_visual(tmp_path, monkeypatch, visualContainerObjects={"background": entry})
+    outspace = theme_doc["visualStyles"]["page"]["*"]["outspace"][0]
+    assert lightness(outspace["color"]["solid"]["color"]) < 0.3
+    color = visual["visualContainerObjects"]["background"][0]["properties"]["color"]
+    assert color == _themed(3, -0.5)  # half of a yellow is already dark: not turned into a pale panel
+
+
+def test_a_funnel_bar_makes_room_for_its_recoloured_numbers(tmp_path, monkeypatch):
+    from vqs.colours import contrast
+
+    # White numbers on a pale tint: in dark mode the numbers turn dark and so does the tint.
+    objects = {"labels": [{"properties": {"color": _themed(0)}}], "dataPoint": [{"properties": {"fill": _themed(2, 0.4)}}]}
+    visual, _ = _restyled_visual(tmp_path, monkeypatch, visualType="funnel", objects=objects)
+    label = _hex(visual["objects"]["labels"][0]["properties"]["color"])
+    assert contrast(label, _hex(visual["objects"]["dataPoint"][0]["properties"]["fill"])) >= 4.5
+
+
+def test_tooltip_text_follows_its_dimmed_background(tmp_path, monkeypatch):
+    from vqs.colours import contrast
+
+    dark = {"solid": {"color": {"expr": {"Literal": {"Value": "'#202020'"}}}}}
+    tip = [{"properties": {"background": _themed(3), "titleFontColor": dark, "valueFontColor": dark}}]
+    visual, _ = _restyled_visual(tmp_path, monkeypatch, visualContainerObjects={"visualTooltip": tip})
+    props = visual["visualContainerObjects"]["visualTooltip"][0]["properties"]
+    for name in ("titleFontColor", "valueFontColor"):
+        assert contrast(_hex(props[name]), _hex(props["background"])) >= 4.5
+
+
+def test_a_pale_table_stripe_turns_into_a_quiet_dark_one(tmp_path, monkeypatch):
+    from vqs.colours import mix
+
+    objects = {"values": [{"properties": {"backColorSecondary": _themed(3, 0.6)}}]}
+    visual, theme_doc = _restyled_visual(tmp_path, monkeypatch, visualType="tableEx", objects=objects)
+    stripe = _hex(visual["objects"]["values"][0]["properties"]["backColorSecondary"])
+    assert stripe == mix(theme_doc["dataColors"][1], theme_doc["background"], 0.6)

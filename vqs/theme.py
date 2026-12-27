@@ -1603,6 +1603,11 @@ def compile_theme(palette: dict[str, Any], mode: str, theme_name: str, source: d
             "canvasColor": c("surface"), "fontColor": c("foreground"), "primaryColor": c("accent"),
             "primaryFontColor": c("accentForeground")}]}},
     }
+    own_page: Any = (source or {}).get("visualStyles")
+    for key in ("page", "*"):
+        own_page = own_page.get(key) if isinstance(own_page, dict) else None
+    if mode == "dark" and not (isinstance(own_page, dict) and "outspace" in own_page):
+        styles["page"] = {"*": {"outspace": [{"color": c("canvas"), "transparency": 0}]}}  # else white around it
     named = {"background": "surface", "foreground": "foreground", "foregroundNeutralSecondary": "mutedForeground",
              "foregroundNeutralTertiary": "subtleText", "foregroundNeutralLight": "subtleText",
              "backgroundLight": "gridline", "backgroundNeutral": "gridline", "backgroundDark": "canvas",

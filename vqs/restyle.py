@@ -52,6 +52,7 @@ _AREAS = ("background", "backcolor", "fill", "grid", "border", "outline", "divid
 _DECORATION = {"textbox", "shape", "basicShape", "image", "actionButton", "pageNavigator", "bookmarkNavigator"}
 _TOUCHING = 4  # pixels
 _DATA_CONTRAST = 3.0  # WCAG 1.4.11 non-text contrast for chart marks against the surface
+_MARKER = 20  # pixels: a shape or background thinner than this is a strip or marker, not a panel
 _LIGHT_PANEL = 0.65  # lightness above which a panel glares on a dark page
 
 
@@ -313,11 +314,16 @@ def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any],
                 colours.shade(colours.slot_colour(slot, theme), percent), theme["background"]))
             was = colours.shade(colours.slot_colour(slot, theme), percent)
             shown = colours.shade(colours.slot_colour(slot, now), percent)
-            if (mode != "light" and slot > 1 and colours.lightness(shown) > _LIGHT_PANEL and _is_panel(doc, path)
-                    and (flipped or colours.lightness(was) <= _LIGHT_PANEL)):
-                # The palette's slot can be a pastel or a yellow: a panel keeps only a dark tint of it.
-                put(copy, path, colours.mix(shown, ground, 0.75))
-                continue
+            # A pale tint turns into a dark one below, and better than here (table stripes stay quiet).
+            tinted = flipped and isinstance(percent, (int, float)) and percent > 0 and colours.lightness(
+                colours.mix(colours.slot_colour(slot, now), ground, min(percent, 0.7))) <= _LIGHT_PANEL
+            if mode != "light" and slot > 1 and not tinted and _is_panel(doc, path):
+                if colours.lightness(shown) > _LIGHT_PANEL and (flipped or colours.lightness(was) <= _LIGHT_PANEL):
+                    # The palette's slot can be a pastel or a yellow: a panel keeps only a dark tint of it.
+                    put(copy, path, colours.mix(shown, ground, 0.75))
+                    continue
+                if flipped and isinstance(percent, (int, float)) and percent < 0:
+                    continue  # already a dark shade: turning it towards the text would light the panel up
             if percent and colours.is_neutral(was) and any(step in ("background", "outspace") for step in path) and not (
                     colours.is_neutral(colours.shade(colours.slot_colour(slot, now), percent))):
                 put(copy, path, move(was))  # a barely tinted background stays one, whatever the new chart colour is
@@ -346,6 +352,17 @@ def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any],
             docs.setdefault(copy, _read_json(copy))["visual"].setdefault("objects", {})["labels"] = [
                 label, *(old[1:] if isinstance(old, list) else [])]
             count += 1
+        if isinstance(visual, dict) and visual.get("visualType") == "funnel":
+            # The numbers keep the colour the report gave them: where the new theme changed it, the bars make room.
+            shown_doc = docs.get(copy) or _read_json(copy)
+            label, was_label = _funnel_label(shown_doc, now), _funnel_label(doc, theme)
+            points = (shown_doc["visual"].get("objects") or {}).get("dataPoint")
+            for i, entry in enumerate(points if label and label != was_label and isinstance(points, list) else []):
+                fill = colours.resolve((entry.get("properties") or {}).get("fill"), now)
+                if fill and contrast_ratio(label, fill) < 4.5:
+                    away = "dark" if colours.lightness(label) < 0.5 else "light"
+                    put(copy, ("visual", "objects", "dataPoint", i, "properties", "fill"),
+                        _readable_on(fill, [label], away, 4.5), whole=True)
         ramps = colours.scales(_read_json(copy), now)
         for path, stops in colours.scales(doc, theme).items():
             on_a_map = any(str(step).endswith("Layer") for step in path)  # bubbles and areas are marks, not text fills
@@ -443,9 +460,16 @@ def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any],
     return count
 
 
+def _funnel_label(doc: dict[str, Any], theme: dict[str, Any]) -> str | None:
+    """The colour a funnel's own settings give its numbers, else None."""
+    entries = (doc["visual"].get("objects") or {}).get("labels")
+    first = entries[0] if isinstance(entries, list) and entries and isinstance(entries[0], dict) else {}
+    return colours.resolve((first.get("properties") or {}).get("color"), theme)
+
+
 def _is_panel(doc: dict[str, Any], path: tuple) -> bool:
-    """A colour that fills an area others sit on: a background, or a large shape or button. Thin strips and small
-    shapes are accents, which stay bright."""
+    """A colour that fills an area others sit on: a background, or a shape or button. Thin strips and markers
+    are accents, which stay bright."""
     names = [step for step in path if isinstance(step, str)]
     if "properties" not in names[1:-1] or "dataPoint" in names or "FillRule" in names:
         return False
@@ -454,11 +478,11 @@ def _is_panel(doc: dict[str, Any], path: tuple) -> bool:
     box = doc["position"] if isinstance(doc.get("position"), dict) else doc  # a page carries its size itself
     width, height = (v if isinstance(v := box.get(k), (int, float)) else 0 for k in ("width", "height"))
     if (group in ("background", "outspace", "fillCustom") or prop.startswith("backColor")
-            or (prop == "background" and group in ("items", "header"))):  # a slicer's own list and title
-        return min(width, height) >= 24 or not (width and height)
+            or (prop == "background" and group in ("items", "header", "visualTooltip"))):  # slicer parts, tooltips
+        return min(width, height) >= _MARKER or not (width and height)
     visual = doc.get("visual")
     return group == "fill" and isinstance(visual, dict) and visual.get("visualType") in (
-        "shape", "basicShape", "actionButton") and width * height >= 40_000
+        "shape", "basicShape", "actionButton") and min(width, height) >= _MARKER
 
 
 def _at(node: Any, path: tuple) -> Any:
