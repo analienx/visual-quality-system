@@ -27,7 +27,8 @@ _LABELS = (("referenceLabelTitle", "titleFontColor", None), ("referenceLabelValu
            ("header", "fontColor", "background"), ("items", "fontColor", "background"), ("date", "fontColor", "background"),
            ("categoryLabels", "categoryLabelFontColor", None), ("dataLabels", "dataLabelFontColor", None),
            ("levelHeader", "levelTitleFontColor", None), ("levelHeader", "levelSubtitleFontColor", None),
-           ("keyInfluencersVisual", "primaryFontColor", None), ("keyInfluencersVisual", "secondaryFontColor", None))
+           ("keyInfluencersVisual", "primaryFontColor", "primaryColor"),
+           ("keyInfluencersVisual", "secondaryFontColor", "secondaryColor"))
 # Text that takes its colour from the theme when the report sets none: {kind of visual: (group, text colour, colour behind it)}.
 _AXES = (("categoryAxis", "labelColor", None), ("valueAxis", "labelColor", None), ("legend", "labelColor", None))
 _UNSET = {"slicer": (("header", "fontColor", "background"), ("items", "fontColor", "background")),

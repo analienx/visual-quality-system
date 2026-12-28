@@ -62,6 +62,18 @@ def test_a_white_gauge_on_its_own_coloured_panel_stays_visible_in_dark_mode(tmp_
     assert contrast_ratio(bar, rows["target"][1]) >= 3, (bar, rows)
 
 
+def test_numbers_in_influencer_bubbles_are_judged_on_their_bubble(tmp_path, monkeypatch):
+    bubbles = {"primaryColor": _slot(4, -0.25), "primaryFontColor": _slot(0), "secondaryColor": _slot(4, 0.6), "secondaryFontColor": _slot(1)}
+    drivers = {"visual": {"objects": {"keyInfluencersVisual": [{"properties": bubbles}]}}}
+    built = _page(tmp_path / "a", {}, ("why", "keyDriversVisual", 1, drivers))
+    file = next(f for f in (built / "StaticResources").rglob("*.json") if "dataColors" in f.read_text(encoding="utf-8"))
+    file.write_text(json.dumps({**json.loads(file.read_text(encoding="utf-8")), "dataColors": ["#0098FF"] * 8}), encoding="utf-8")
+    copy = _restyle(built, tmp_path / "out", monkeypatch, "--brand", "#6B2FA0,#FFB300", mode="dark")
+    rows = {path[5]: both for (_, name, path), both in colours.report_text(copy).items() if name == "why"}
+    assert rows["primaryFontColor"][1] != rows["secondaryFontColor"][1]
+    assert all(contrast_ratio(*both) >= 4.5 for both in rows.values()), rows
+
+
 def test_a_new_card_gets_the_colour_in_its_own_default_state():
     from vqs.restyle import _make_room
 
