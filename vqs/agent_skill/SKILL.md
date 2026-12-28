@@ -19,7 +19,7 @@ VQS is a command line tool (`vqs`). With the `vqs-mcp` server connected, use the
 | "Is this report clear?", "review it", "does it make sense?" | `vqs check REPORT --ask` as a start, then read the model and pages yourself (see below) |
 | "Where does this number come from?", "how is it calculated?", "what filters it?" | `vqs check REPORT --about "NAME"`: a number, a visual's title or a page |
 | "Polish it", "make it consistent" | `vqs xray` and `vqs set`, see below |
-| Add, replace, remove or edit a visual, page, filter or measure | Copy the whole project folder (report and model), make the edit, then `vqs gate REPORT --baseline COPY`: it names every problem the edit added, also for readers. Fix those. `vqs check REPORT` lists the old ones too: tell the person about those that affect your work |
+| Add, replace, remove or edit a visual, page, filter or measure | Copy the whole project folder (report and model), make the edit, then `vqs gate REPORT --baseline COPY --format text`: it names every problem the edit added, also for readers. Fix those. **For a small edit, that one call at the end is all you need from VQS.** Run `vqs check REPORT` too if you added a chart or the numbers look odd: it lists the old problems, so tell the person about those that affect your work |
 | A few named formatting changes | `vqs set COPY "VISUAL object.property=value" ...` in one call |
 | "Did this change break anything?", a pull request | `vqs gate CHANGED --baseline ORIGINAL` |
 | One reusable house style | `vqs learn BEST_REPORT --out house-style.json`, then pass it as `--style` |
@@ -55,7 +55,7 @@ VQS is where you start, not where you stop. Its rules know about a dozen mistake
 | 4. Intent | The person | Whether a filter is deliberate, which goal is the real one |
 
 1. **Facts.** Rule hits are few but reliable: do not leave one out without a reason, and do not stop at them.
-2. **Meaning.** `--ask` (MCP: `judge` in `vqs_check`) prints a question and a short sheet of the report. Answer it yourself. If the sheet lists formulas, read them too: a goal, a percentage or a profit is often not what its name says, and a title "written by measure X" says what X returns. **Several reports:** run `--ask` for one report, write down its findings under its name, and only then open the next. Small models mix reports up otherwise: with a small model, take at most five large reports in one session and offer the rest for a new one.
+2. **Meaning.** `--ask` (MCP: `judge` in `vqs_check`) prints a question and a short sheet of the report: first what lies behind the pages (rows the data queries leave out, relationships that are switched off, security roles), then every page. Answer it yourself. If a query leaves rows out, does any page say so? Does a chart by month add several years together? If the sheet lists formulas, read them too: a goal, a percentage or a profit is often not what its name says, and a title "written by measure X" says what X returns. **Several reports:** run `--ask` for one report, write down its findings under its name, and only then open the next. Small models mix reports up otherwise: with a small model, take at most five large reports in one session and offer the rest for a new one.
    If the sheet is too long to read at once, ask page by page: `--about "PAGE NAME"`.
 3. **Your own reading.** Open the measures and columns behind the main numbers, their tables and `relationships.tmdl` (in the `.SemanticModel` folder, under `definition`), then the visuals that still puzzle you. Look for:
    - **Formulas:** does it calculate what its name says? Something multiplied or counted twice, wrong rows above or below the line, blanks counted, a filter ignored or fixed inside.
@@ -83,6 +83,7 @@ VQS sees files, not taste. It does not know whether a chart type, a title or the
 - **`vqs set`** proves its own work: old and new values, files changed, all other files identical, validation and the undo command. Do not repeat that with your own scripts or backups.
 - **`vqs restyle`:** `CHECK in Desktop` names a place to look at in the pictures. `not validated` means Microsoft's validator gave no answer, not that the copy is fine.
 - **`vqs gate`:** a new finding means your change caused it. Fix it. `meaning.readers...` is something people would now misunderstand, such as a chart with the same number in every bar. Finish the job instead of handing over a wrong chart. If the cause is a relationship that is switched off: for one new chart, add a measure that uses it (`CALCULATE([Sales], USERELATIONSHIP('Sales'[Store], 'Store'[Store]))`); if the task is to repair the report, switch it on in the copy. Say which you did and which numbers change. If it is intended, show the person the finding and its `decision_id` and let them accept it.
+- **`vqs look` lists `nearly_empty_now`:** a visual that showed data before shows almost nothing now. Open its picture: a filter, a relationship or a formula broke. Fix it before you hand over.
 - **`vqs look` says there is no loaded data:** the person must open the report in Power BI Desktop, refresh and save once. Do not judge empty pictures.
 
 ## What to look for in the pictures

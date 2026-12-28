@@ -100,14 +100,40 @@ vqs look "changed/Sales.pbip" --baseline "original/Sales.pbip"
 
 `gate` compares files: it fails on new inconsistencies, lost or unreadable warning colours, colours that contradict the page's text and, with `--style-only`, on changed fields, filters, sorting or model. `look` (Windows, Power BI Desktop) makes pictures of the changed pages, before and after, plus a `look.html` that shows them side by side. **Use both:** the gate cannot see how a page renders.
 
-### 5. Restyle many reports
+### 5. Give all your reports the new company colours
 
-```bash
-vqs learn "Best.pbip" --out house-style.json       # once; review it and keep it in Git
-vqs fleet "C:/Reports" --style house-style.json --out "C:/Work/restyled"
-```
+New logo, new colours, and dozens of reports to change. VQS makes a checked copy of every report in a folder. You look at the ones it lists, and at a few of the others.
 
-`fleet` makes one checked copy per report and lists only those that need a person. `fleet.json` in the output folder has all of them.
+1. **Put copies of the reports in one folder**, for example `C:/Reports`. `.pbix`, `.pbit` and Power BI projects can be mixed, also in subfolders.
+2. **Try the colours on one report** and look at every page:
+
+   ```bash
+   vqs restyle "C:/Reports/Sales.pbix" --brand "#0B5FFF,#FF7A00" --out "C:/Work/try"
+   ```
+
+   The first colour leads. `--mode dark` makes it dark, and `--gallery` shows ready-made palettes. Do you have one report that already looks right? Use `--style "Best.pbip"` instead of `--brand`.
+3. **Do the whole folder** with the same options:
+
+   ```bash
+   vqs fleet "C:/Reports" --brand "#0B5FFF,#FF7A00" --out "C:/Work/new-brand"
+   ```
+
+   The originals are not changed. The answer counts the reports that are done and names every other one with the reason; `fleet.json` in the output folder has all of them.
+4. **Read the reasons:**
+
+   | It says | What to do |
+   |---|---|
+   | `custom colours left unchanged` | Open that page. The colour comes from a rule, a formula or an add-on visual, so change it there if it is an old brand colour |
+   | `CHECK in Desktop` | Open that page. A colour may no longer match what the text says |
+   | `refused` | The report cannot be read, for example an old format or an incomplete project. It was not copied |
+   | `failed` | Do not use that copy |
+5. **Look at real pages.** Open each listed copy, and a few that are done, in Power BI Desktop. On Windows, `vqs look COPY --baseline ORIGINAL` puts the pages before and after next to each other.
+6. **Prove that only the look changed:** `vqs gate COPY --baseline ORIGINAL --style-only`. It fails if a field, filter, sorting or the data model changed.
+7. **Publish the copies yourself**, and keep the originals until people have used the new ones.
+
+**What VQS does not change:** logos and other pictures, colours written inside formulas (DAX), and the colours of some add-on visuals. Replace the logo by hand.
+
+**The same look next month:** save it once with `vqs learn "Best.pbip" --out house-style.json`, keep the file in Git and pass it as `--style house-style.json`. In pull requests, `vqs gate` with the same `--style` names colours that are not yours.
 
 ### 6. Guard pull requests
 

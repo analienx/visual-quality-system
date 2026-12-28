@@ -28,16 +28,16 @@ commands also take a .pbix. Before the first edit, copy the whole project
 folder (report and model): the report in that untouched copy is ORIGINAL.
 
 After EVERY change to a visual, page, filter, title, measure or table, before you say it is done:
-   vqs gate REPORT --baseline ORIGINAL : names every problem your change added, e.g. a new chart that repeats one
-   number in every bar (add --style-only if only the look may change)
-   vqs check REPORT : all that readers may misunderstand, old problems too; long lists are shortened
+   vqs gate REPORT --baseline ORIGINAL --format text : names every problem your change added, e.g. a new chart that
+   repeats one number in every bar (add --style-only if only the look may change). For a small edit this is enough.
+   vqs check REPORT : after adding a chart, or if numbers look odd: all that readers may misunderstand, old problems too
 A valid file can still show wrong or meaningless charts, and Microsoft's validator does not see that. Fix what
 gate names (for a switched-off relationship: a measure with USERELATIONSHIP, or switch it on if the task is to
 repair the report), say so, and tell the person about old problems that affect your work. Exit code 1 = findings, 2 = not checked.
 
 Faster than reading or editing visual.json by hand:
-- What would readers misunderstand? Start with vqs check REPORT --ask, then read the formulas, data queries and
-  relationships (.tmdl files) yourself: no rule sees a wrong calculation, and no findings does not mean no problems.
+- What would readers misunderstand? Start with vqs check REPORT --ask (it also names rows the data leaves out and
+  switched-off relationships), then read the formulas and data queries (.tmdl files) yourself: no rule sees a wrong calculation, and no findings does not mean no problems.
 - Where does a number come from? vqs check REPORT --about "NAME" (a number, a visual's title or a page).
 - Every visual (id, type, box, title, fields, formatting) and what is inconsistent: vqs xray REPORT --brief
 - Formatting and titles, many per call: vqs set COPY "VISUAL object.property=value" ...
@@ -48,6 +48,7 @@ Faster than reading or editing visual.json by hand:
   the findings marked AUTO. Apply OPTIONAL ones by name, and only if the task asks: --apply RULE [--pages 01,02]
 - New colours, dark mode, brand or the look of another report, all pages at once, as a copy outside the project:
   vqs restyle REPORT --palette NAME|--brand "#0B5FFF"|--style OTHER_REPORT [--mode dark] [--out DIR]
+- The same for every report in a folder (new company colours): vqs fleet FOLDER, same options; open those it lists
 - See the pages before and after: vqs look COPY --baseline ORIGINAL (Windows with Power BI Desktop)
 Values: labelDisplayUnits = unit divisor (1000 thousands, 1000000 millions); labelPrecision = decimals;
 columnAdjustment fitToContent|growToFit|fixedWidth; gridlineStyle solid|dashed|dotted; radius/padding px.

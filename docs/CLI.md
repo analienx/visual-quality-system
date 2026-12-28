@@ -94,7 +94,9 @@ copies, waits until a page stops changing, crops the picture to the page, closes
 deletes the copies. About 12 seconds per picture. A `.pbix` brings its own data. A restyled project copy has none, so it borrows the
 original's when the model is identical; without any loaded data the command is `blocked` instead of showing blank
 pages. **The pictures show your report's data:** they stay in a local folder until you share them. Hidden pages
-are not rendered. VQS does not judge the pictures.
+are not rendered. VQS does not judge the pictures, with one exception: a chart, table or card that showed data before and
+**shows almost nothing now** is named, and the command ends with exit code `1`. It compares how much is drawn, not what: a wrong
+number, or an error message inside the visual, is for you to see.
 
 With `--baseline`, only pages the change can reach are shown. When only formulas changed, those are the pages that show
 them, directly or through another formula. Any other change of the model (a column, a relationship, a query, a role), or a formula
@@ -175,6 +177,7 @@ head-bound `accept` answer must name to excuse it deliberately.
 ```console
 vqs gate head/Sales.pbip --baseline base/Sales.pbip --sarif vqs.sarif --github
 vqs gate copy/Sales.pbip --baseline Sales.pbip --style-only  # styling work: data must be unchanged
+vqs gate Sales.pbip --baseline original/Sales.pbip --format text   # a few lines instead of JSON
 vqs gate Sales.pbip --emit-baseline vqs-baseline.json      # store a baseline
 vqs gate Sales.pbip --baseline vqs-baseline.json --decisions answers.json
 ```
