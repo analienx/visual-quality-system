@@ -74,6 +74,44 @@ def test_numbers_in_influencer_bubbles_are_judged_on_their_bubble(tmp_path, monk
     assert all(contrast_ratio(*both) >= 4.5 for both in rows.values()), rows
 
 
+def test_a_page_colour_counts_only_when_power_bi_shows_it(tmp_path):
+    """Microsoft's classic theme makes a page colour see-through unless the page says otherwise."""
+    page = {"objects": {"background": [{"properties": {"color": _fill("#063080")}}], "outspace": [{"properties": {"color": _fill("#D6E8F8")}}]}}
+    file = tmp_path / "definition" / "report.json"
+    file.parent.mkdir()
+    for name, seen in (("CY24SU10", "#D6E8F8"), ("Mine", "#063080")):
+        file.write_text(json.dumps({"themeCollection": {"baseTheme": {"name": name}}}), encoding="utf-8")
+        assert colours._paper(page, colours.tokens(tmp_path)) == seen
+    said = {"objects": {**page["objects"], "background": [{"properties": {"color": _fill("#063080"), "transparency": _lit("0D")}}]}}
+    file.write_text(json.dumps({"themeCollection": {"baseTheme": {"name": "CY24SU10"}}}), encoding="utf-8")
+    assert colours._paper(said, colours.tokens(tmp_path)) == "#063080"
+    themes = tmp_path / "StaticResources" / "SharedResources" / "BaseThemes"
+    themes.mkdir(parents=True)
+    for clear, seen in ((0, "#063080"), (100, "#D6E8F8"), ("x", "#D6E8F8")):
+        (themes / "CY24SU10.json").write_text(json.dumps({"visualStyles": {"page": {"*": {"background": [{"transparency": clear}]}}}}), encoding="utf-8")
+        assert colours._paper(page, colours.tokens(tmp_path)) == seen
+
+
+def test_a_slicer_header_on_the_themes_own_dark_band_stays_readable(tmp_path, monkeypatch):
+    header = {"visual": {"objects": {"header": [{"properties": {"fontColor": _slot(0)}}]},
+                         "visualContainerObjects": {"background": [{"properties": {"show": _lit("false")}}]}}}
+    built = _page(tmp_path / "a", {"background": [{"properties": {"color": _fill("#EEF1F7"), "transparency": _lit("0D")}}]}, ("pick", "slicer", 1, header))
+    file = next(f for f in (built / "StaticResources").rglob("*.json") if "dataColors" in f.read_text(encoding="utf-8"))
+    theme = json.loads(file.read_text(encoding="utf-8"))
+    theme["visualStyles"] = {"slicer": {"*": {"header": [{"background": {"solid": {"color": "#12239E"}}}]}}}
+    file.write_text(json.dumps(theme), encoding="utf-8")
+    copy = _restyle(built, tmp_path / "out", monkeypatch, "--brand", "#0B5FFF,#FF7A00", mode="light")
+    ink, ground = next(both for (_, _, path), both in colours.report_text(copy).items() if path[2] == "header")
+    assert contrast_ratio(ink, ground) >= 4.5, (ink, ground)
+
+
+def test_a_colour_for_a_new_card_is_no_changed_selection():
+    from vqs.theme import _selector_fingerprint
+
+    new, data = {"value": [{"properties": {}, "selector": {"id": "default"}}]}, {"value": [{"selector": {"id": "x"}}]}
+    assert _selector_fingerprint(new) == _selector_fingerprint({}) != _selector_fingerprint(data)
+
+
 def test_a_new_card_gets_the_colour_in_its_own_default_state():
     from vqs.restyle import _make_room
 

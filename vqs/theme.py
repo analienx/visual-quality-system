@@ -2086,7 +2086,7 @@ def _selector_fingerprint(node: Any) -> Any:
 
     def walk(value: Any) -> None:
         if isinstance(value, dict):
-            if "selector" in value:
+            if "selector" in value and value["selector"] != {"id": "default"}:  # a colour of its own for a new card: no data
                 found.append(value["selector"])
             for child in value.values():
                 walk(child)

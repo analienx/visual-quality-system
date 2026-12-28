@@ -163,15 +163,20 @@ def tokens(report: str | Path) -> dict[str, Any]:
         "foregroundNeutralTertiary": "#B3B0AD", "secondaryBackground": "#F5F5F5", "shapeStroke": "#D1D1D1",
         **dict(zip(("minimum", "center", "maximum"), _DEFAULT_SCALE["Fluent2" if fluent else ""])),
         "background": "#FFFFFF", "foreground": "#252423", "foregroundNeutralSecondary": "#605E5C",
-        "dataColors": list(_DEFAULT_SERIES), "panels": {}, "styles": {}, "margin": "#FFFFFF"}
+        "dataColors": list(_DEFAULT_SERIES), "panels": {}, "styles": {}, "margin": "#FFFFFF",
+        # How see-through a page colour is when the page does not say so: Microsoft's classic theme does not show it.
+        "clear": 14.0 if fluent else 100.0 if isinstance(base, dict) and str(base.get("name")).startswith("CY") else 0.0}
     file = _base_file(report)
     for doc in (_load(file) if file else {}, custom_theme(report)):
-        for key in [k for k in out if k not in ("dataColors", "fluent", "panels", "styles", "margin")]:
+        for key in [k for k in out if k not in ("dataColors", "fluent", "panels", "styles", "margin", "clear")]:
             if isinstance(doc.get(key), str) and _HEX.fullmatch(doc[key]):
                 out[key] = doc[key][:7].upper()
         series = doc.get("dataColors")
         if isinstance(series, list) and series and all(isinstance(c, str) and _HEX.fullmatch(c) for c in series):
             out["dataColors"] = [c[:7].upper() for c in series]
+        for kind, entries in theme_groups(doc, "background"):
+            if kind == "page" and (said := [e["transparency"] for e in entries if isinstance(e.get("transparency"), (int, float))]):
+                out["clear"] = min(100.0, max(0.0, float(said[-1])))
     for doc in (base_theme(report), custom_theme(report)):
         for kind, entries in theme_groups(doc, "background"):
             if any(e.get("show") is False or _number(e.get("transparency")) >= 50 for e in entries):
@@ -536,18 +541,23 @@ def _strings(node: Any, path: tuple = ()):
         yield from [((*path, key), child)] if isinstance(child, str) else _strings(child, (*path, key))
 
 
-def _on_picture(page: dict[str, Any]) -> bool:
+def _clear(props: dict[str, Any], theme: dict[str, Any]) -> float:
+    """How see-through the page colour is, in percent; the theme decides when the page does not."""
+    return _percent(props, "transparency") if "transparency" in props else theme.get("clear", 0.0)
+
+
+def _on_picture(page: dict[str, Any], theme: dict[str, Any]) -> bool:
     """Does the page show a picture: its own, or the one around it through a see-through page?"""
     if (own := page_picture(page)) is not None and own < 50:
         return True
     ground, around = _entry(page.get("objects"), "background"), page_picture(page, "outspace")
-    return around is not None and around < 50 and (not ground or _percent(ground, "transparency") >= 50)
+    return around is not None and around < 50 and (not ground or _clear(ground, theme) >= 50)
 
 
 def _paper(page: dict[str, Any], theme: dict[str, Any]) -> str | None:
     """The page colour a reader sees: the margin colour (white by default) shines through a see-through background."""
     seen = theme.get("margin", "#FFFFFF")
-    if _on_picture(page):
+    if _on_picture(page, theme):
         return None  # what the picture looks like is not known here
     for group in ("outspace", "background"):
         props = _entry(page.get("objects"), group)
@@ -558,7 +568,7 @@ def _paper(page: dict[str, Any], theme: dict[str, Any]) -> str | None:
             if group == "background":  # no colour chosen: known when page and margin look alike anyway
                 return seen if abs(lightness(theme["background"]) - lightness(seen)) < 0.1 else None
             continue
-        seen = mix(colour, seen, _percent(props, "transparency") / 100)
+        seen = mix(colour, seen, (_clear(props, theme) if group == "background" else _percent(props, "transparency")) / 100)
     return seen
 
 
@@ -597,7 +607,7 @@ def page_text(page: dict[str, Any], docs: dict[str, dict[str, Any]], theme: dict
         if not isinstance(visual, dict) or box is None:
             continue
         drawn, behind = _surface(doc, theme)
-        pictured = not drawn and unknown and _on_picture(page)
+        pictured = not drawn and unknown and _on_picture(page, theme)
         if not drawn:
             cx, cy, behind = box[0] + box[2] / 2, box[1] + box[3] / 2, paper
             for _, other in sorted((b[4], n) for n, b in boxes.items() if b and n != name and b[4] < box[4]
@@ -610,7 +620,8 @@ def page_text(page: dict[str, Any], docs: dict[str, dict[str, Any]], theme: dict
         objects, chrome = visual.get("objects"), visual.get("visualContainerObjects")
 
         def pairs(holder: Any, root: str, group: str, text: str, back: str | None = None,
-                  default: str = "foreground", back_group: str | None = None, name=name, behind=behind, pictured=pictured):
+                  default: str = "foreground", back_group: str | None = None, name=name, visual=visual, behind=behind,
+                  pictured=pictured):
             """One row per state or measure of a text group that has a colour of its own, or a fill behind it."""
             groups = holder if isinstance(holder, dict) else {}
             entries, fills = ([e if isinstance(e, dict) and isinstance(e.get("properties"), dict) else {"properties": {}}
@@ -630,7 +641,8 @@ def page_text(page: dict[str, Any], docs: dict[str, dict[str, Any]], theme: dict
                     own = next((f["properties"][back] for f in fills if back in f["properties"]
                                 and f.get("selector") in (None, {"id": "default"})), None)
                 ink = resolve(entry["properties"][text], theme) if text in entry["properties"] else theme[default]
-                ground = (resolve(own, theme) if own is not None else None) or behind
+                ground = (resolve(own, theme) if own is not None else theme["styles"].get((visual.get("visualType"), group, back))
+                          or theme["styles"].get(("*", group, back)) if back else None) or behind
                 if ink and (ground or pictured and text in entry["properties"]):
                     yield name, ("visual", root, group, i, "properties", text), ink, ground
 
