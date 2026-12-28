@@ -492,3 +492,85 @@ def test_a_wrongly_shaped_funnel_or_tooltip_never_crashes_restyle(tmp_path, monk
     monkeypatch.setattr(mscli, "validate", lambda *a, **k: _answer())
     assert main(["restyle", str(report), "--brand", "#2F9BFF,#FFF200", "--mode", "dark",
                  "--out", str(tmp_path / "out")]) in (0, 1, 2)
+
+
+def _with_theme(tmp_path, name="Own.json", base=False, **styles):
+    report = build_report(tmp_path / name)
+    folder = report / "StaticResources" / ("SharedResources/BaseThemes" if base else "RegisteredResources")
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / name).write_text(json.dumps({"name": "Own", "visualStyles": {k: {"*": v} for k, v in styles.items()}}),
+                               encoding="utf-8")
+    file = report / "definition" / "report.json"
+    doc = json.loads(file.read_text(encoding="utf-8"))
+    doc.setdefault("themeCollection", {})["baseTheme" if base else "customTheme"] = {
+        "name": name.removesuffix(".json") if base else name, "type": "SharedResources" if base else "RegisteredResources"}
+    file.write_text(json.dumps(doc), encoding="utf-8")
+    return report
+
+
+def _new_styles(report, tmp_path, monkeypatch, mode):
+    monkeypatch.setattr(mscli, "validate", lambda *a, **k: _answer())
+    out = tmp_path / f"out-{mode}"
+    assert main(["restyle", str(report), "--brand", "#2F9BFF", "--mode", mode, "--out", str(out)]) == 0
+    return json.loads(next(out.rglob("VQS*.json")).read_text(encoding="utf-8"))["visualStyles"]
+
+
+@pytest.mark.parametrize("mode, panel, text", [("dark", "#BCD9FF", "#455A64"), ("light", "#0A2A5C", "#9ADCDC")])
+@pytest.mark.parametrize("base", [False, True])
+def test_panels_and_texts_a_theme_sets_for_one_visual_type_stay_readable(tmp_path, monkeypatch, mode, panel, text, base):
+    solid = {"solid": {"color": panel}}
+    report = _with_theme(tmp_path, base=base, slicer={"background": [{"color": solid, "transparency": 20}]}, lineChart={
+        "title": [{"fontColor": {"solid": {"color": text}}, "fontSize": 14}],
+        "categoryAxis": [{"labelColor": {"solid": {"color": text}}}]})
+    styles = _new_styles(report, tmp_path, monkeypatch, mode)
+    slicer, chart = styles["slicer"]["*"], styles["lineChart"]["*"]
+    ground = styles["*"]["*"]["background"][0]["color"]["solid"]["color"]
+    # Of a theme below the report's own one only the colours are taken: Power BI keeps applying the rest itself.
+    assert (slicer["background"][0].get("transparency"), chart["title"][0].get("fontSize")) == ((None, None) if base else (20, 14))
+    assert theme.contrast_ratio(slicer["header"][0]["fontColor"]["solid"]["color"],
+                          slicer["background"][0]["color"]["solid"]["color"]) >= 4.5
+    for shown in (chart["title"][0]["fontColor"], chart["categoryAxis"][0]["labelColor"]):
+        assert theme.contrast_ratio(shown["solid"]["color"], ground) >= 4.5
+
+
+@pytest.mark.parametrize("styles", [3, {"slicer": 3}, {"slicer": {"*": 3}}, {"slicer": {"*": {"background": 3, "title": [3]}}},
+                                    {"slicer": {"*": {"background": [{"color": [1]}], "title": [{"fontColor": 5}]}}}])
+def test_a_wrongly_shaped_theme_style_is_skipped(tmp_path, monkeypatch, styles):
+    report = _with_theme(tmp_path)
+    file = next(report.rglob("Own.json"))
+    file.write_text(json.dumps({"name": "Own", "visualStyles": styles}), encoding="utf-8")
+    assert colours.tokens(report)["panels"] == {}
+    monkeypatch.setattr(mscli, "validate", lambda *a, **k: _answer())
+    assert main(["restyle", str(report), "--mode", "dark", "--out", str(tmp_path / "out")]) in (0, 2)
+
+
+def test_gate_sees_light_text_on_a_panel_that_only_the_theme_colours(tmp_path):
+    def write(name, panel):
+        report = _with_theme(tmp_path, name, slicer={"background": [{"color": {"solid": {"color": panel}}}]})
+        file = min(report.rglob("visual.json"))
+        doc = json.loads(file.read_text(encoding="utf-8"))
+        doc["visual"] = {"visualType": "slicer", "objects": {"header": [{"properties": {"fontColor": {"solid": {"color": {
+            "expr": {"Literal": {"Value": "'#F1F5F9'"}}}}}}}]}}
+        file.write_text(json.dumps(doc), encoding="utf-8")
+        return report
+    dark, light = write("Dark.json", "#111C2E"), write("Light.json", "#BCD9FF")
+    assert "text_unreadable" in {p["rule"] for p in meaning.compare(dark, light)["problems"]}
+    assert "text_unreadable" not in {p["rule"] for p in meaning.compare(dark, dark)["problems"]}
+
+
+@pytest.mark.parametrize("mode", ["light", "dark"])
+def test_a_green_number_in_a_new_card_stays_green(tmp_path, monkeypatch, mode):
+    report = build_report(tmp_path / "src")
+    files = sorted(report.rglob("visual.json"))[:3]
+    assert len(files) == 3
+    for file, color in zip(files, ("#16A34A", "#1F2937", "#1F2937")):
+        doc = json.loads(file.read_text(encoding="utf-8"))
+        doc["visual"] = {"visualType": "cardVisual", "objects": {"value": [{"properties": {"fontColor": {"solid": {"color": {
+            "expr": {"Literal": {"Value": f"'{color}'"}}}}}}, "selector": {"id": "default"}}]}}
+        file.write_text(json.dumps(doc), encoding="utf-8")
+    monkeypatch.setattr(mscli, "validate", lambda *a, **k: _answer())
+    assert main(["restyle", str(report), "--mode", mode, "--out", str(tmp_path / "out")]) == 0
+    copy = next((tmp_path / "out").glob("*.Report"))
+    shown = [_hex(json.loads((copy / f.relative_to(report)).read_text(encoding="utf-8"))["visual"]["objects"]["value"][0][
+        "properties"]["fontColor"]) for f in files]
+    assert colours.signal(shown[0]) == "green" and not colours.signal(shown[1])

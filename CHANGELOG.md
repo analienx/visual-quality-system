@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Fixed: colours that a report's own theme sets for one type of visual** slipped through `vqs restyle`: light blue slicer panels stayed in dark mode under light text (184 slicers in one public report), and chart titles or axis labels could be faint. 84 of 260 public reports have such settings. `vqs gate` did not see it either; it does now.
+- **Fixed: `vqs gate` reported a changed model** for a report that uses an online model while another model lies next to it.
 - **Fixed, dark mode:** the area around the page stayed white; a darker shade of a theme colour turned into a pale panel; small buttons and chart tooltips stayed bright; and funnel numbers that VQS recoloured could sit at 3:1 on a dark bar.
 - **Fixed: a small button or shape under the middle of a visual was taken for its background**, so `vqs restyle` could write dark text on a dark page (seven invisible slicer headers in one public report).
 - **Fixed: `vqs restyle` left bright panels in dark mode** when a background (also a slicer's or table's own), or a large shape or button, took a colour from the theme's chart colours (a pink gauge panel, a yellow page-wide button). They get a dark tint of that colour now.

@@ -127,6 +127,13 @@ def custom_theme(report: Path) -> dict[str, Any]:
             or _load(resources / "SharedResources" / "BuiltInThemes" / f"{name.removesuffix('.json')}.json"))
 
 
+def base_theme(report: Path) -> dict[str, Any]:
+    """The theme below the report's own one, if somebody made it; {} for one of Microsoft's."""
+    for file in sorted((report / "StaticResources" / "SharedResources" / "BaseThemes").glob("*.json"))[:1]:
+        return {} if re.match(r"CY\d|Fluent2", file.name) else _load(file)
+    return {}
+
+
 def tokens(report: str | Path) -> dict[str, Any]:
     """background, foreground, secondary text and chart colours in effect for a report."""
     report = Path(report)
@@ -138,16 +145,30 @@ def tokens(report: str | Path) -> dict[str, Any]:
         "foregroundNeutralTertiary": "#B3B0AD", "secondaryBackground": "#F5F5F5", "shapeStroke": "#D1D1D1",
         **dict(zip(("minimum", "center", "maximum"), _DEFAULT_SCALE["Fluent2" if fluent else ""])),
         "background": "#FFFFFF", "foreground": "#252423", "foregroundNeutralSecondary": "#605E5C",
-        "dataColors": list(_DEFAULT_SERIES)}
+        "dataColors": list(_DEFAULT_SERIES), "panels": {}}
     bases = sorted((report / "StaticResources" / "SharedResources" / "BaseThemes").glob("*.json"))
     for doc in (*(_load(b) for b in bases[:1]), custom_theme(report)):
-        for key in [k for k in out if k not in ("dataColors", "fluent")]:
+        for key in [k for k in out if k not in ("dataColors", "fluent", "panels")]:
             if isinstance(doc.get(key), str) and _HEX.fullmatch(doc[key]):
                 out[key] = doc[key][:7].upper()
         series = doc.get("dataColors")
         if isinstance(series, list) and series and all(isinstance(c, str) and _HEX.fullmatch(c) for c in series):
             out["dataColors"] = [c[:7].upper() for c in series]
+    for doc in (base_theme(report), custom_theme(report)):
+        for kind, entries in theme_groups(doc, "background"):
+            if colour := next((c for e in entries if (c := resolve(e.get("color"), out))), None):
+                out["panels"][kind] = colour
     return out
+
+
+def theme_groups(theme: dict[str, Any], *names: str):
+    """(visual type, entries) of these style groups in a theme file; "*" is every type. Wrong shapes are skipped."""
+    styles = theme.get("visualStyles")
+    for kind, presets in styles.items() if isinstance(styles, dict) else ():
+        groups = presets.get("*") if isinstance(presets, dict) else None
+        for name in names:
+            if isinstance(groups, dict) and isinstance(found := groups.get(name), list):
+                yield kind, [e for e in found if isinstance(e, dict)]
 
 
 def shade(color: str, percent: Any) -> str:
@@ -428,7 +449,9 @@ def _surface(doc: dict[str, Any], theme: dict[str, Any]) -> tuple[bool, str | No
     chrome = _entry(visual.get("visualContainerObjects"), "background")
     if not _covers(chrome, kind not in _SEE_THROUGH, "transparency"):
         return False, None
-    return True, resolve(chrome["color"], theme) if "color" in chrome else theme["background"]
+    panels = theme.get("panels", {})
+    return True, resolve(chrome["color"], theme) if "color" in chrome else (
+        panels.get(kind) or panels.get("*") or theme["background"])
 
 
 def page_fill(page: dict[str, Any]) -> Any:

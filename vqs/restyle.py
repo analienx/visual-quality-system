@@ -196,7 +196,7 @@ def _keep_meaning(cand_report: Path, changes: list[dict[str, Any]], palette: dic
     found = inventory(cand_report)
     kpis = {(c["file"], c["pointer"]): str(c["old"]).strip("'").upper() for c in changes
             if c.get("role") == "foreground" and "card" in str(c.get("visualType", "")).casefold()
-            and c["pointer"].startswith("/visual/objects/labels/")}
+            and c["pointer"].startswith(("/visual/objects/labels/", "/visual/objects/value/"))}
     share = Counter(kpis.values())
     cards = sum("card" in str((v.get("visual") or {}).get("visualType", "")).casefold()  # with or without a colour
                 for v in read_report_files(cand_report)["visuals"].values())

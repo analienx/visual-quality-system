@@ -281,3 +281,16 @@ def test_moved_names_the_smallest_visual_around_a_difference(tmp_path):
     assert look._moved(plain, _shot(tmp_path / "e.png", (60, 60, 20, 10, 240)), (800, 400), boxes) == []  # too faint to see
     assert look._moved(plain, _shot(tmp_path / "f.png", (2, 2, 20, 10, 0)), (800, 400), boxes) == ["panel"]
     assert look._moved(plain, plain, (800, 300), boxes) is None  # the page was not found in the window
+
+
+def test_a_model_next_to_a_report_with_an_online_model_is_not_its_model(report, tmp_path):
+    link = {"version": "4.0", "datasetReference": {"byConnection": {"connectionString": "semanticmodelid=x"}}}
+    copy = tmp_path / "copy" / "R.Report"
+    shutil.copytree(report, copy)
+    model = str(report.parent / "R.SemanticModel" / "definition")
+    assert reach.reach(report, model, copy, None)["every"]  # its own model is missing in the copy
+    for folder in (report, copy):
+        (folder / "definition.pbir").write_text(json.dumps(link), encoding="utf-8")
+    assert reach.reach(report, model, copy, None) is None
+    (copy / "definition.pbir").write_text("[]", encoding="utf-8")
+    assert reach.reach(report, model, copy, None)["every"]
