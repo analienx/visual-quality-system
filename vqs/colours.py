@@ -627,6 +627,8 @@ def page_text(page: dict[str, Any], docs: dict[str, dict[str, Any]], theme: dict
             entries, fills = ([e if isinstance(e, dict) and isinstance(e.get("properties"), dict) else {"properties": {}}
                                for e in found] if isinstance(found := groups.get(g), list) else []
                               for g in (group, back_group or group))
+            if back_group:  # a card's own fill can be switched off
+                fills = [f for f in fills if _covers({**_entry(groups, back_group), **f["properties"]}, True, "transparency")]
             if any(_literal(e["properties"], "show") == "false" and not e.get("selector") for e in entries):
                 return
             for i, entry in enumerate(entries):
@@ -658,11 +660,14 @@ def page_text(page: dict[str, Any], docs: dict[str, dict[str, Any]], theme: dict
             if _literal(own, "show") == "false":
                 return
             styles, found = theme["styles"], [i for i, e in enumerate(entries) if isinstance(e, dict) and isinstance(
-                e.get("properties"), dict) and e.get("selector") in (None, {"id": "default"})]
+                e.get("properties"), dict) and e.get("selector") in ([{"id": "default"}] if kind == "cardVisual" and root == "objects"
+                                                                     else (None, {"id": "default"}))]  # a new card ignores the others
             ink = styles.get((kind, group, text)) or styles.get(("*", group, text)) or theme[
                 "foregroundNeutralSecondary" if _QUIET & {group, text} else "foreground"]
             ground = (resolve(own[back], theme) if back in own else styles.get((kind, group, back))
                       or styles.get(("*", group, back))) if back else None
+            if kind == "cardVisual" and root == "objects" and _covers(fill := _entry(holder, "fillCustom"), True, "transparency"):
+                ground = resolve(fill.get("fillColor"), theme)
             if ground or behind or pictured:
                 yield name, ("visual", root, group, found[-1] if found else len(entries), "properties", text), ink, ground or behind
 

@@ -828,6 +828,10 @@ def render_text(result: dict[str, Any], most: int = 12) -> str:
     if notes := meaning.get("notes"):
         lines.append("Also changed:")
         part(notes, meaning["notes_total"])
+    if result.get("model"):
+        lines.append(f"Data model {result['model']}")
+    if stale := result.get("unmatched_waivers"):
+        lines.append(f"Accepted findings that match nothing here: {stale if isinstance(stale, int) else len(stale)}")
     return "\n".join(lines)
 
 

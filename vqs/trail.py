@@ -622,14 +622,21 @@ def behind_pages(view: Any, model_dir: str | Path | None, project: Path, most: i
     graph = _Graph({**model["kpis"], **view.dax}, model)
     visuals = [v for rows in view.rows.values() for v in rows]
     own = {graph.tables[t.casefold()] for v in visuals for f in v["fields"] if f["kind"] != "Measure" and (t := f["table"]).casefold() in graph.tables}
-    used = {t for t in graph.below([n for v in visuals for n in view.measures(v)], own)["table"]} | own
-    odd, plain = [], []
+    names = [n for v in visuals for n in view.measures(v)]
+    base, used = set(graph.below(names)["table"]), set(graph.below(names, own)["table"]) | own
+    for table in sorted(used):  # a table in between can leave rows out, and its relationship can be switched off
+        for goal in (base - {table}, used - {table}):
+            used = used | {graph.tables[end[0].casefold()] for link in graph.path(table, goal) or [] for end in link[:2]}
+    odd, plain, unread = [], [], []
     for table in sorted(used):
         entry = model["tables"][table]
         queries = [_with_queries(model, part) for part in entry["parts"]]
         text = "\n".join(queries)
         if entry["how"] == "calculated" or entry["items"]:
             facts = []
+        elif not queries or entry["how"] in ("entity", "directLake"):
+            unread.append(table)
+            continue
         else:
             facts = _left_out(queries) + [said for pattern, said in _UNUSUAL if re.search(pattern, text)]
             facts += ["values typed into the report"] if any(k in text for k, label in _ORIGINS if label == "values typed into the report") else []
@@ -638,9 +645,11 @@ def behind_pages(view: Any, model_dir: str | Path | None, project: Path, most: i
     lines += [f"  and {len(odd) - most} more tables with such steps"] if len(odd) > most else []
     if plain:
         lines.append(f"  no such steps found: {', '.join(t for t, _ in plain[:most])}" + (f" and {len(plain) - most} more" if len(plain) > most else ""))
+    if unread:
+        lines.append(f"  no query in the files, so rows may be left out at the source: {', '.join(unread[:most])}" + (f" and {len(unread) - most} more" if len(unread) > most else ""))
     lines = ["DATA QUERIES (rows left out or changed before they reach the report)", *lines] if lines else []
     links = _links(graph, used, used)[1:]
-    lines += [*links[:most], *([f"  and {len(links) - most} more"] if len(links) > most else [])]
+    lines += [*links[:most + 1], *([f"  and {len(links) - most - 1} more"] if len(links) > most + 1 else [])]
     if groups := sorted(t for t, e in model["tables"].items() if e["items"]):
         lines.append(f"CALCULATION GROUPS (each can change every formula): {', '.join(groups[:10])}")
     if roles := sorted(model["roles"].keys() | model["unseen"].keys()):

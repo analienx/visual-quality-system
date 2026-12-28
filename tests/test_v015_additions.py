@@ -112,6 +112,54 @@ def test_a_colour_for_a_new_card_is_no_changed_selection():
     assert _selector_fingerprint(new) == _selector_fingerprint({}) != _selector_fingerprint(data)
 
 
+@pytest.mark.parametrize("switch", [None, "false"])
+def test_a_new_card_on_its_own_dark_fill_gets_a_colour_it_obeys(tmp_path, monkeypatch, switch):
+    fill = [{"properties": {"show": _lit(switch)}}] if switch else []
+    card = {"visual": {"objects": {"value": [{"properties": {"show": _lit("true")}}],
+                                   "fillCustom": [*fill, {"properties": {"fillColor": _slot(2)}, "selector": {"id": "default"}}]}}}
+    built = _page(tmp_path / "a", {"background": [{"properties": {"color": _fill("#FFFFFF"), "transparency": _lit("0D")}}]}, ("k", "cardVisual", 1, card))
+    file = next(f for f in (built / "StaticResources").rglob("*.json") if "dataColors" in f.read_text(encoding="utf-8"))
+    file.write_text(json.dumps({**json.loads(file.read_text(encoding="utf-8")), "dataColors": ["#8FB4FF", "#FFB27F", "#7FE4A7"]}), encoding="utf-8")  # easy to read before
+    copy = _restyle(built, tmp_path / "out", monkeypatch, "--brand", "#0D1B4C", mode="light")
+    ink, ground = next(both for (_, _, path), both in colours.report_text(copy, unset=True).items() if path[2] == "value")
+    assert contrast_ratio(ink, ground) >= 4.5 and (ground != "#FFFFFF") is (switch is None), (ink, ground)
+    first, *more = _doc(copy, "k")["visual"]["objects"]["value"]
+    assert "fontColor" not in first["properties"] and all(e["selector"] == {"id": "default"} for e in more)
+    assert bool(more) is (switch is None)
+
+
+def test_a_dark_bar_on_a_white_visual_turns_light_on_a_dark_one(tmp_path, monkeypatch):
+    bar = {"visual": {"visualContainerObjects": {"background": [{"properties": {"show": _lit("true"), "color": _fill("#FFFFFF")}}]},
+                      "objects": {"dataPoint": [{"properties": {"fill": _slot(0, -0.8)}}]}}}
+    copy = _restyle(_page(tmp_path / "a", {}, ("b", "barChart", 1, bar)), tmp_path / "out", monkeypatch, "--palette", "petrol-gold", mode="dark")
+    theme, doc = colours.tokens(copy), _doc(copy, "b")
+    shown = colours.resolve(doc["visual"]["objects"]["dataPoint"][0]["properties"]["fill"], theme)
+    assert colours.lightness(shown) > 0.6 and contrast_ratio(shown, theme["background"]) >= 4.5, shown
+
+
+def test_an_empty_folder_of_the_user_survives_a_failed_copy(tmp_path, monkeypatch):
+    from vqs import restyle
+
+    def half(source, palette, mode, out, *args, **more):
+        (out / "half").mkdir(parents=True)
+        raise ValueError("no")
+
+    monkeypatch.setattr(restyle, "restyle", half)
+    (mine := tmp_path / "mine").mkdir()
+    for out, stays in ((mine, True), (tmp_path / "new", False)):
+        with pytest.raises(ValueError, match="no"):
+            restyle.request(tmp_path / "R.Report", brand="#0B5FFF", mode="light", out=out)
+        assert out.exists() is stays and not (stays and any(out.iterdir()))
+
+
+def test_a_short_gate_answer_says_what_was_not_checked():
+    from vqs.gate import render_text as short
+
+    text = short({"verdict": "pass", "counts": {"new": 0}, "model": "not checked: online", "unmatched_waivers": 2})
+    assert "Data model not checked: online" in text and "match nothing here: 2" in text
+    assert short({"verdict": "pass", "counts": {"new": 0}, "unmatched_waivers": 0}) == "PASS: 0 new problems"
+
+
 def test_a_new_card_gets_the_colour_in_its_own_default_state():
     from vqs.restyle import _make_room
 
@@ -256,6 +304,32 @@ def test_a_damaged_model_is_named_and_does_not_stop_the_question(report):  # noq
     assert isinstance(behind_pages(View(), broken, report.parent), list)
 
 
+def test_what_lies_between_two_tables_is_told(tmp_path):
+    from vqs.trail import behind_pages
+
+    class View:
+        dax, rows = {"Total": "SUM(Sales[Amount])"}, {"p": [{"fields": [{"kind": "Column", "table": "Category"}]}]}
+
+        @staticmethod
+        def measures(visual):
+            return ["Total"]
+
+    def table(name, source, *columns):
+        return {"name": name, "columns": [{"name": c} for c in columns], **({"partitions": [{"name": name, "source": source}]} if source else {})}
+
+    rows = 'let S = Sql.Database("a", "b"), F = Table.SelectRows(S, each [Active] = true) in F'
+    model = {"tables": [table("Category", None, "Id", "Name"), table("Product", {"type": "m", "expression": rows}, "Id", "Cat"),
+                        table("Sales", {"type": "entity", "entityName": "Sales"}, "Product", "Amount"), table("Other", None, "X")],
+             "relationships": [{"name": "a", "fromTable": "Product", "fromColumn": "Cat", "toTable": "Category", "toColumn": "Id", "isActive": False},
+                               {"name": "b", "fromTable": "Sales", "fromColumn": "Product", "toTable": "Product", "toColumn": "Id"}]}
+    (tmp_path / "model.bim").write_text(json.dumps({"model": model}), encoding="utf-8")
+    text = "\n".join(lines := behind_pages(View(), tmp_path, tmp_path))
+    assert "Product: the query keeps only rows where [Active] = true" in text and "0 queries" not in text and "Other" not in text
+    assert "no query in the files, so rows may be left out at the source: Category, Sales" in text
+    assert "Product[Cat] → Category[Id], SWITCHED OFF" in text and "Sales[Product] → Product[Id]" in text
+    assert "  and 1 more" in behind_pages(View(), tmp_path, tmp_path, most=1) and not any("more" in line for line in lines)
+
+
 def test_a_pbix_says_how_to_include_its_formulas():
     result = {"verdict": "pass", "report": "Sales.pbix", "pages": 1, "findings": [], "note": "n"}
     assert "Power BI template" in render_text(result) and "Power BI template" not in render_text({**result, "report": "Sales.pbip"})
@@ -268,6 +342,17 @@ def _rows(pair, tmp_path, before, after):  # noqa: F811
     row = {"before": str(_shot(tmp_path / "a.png", *before)), "after": str(_shot(tmp_path / "b.png", *after))}
     look._differences({page: row}, {"before": pair[0], "after": pair[1]}, {page: (800, 400)}, expected(pair))
     return row
+
+
+def test_a_card_in_the_place_of_a_chart_is_not_an_emptied_chart(pair, tmp_path):  # noqa: F811
+    bars, few = [(10 + 20 * i, 30, 10, 60, 40) for i in range(4)], [(10, 30, 6, 3, 40)]
+    file = next(f for f in pair[0].rglob("visual.json") if "Sales by kind" in f.read_text(encoding="utf-8"))
+    was = file.read_text(encoding="utf-8")
+    assert '"barChart"' in was
+    file.write_text(was.replace('"barChart"', '"tableEx"'), encoding="utf-8")
+    assert "nearly_empty_now" not in _rows(pair, tmp_path, bars, few)
+    file.unlink()
+    assert "nearly_empty_now" not in _rows(pair, tmp_path, bars, few)
 
 
 def test_a_chart_that_lost_its_bars_is_named(pair, tmp_path):  # noqa: F811

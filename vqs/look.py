@@ -155,7 +155,9 @@ def _differences(rows: dict[str, dict[str, Any]], reports: dict[str, Path], canv
             row["looks_different"] = "not compared: the pictures differ in size or show the whole window"
             continue
         place = dict(boxes)
-        data = {v: place[v] for v in moved if v in here and _facts(here[v])["fields"] and "slicer" not in str(here[v]["visual"].get("visualType")).casefold()}
+        data = {v: place[v] for v in moved if v in here and v in earlier and _facts(here[v])["fields"]
+                and "slicer" not in (kind := str(here[v]["visual"].get("visualType")).casefold())
+                and kind == str((earlier[v].get("visual") or {}).get("visualType")).casefold()}  # another kind of visual may well be emptier
         was_drawn, now_drawn = (_drawn(Path(row[side]), canvases[page], data) for side in ("before", "after"))
         if empty := [labels[v] for v in data if v in now_drawn and was_drawn.get(v, 0) >= 0.02 and now_drawn[v] < _EMPTIED * was_drawn[v]]:
             row["nearly_empty_now"] = empty

@@ -381,8 +381,8 @@ def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any],
             if (percent or slot < 2) and isinstance(percent, (int, float)) and "FillRule" not in path:
                 own = colours._surface(doc, theme)[1] if "dataPoint" in path else None
                 was_ground = (slot == 0) == was_light and not (  # white text was never on a white page, nor a white
-                    _is_text(path) and abs(percent) <= 0.2       # bar that stood out on its visual's own colour
-                    or own and contrast_ratio(was, own) >= _DATA_CONTRAST)
+                    abs(percent) <= 0.2 and (_is_text(path)      # bar that stood out on its visual's own colour
+                                             or bool(own) and contrast_ratio(was, own) >= _DATA_CONTRAST))
                 base = colours.slot_colour(slot, now) if slot > 1 else ground if was_ground else ink
                 to_ground = (percent > 0) == was_light if slot > 1 else not was_ground
                 put(copy, path, _readable_on(colours.mix(base, ground if to_ground else ink, min(abs(percent), 0.7)),
@@ -857,12 +857,14 @@ def request(report: str | Path, *, palette: str | None = None, brand: str | None
     colours, mode, label, adjusted, notes = resolve_palette(palette, brand, mode, style)
     out = Path(out) if out is not None else default_out()
     if not is_pbix(report):
-        ours = not out.exists() or not any(out.iterdir())
+        there, ours = out.exists(), not out.exists() or not any(out.iterdir())
         try:
             return restyle(report, colours, mode, out, label, adjusted=adjusted, notes=notes)
         except Exception:
             if ours:
                 shutil.rmtree(out, ignore_errors=True)  # a half-finished copy looks like a good one
+                if there:
+                    out.mkdir(exist_ok=True)  # the empty folder was the user's
             raise
     kind = Path(report).suffix.lower()
     if is_pbix(out) and out.suffix.lower() != kind:
