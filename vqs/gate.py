@@ -796,6 +796,31 @@ def compact(result: dict[str, Any], limit: int = 50) -> dict[str, Any]:
     return out
 
 
+def render_text(result: dict[str, Any], most: int = 12) -> str:
+    """The same in a few lines; expects the result of `compact`."""
+    if result["verdict"] not in ("pass", "fail"):
+        return f"BLOCKED, not a pass: {result.get('reason') or 'could not be checked'}"
+    meaning, lines = result.get("meaning") or {}, []
+
+    def part(rows: list[str], total: int) -> None:
+        lines.extend(f"- {row}" for row in rows[:most])
+        if total > most:
+            lines.append(f"- and {total - most} more: --format json lists them")
+
+    count = int((result.get("counts") or {}).get("new", len(result.get("new", []))))
+    lines.append(f"{'PASS' if result['verdict'] == 'pass' else 'FAIL'}: {count} new problem{'s' * (count != 1)}")
+    part([f"{item['check']}: {item['message']} (decision_id {item['decision_id']})" if item.get("decision_id")
+          else f"{item['check']}: {item['message']}" for item in result.get("new", [])], count)
+    if formulas := meaning.get("formulas"):
+        lines.append("Changed formulas, tell the person:")
+        part([f"{row['formula']}: {row['was']} -> {row['now']}; seen in {', '.join(row['shown_on']) or 'no visual'}" for row in formulas],
+             meaning["formulas_total"])
+    if notes := meaning.get("notes"):
+        lines.append("Also changed:")
+        part(notes, meaning["notes_total"])
+    return "\n".join(lines)
+
+
 def _waived_subjects(evaluated: dict[str, Any], waived: list[str],
                      source: str | None,
                      ) -> dict[str, str]:

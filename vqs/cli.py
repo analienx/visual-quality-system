@@ -96,7 +96,7 @@ def _gate(args) -> int:
     compact = gate.compact(result)
     if emitted:
         compact["baseline_written"] = str(args.emit_baseline)
-    print(json.dumps(compact, indent=2, ensure_ascii=False))
+    print(gate.render_text(compact) if args.format == "text" else json.dumps(compact, indent=2, ensure_ascii=False))
     code = {"pass": 0, "fail": 1}.get(result["verdict"], 2)
     # Capturing a baseline is its own operation, not a comparison: with
     # no --baseline to compare against, `compare` calls every existing
@@ -351,6 +351,7 @@ def _main(argv: list[str] | None = None) -> int:
                           help="Print ::error workflow annotations for new findings")
     gate_cmd.add_argument("--emit-baseline", type=Path, default=None,
                           help="Write the head findings as a reusable baseline JSON")
+    gate_cmd.add_argument("--format", choices=("json", "text"), default="json", help="text: a few lines")
     gate_cmd.add_argument("--out", type=Path, default=None,
                           help="Write the full gate result JSON")
     look_cmd = commands.add_parser(
@@ -483,11 +484,12 @@ def _main(argv: list[str] | None = None) -> int:
         from vqs.look import look
 
         try:
-            print(json.dumps(look(args.report, args.baseline, args.out, args.page), indent=2, ensure_ascii=False))
+            result = look(args.report, args.baseline, args.out, args.page)
+            print(json.dumps(result, indent=2, ensure_ascii=False))
         except (OSError, RuntimeError, ValueError, KeyError, TypeError) as exc:
             print(f"blocked: {exc}")
             return 2
-        return 0
+        return int(result["verdict"] != "pass")
     return _mcp()
 
 

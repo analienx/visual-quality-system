@@ -28,6 +28,14 @@ _LABELS = (("referenceLabelTitle", "titleFontColor", None), ("referenceLabelValu
            ("categoryLabels", "categoryLabelFontColor", None), ("dataLabels", "dataLabelFontColor", None),
            ("levelHeader", "levelTitleFontColor", None), ("levelHeader", "levelSubtitleFontColor", None),
            ("keyInfluencersVisual", "primaryFontColor", None), ("keyInfluencersVisual", "secondaryFontColor", None))
+# Text that takes its colour from the theme when the report sets none: {kind of visual: (group, text colour, colour behind it)}.
+_AXES = (("categoryAxis", "labelColor", None), ("valueAxis", "labelColor", None), ("legend", "labelColor", None))
+_UNSET = {"slicer": (("header", "fontColor", "background"), ("items", "fontColor", "background")),
+          "card": (("labels", "color", None), ("categoryLabels", "color", None)),
+          "cardVisual": (("value", "fontColor", None), ("label", "fontColor", None)),
+          "chart": (("title", "fontColor", "background"), *_AXES), "round": (("title", "fontColor", "background"), _AXES[2])}
+_INHERITED = tuple(dict.fromkeys((g, p) for rows in _UNSET.values() for g, text, back in rows for p in (text, back) if p))
+_QUIET = {"labelColor", "categoryLabels"}  # drawn in the theme's secondary text colour
 _TABLE_GROUPS = {"columnHeaders": ("fontColor", "backColor"), "rowHeaders": ("fontColor", "backColor"),
                  "total": ("fontColor", "backColor"), "rowTotal": ("fontColor", "backColor"),
                  "columnTotal": ("fontColor", "backColor"), "subTotals": ("fontColor", "backColor")}
@@ -154,10 +162,10 @@ def tokens(report: str | Path) -> dict[str, Any]:
         "foregroundNeutralTertiary": "#B3B0AD", "secondaryBackground": "#F5F5F5", "shapeStroke": "#D1D1D1",
         **dict(zip(("minimum", "center", "maximum"), _DEFAULT_SCALE["Fluent2" if fluent else ""])),
         "background": "#FFFFFF", "foreground": "#252423", "foregroundNeutralSecondary": "#605E5C",
-        "dataColors": list(_DEFAULT_SERIES), "panels": {}, "margin": "#FFFFFF"}
+        "dataColors": list(_DEFAULT_SERIES), "panels": {}, "styles": {}, "margin": "#FFFFFF"}
     file = _base_file(report)
     for doc in (_load(file) if file else {}, custom_theme(report)):
-        for key in [k for k in out if k not in ("dataColors", "fluent", "panels", "margin")]:
+        for key in [k for k in out if k not in ("dataColors", "fluent", "panels", "styles", "margin")]:
             if isinstance(doc.get(key), str) and _HEX.fullmatch(doc[key]):
                 out[key] = doc[key][:7].upper()
         series = doc.get("dataColors")
@@ -171,6 +179,10 @@ def tokens(report: str | Path) -> dict[str, Any]:
                 out["panels"][kind] = colour
             elif any(e.get("show") is True for e in entries) and out["panels"].get(kind, "") is None:
                 del out["panels"][kind]  # switched on again above the base theme, in the general colour
+        for group, prop in _INHERITED:
+            for kind, entries in theme_groups(doc, group):
+                if colour := next((c for e in entries if e.get("$id") in (None, "default") and (c := resolve(e.get(prop), out))), None):
+                    out["styles"][kind, group, prop] = colour
         for kind, entries in theme_groups(doc, "outspace"):  # what shines through a see-through page
             if kind == "page" and (colour := next((c for e in entries if (c := resolve(e.get("color"), out))), None)):
                 out["margin"] = colour
@@ -434,17 +446,19 @@ def _covers(props: dict[str, Any], default: bool, *names: str) -> bool:
         return True
 
 
-def _box(doc: dict[str, Any], docs: dict[str, dict[str, Any]]) -> tuple[float, float, float, float, float] | None:
+def _box(doc: dict[str, Any], docs: dict[str, dict[str, Any]]) -> tuple[float, float, float, float, tuple[float, ...]] | None:
+    """Left, top, width, height and the place in the stack: a group's own place counts before that of what is in it."""
     x = y = 0.0
-    here, seen = doc, 0
+    here, seen, z = doc, 0, ()
     own = doc.get("position")
     if not isinstance(own, dict):
         return None
     try:
         while isinstance(here, dict) and seen < 20:
             x, y = x + float(here["position"]["x"]), y + float(here["position"]["y"])
+            z = (float(here["position"].get("z", 0)), *z)
             here, seen = docs.get(here.get("parentGroupName")), seen + 1
-        return x, y, float(own["width"]), float(own["height"]), float(own.get("z", 0))
+        return x, y, float(own["width"]), float(own["height"]), z
     except (KeyError, TypeError, ValueError):
         return None
 
@@ -547,9 +561,34 @@ def _paper(page: dict[str, Any], theme: dict[str, Any]) -> str | None:
     return seen
 
 
-def page_text(page: dict[str, Any], docs: dict[str, dict[str, Any]], theme: dict[str, Any], unknown: bool = False):
+def _unset(kind: str) -> tuple[tuple[str, str, str | None], ...]:
+    """The text groups of a visual that are drawn in a theme colour when the report sets none."""
+    if kind in _UNSET:
+        return _UNSET[kind]
+    return _UNSET["round"] if kind in ("pieChart", "donutChart") else _UNSET["chart"] if kind.endswith("Chart") else ()
+
+
+def _bar_colour(visual: dict[str, Any], theme: dict[str, Any]) -> str | None:
+    """The one colour of all bars of a chart, or None when they differ or a rule sets it."""
+    state = visual["query"].get("queryState") if isinstance(visual.get("query"), dict) else None
+    roles = {r: len(p) for r, s in state.items() if isinstance(s, dict) and isinstance(p := s.get("projections"), list)
+             } if isinstance(state, dict) else {}
+    if roles.get("Series") or roles.get("Y", 0) != 1 or roles.get("Y2"):
+        return None
+    objects = visual.get("objects")
+    points = objects.get("dataPoint") if isinstance(objects, dict) else None
+    fills = [e["properties"]["fill"] for e in points if isinstance(e, dict) and isinstance(e.get("properties"), dict)
+             and "fill" in e["properties"]] if isinstance(points, list) else []
+    if any(isinstance(e, dict) and e.get("selector") for e in points or [] if isinstance(points, list)):
+        return None
+    return resolve(fills[-1], theme) if fills else theme["dataColors"][0]
+
+
+def page_text(page: dict[str, Any], docs: dict[str, dict[str, Any]], theme: dict[str, Any], unknown: bool = False,
+              unset: bool = False):
     """(visual, path to the colour, text colour, background colour) where both are known and one was chosen by hand.
-    With `unknown` also text on a picture; its background colour is None."""
+    With `unknown` also text on a picture; its background colour is None. With `unset` also text without a colour of
+    its own; its path is where such a colour would go."""
     paper = _paper(page, theme)
     boxes, hidden = {name: _box(doc, docs) for name, doc in docs.items()}, {n for n, d in docs.items() if _hidden(d, docs)}
     for name, doc in docs.items():
@@ -594,6 +633,26 @@ def page_text(page: dict[str, Any], docs: dict[str, dict[str, Any]], theme: dict
                 if ink and (ground or pictured and text in entry["properties"]):
                     yield name, ("visual", root, group, i, "properties", text), ink, ground
 
+        def inherited(kind: str, group: str, text: str, back: str | None, name=name, visual=visual, behind=behind,
+                      pictured=pictured):
+            """The row of a text group whose colour comes from the theme."""
+            root = "visualContainerObjects" if group == "title" else "objects"
+            holder = visual.get(root)
+            entries = holder.get(group, []) if isinstance(holder, dict) else []
+            if not isinstance(entries, list) or any(isinstance(e, dict) and text in (e.get("properties") or {}) for e in entries):
+                return
+            own = _entry(holder, group)
+            if _literal(own, "show") == "false":
+                return
+            styles, found = theme["styles"], [i for i, e in enumerate(entries) if isinstance(e, dict) and isinstance(
+                e.get("properties"), dict) and e.get("selector") in (None, {"id": "default"})]
+            ink = styles.get((kind, group, text)) or styles.get(("*", group, text)) or theme[
+                "foregroundNeutralSecondary" if _QUIET & {group, text} else "foreground"]
+            ground = (resolve(own[back], theme) if back in own else styles.get((kind, group, back))
+                      or styles.get(("*", group, back))) if back else None
+            if ground or behind or pictured:
+                yield name, ("visual", root, group, found[-1] if found else len(entries), "properties", text), ink, ground or behind
+
         kind = str(visual.get("visualType", ""))
         rows = [*pairs(chrome, "visualContainerObjects", "title", "fontColor", "background"),
                 *pairs(chrome, "visualContainerObjects", "subTitle", "fontColor")]
@@ -610,6 +669,12 @@ def page_text(page: dict[str, Any], docs: dict[str, dict[str, Any]], theme: dict
             rows += [r for g, p, back in _LABELS for r in pairs(objects, "objects", g, p, back)]
             if kind in ("lineChart", "areaChart", "stackedAreaChart"):  # elsewhere labels can sit inside a bar
                 rows += pairs(objects, "objects", "labels", "color")
+            elif kind.endswith(("barChart", "columnChart", "BarChart", "ColumnChart")):
+                place = (_literal(_entry(objects, "labels"), "labelPosition") or "").strip("'")
+                if place.startswith("Outside"):
+                    rows += pairs(objects, "objects", "labels", "color")
+                elif place.startswith("Inside") and (bar := _bar_colour(visual, theme)):
+                    rows += pairs(objects, "objects", "labels", "color", behind=bar, pictured=False)
             if "card" in kind.casefold():
                 rows += [r for g, p in (("labels", "color"), ("categoryLabels", "color"), ("value", "fontColor"),
                                         ("label", "fontColor"))
@@ -617,6 +682,8 @@ def page_text(page: dict[str, Any], docs: dict[str, dict[str, Any]], theme: dict
         if "background" in _entry(chrome, "visualTooltip"):
             rows += [r for n in ("titleFontColor", "valueFontColor")
                      for r in pairs(chrome, "visualContainerObjects", "visualTooltip", n, "background")]
+        if unset:
+            rows += [r for g, text, back in _unset(kind) for r in inherited(kind, g, text, back)]
         yield from rows
         if kind == "textbox" and (behind or pictured):
             general = objects.get("general") if isinstance(objects, dict) else None
@@ -626,7 +693,7 @@ def page_text(page: dict[str, Any], docs: dict[str, dict[str, Any]], theme: dict
                     runs = paragraph.get("textRuns") if isinstance(paragraph, dict) else None
                     for k, run in enumerate(runs if isinstance(runs, list) else []):
                         style = run.get("textStyle", {}) if isinstance(run, dict) else None
-                        if not isinstance(style, dict) or pictured and "color" not in style:
+                        if not isinstance(style, dict) or pictured and "color" not in style and not unset:
                             continue
                         ink = resolve(style["color"], theme) if "color" in style else theme["foreground"]
                         if ink:
@@ -634,22 +701,23 @@ def page_text(page: dict[str, Any], docs: dict[str, dict[str, Any]], theme: dict
                                          "textStyle", "color"), ink, behind
 
 
-def text_on_pictures(report: Path) -> dict[tuple, str]:
-    """{(page, visual, path): text colour} of the hand-coloured text on a page picture or on an image."""
+def text_on_pictures(report: Path, unset: bool = False) -> dict[tuple, str]:
+    """{(page, visual, path): text colour} of the hand-coloured text on a page picture or on an image; with `unset`
+    also of the text in the theme's colours."""
     theme, out = tokens(report), {}
     for folder in sorted((report / "definition" / "pages").glob("*")):
         docs = {f.parent.name: _load(f) for f in sorted(folder.glob("visuals/*/visual.json"))}
-        for name, path, ink, ground in page_text(_load(folder / "page.json"), docs, theme, unknown=True):
+        for name, path, ink, ground in page_text(_load(folder / "page.json"), docs, theme, unknown=True, unset=unset):
             if ground is None:
                 out[(folder.name, name, path)] = ink
     return out
 
 
-def report_text(report: Path) -> dict[tuple, tuple[str, str]]:
+def report_text(report: Path, unset: bool = False) -> dict[tuple, tuple[str, str]]:
     """{(page, visual, path): (text colour, background colour)} for a whole report."""
     theme, out = tokens(report), {}
     for folder in sorted((report / "definition" / "pages").glob("*")):
         docs = {f.parent.name: _load(f) for f in sorted(folder.glob("visuals/*/visual.json"))}
-        for name, path, ink, ground in page_text(_load(folder / "page.json"), docs, theme):
+        for name, path, ink, ground in page_text(_load(folder / "page.json"), docs, theme, unset=unset):
             out[(folder.name, name, path)] = (ink, ground)
     return out

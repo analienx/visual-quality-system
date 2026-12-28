@@ -332,6 +332,8 @@ def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any],
     def put(file: Path, path: tuple, color: str, whole: bool = False) -> None:
         nonlocal count
         doc = docs.setdefault(file, _read_json(file))
+        if file.name == "visual.json" and path[4:5] == ("properties",):
+            _make_room(doc["visual"], *path[1:4])
         holder = doc
         for step in path[:-1]:
             holder = holder.setdefault(step, {}) if step == "textStyle" else holder[step]
@@ -383,6 +385,10 @@ def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any],
                 to_ground = (percent > 0) == was_light if slot > 1 else not was_ground
                 put(copy, path, _readable_on(colours.mix(base, ground if to_ground else ink, min(abs(percent), 0.7)),
                                              [ground], mode, need - 0.05))
+        if flipped and mode != "light":
+            for path, was in _leaf_colours(doc):
+                if path[-2:] == ("Literal", "Value") and colours.lightness(was) <= 0.35 and _is_panel(doc, path):
+                    put(copy, path[:-2], was)  # so does a dark panel in a colour of its own; its text follows below
         visual, bar = doc.get("visual"), now["dataColors"][0]
         objects = visual.get("objects", {}) if isinstance(visual, dict) and visual.get("visualType") == "funnel" else None
         if isinstance(objects, dict) and "dataPoint" not in objects and "'color'" not in str(objects.get("labels")) and (
@@ -496,14 +502,15 @@ def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any],
                     put(copy, (*path, "expr"), kept)
     _save(docs)
     docs.clear()
-    still = colours.text_on_pictures(cand_report)  # not the pages whose picture made room for the new colour
-    for (page, visual, path), ink_before in colours.text_on_pictures(report_dir).items():
+    # Not the pages whose picture made room for the new colour.
+    still = colours.text_on_pictures(cand_report, unset=True)
+    for (page, visual, path), ink_before in colours.text_on_pictures(report_dir, unset=True).items():
         if still.get((page, visual, path), ink_before) != ink_before:  # the picture stays as it is, so the text on it does too
             put(cand_report / "definition" / "pages" / page / "visuals" / visual / "visual.json", path, ink_before, whole=True)
     _save(docs)
     docs.clear()
-    before = colours.report_text(report_dir)
-    for key, (text, behind) in colours.report_text(cand_report).items():
+    before = colours.report_text(report_dir, unset=True)
+    for key, (text, behind) in colours.report_text(cand_report, unset=True).items():
         if (ratio := contrast_ratio(text, behind)) >= 4.5 or (key in before and contrast_ratio(*before[key]) <= ratio):
             continue
         hue = [] if colours.is_neutral(text) else [_readable_on(text, [behind], m, 4.5) for m in (mode, against_text)]
@@ -512,6 +519,14 @@ def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any],
         put(cand_report / "definition" / "pages" / page / "visuals" / visual / "visual.json", path, new, whole=True)
     _save(docs)
     return count
+
+
+def _make_room(visual: dict[str, Any], root: str, group: str, index: int) -> None:
+    """The entry a text colour goes into, when the report had none because the theme set the colour."""
+    entries = visual.setdefault(root, {}).setdefault(group, [])
+    if index == len(entries):
+        entries.append({"properties": {}, **({"selector": {"id": "default"}} if visual.get("visualType") == "cardVisual"
+                                             and root == "objects" else {})})
 
 
 def _properties(visual: dict[str, Any], group: str) -> list[dict[str, Any]]:

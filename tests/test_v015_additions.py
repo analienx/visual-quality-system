@@ -1,0 +1,201 @@
+"""Text in theme colours, stacking of groups, labels in bars, the data behind a report, emptied charts, short gate answers."""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from tests.test_check import visual
+from tests.test_independent_review import expected
+from tests.test_reach import _shot, change, number, of, pages, pair, report  # noqa: F401 - the fixtures
+from tests.test_review_findings import _fill, _lit, _page, _restyle, _slot, _words
+from tests.test_trail import add, show
+from vqs import colours, look
+from vqs.check import QUESTION, question, render_text, sheet
+from vqs.cli import main
+from vqs.theme import contrast_ratio
+
+SLICER = {"visual": {"visualContainerObjects": {"background": [{"properties": {"show": _lit("true"), "color": _slot(7)}}]}}}
+DARK = {"visual": {"objects": {"fill": [{"properties": {"fillColor": _fill("#12212E")}, "selector": {"id": "default"}}]}}}
+
+
+def _doc(folder, name):
+    return json.loads(next(f for f in folder.rglob("visual.json") if f.parent.name == name).read_text(encoding="utf-8"))
+
+
+# ---------------------------------------------------------------- text that takes its colour from the theme
+
+def test_a_slicer_header_in_the_themes_colour_is_readable_on_a_coloured_panel(tmp_path, monkeypatch):
+    built = _page(tmp_path / "a", {}, ("choice", "slicer", 1, SLICER))
+    file = next(f for f in (built / "StaticResources").rglob("*.json") if "dataColors" in f.read_text(encoding="utf-8"))
+    file.write_text(json.dumps({**json.loads(file.read_text(encoding="utf-8")), "dataColors": ["#F2E6FF"] * 8}), encoding="utf-8")
+    assert colours.tokens(built)["dataColors"][0] == "#F2E6FF"  # the header was easy to read
+    copy = _restyle(built, tmp_path / "out", monkeypatch, "--palette", "petrol-gold", mode="light")
+    rows = {path[2]: both for (_, _, path), both in colours.report_text(copy, unset=True).items()}
+    assert set(rows) == {"header", "items"} and all(contrast_ratio(*both) >= 4.5 for both in rows.values()), rows
+
+
+def test_text_without_a_colour_keeps_its_old_one_on_a_picture_that_stays(tmp_path, monkeypatch):
+    plain = _words()
+    del plain["visual"]["objects"]["general"][0]["properties"]["paragraphs"][0]["textRuns"][0]["textStyle"]["color"]
+    built = _page(tmp_path / "a", {}, ("photo", "image", 0, {}), ("words", "textbox", 1, plain))
+    before = colours.tokens(built)["foreground"]
+    copy = _restyle(built, tmp_path / "out", monkeypatch, "--palette", "petrol-gold", mode="light")
+    assert set(colours.text_on_pictures(copy, unset=True).values()) == {before}
+    assert colours.text_on_pictures(copy).values()  # written down now
+
+
+def test_a_new_card_gets_the_colour_in_its_own_default_state():
+    from vqs.restyle import _make_room
+
+    card, old = {"visualType": "cardVisual"}, {"visualType": "card"}
+    for doc in (card, old):
+        _make_room(doc, "objects", "value", 0)
+    assert card["objects"]["value"][0]["selector"] == {"id": "default"} and "selector" not in old["objects"]["value"][0]
+
+
+def test_wrongly_shaped_text_groups_do_not_stop_the_reader():
+    theme = {
+        "background": "#FFFFFF", "foreground": "#000000", "foregroundNeutralSecondary": "#444444", "dataColors": ["#118DFF"],
+        "panels": {}, "styles": {}, "margin": "#FFFFFF"}
+    for header in ({}, "x", [None], [{"properties": None}], [3]):
+        doc = {"position": {"x": 0, "y": 0, "z": 0, "width": 100, "height": 100}, "visual": {"visualType": "slicer", "objects": {"header": header}}}
+        list(colours.page_text({}, {"a": doc}, theme, unknown=True, unset=True))
+
+
+# ---------------------------------------------------------------- what lies behind a text
+
+def test_a_groups_place_in_the_stack_counts_before_that_of_what_is_in_it(tmp_path):
+    panel = {"visual": {"objects": {"fill": [{"properties": {"fillColor": _fill("#000000")}}]}}}
+    white = {"visual": {"objects": {"fill": [{"properties": {"fillColor": _fill("#FFFFFF")}}]}}}
+    built = _page(tmp_path / "a", {}, ("low", "shape", 5, white), ("inside", "shape", 0, {**panel, "parentGroupName": "group"}),
+                  ("group", "x", 10, {}), ("words", "textbox", 20, _words("#111111")))
+    file = next(f for f in built.rglob("visual.json") if f.parent.name == "group")
+    doc = json.loads(file.read_text(encoding="utf-8"))
+    del doc["visual"]
+    file.write_text(json.dumps({**doc, "visualGroup": {"displayName": "g", "groupMode": "ScaleMode"}}), encoding="utf-8")
+    assert {ground for (_, name, _), (_, ground) in colours.report_text(built).items() if name == "words"} == {"#000000"}
+
+
+@pytest.mark.parametrize("kind", ["shape", "actionButton"])
+def test_a_dark_panel_in_a_colour_of_its_own_stays_dark(tmp_path, monkeypatch, kind):
+    copy = _restyle(_page(tmp_path / "a", {}, ("panel", kind, 0, DARK)), tmp_path / "out", monkeypatch)
+    fill = colours.resolve(_doc(copy, "panel")["visual"]["objects"]["fill"][0]["properties"]["fillColor"], colours.tokens(copy))
+    assert colours.lightness(fill) <= 0.35
+
+
+def test_a_thin_dark_line_still_turns_light(tmp_path, monkeypatch):
+    line = {**DARK, "position": {"x": 0, "y": 0, "z": 0, "width": 400, "height": 3}}
+    copy = _restyle(_page(tmp_path / "a", {}, ("line", "shape", 0, line)), tmp_path / "out", monkeypatch)
+    fill = colours.resolve(_doc(copy, "line")["visual"]["objects"]["fill"][0]["properties"]["fillColor"], colours.tokens(copy))
+    assert colours.lightness(fill) > 0.5
+
+
+# ---------------------------------------------------------------- numbers of bars
+
+def _bars(place, fill="#101820", **state):
+    labels = {"show": _lit("true"), "color": _fill("#202020"), **({"labelPosition": _lit(f"'{place}'")} if place else {})}
+    return {"visual": {"query": {"queryState": {"Y": {"projections": [{}]}, **state}}, "objects": {
+        "labels": [{"properties": labels}], "dataPoint": [{"properties": {"fill": _fill(fill)}}]}}}
+
+
+@pytest.mark.parametrize(("place", "ground"), [("InsideEnd", "#101820"), ("InsideCenter", "#101820"), ("OutsideEnd", "#FFFFFF"), (None, None), ("Auto", None)])
+def test_numbers_are_judged_against_the_bar_or_the_page_only_when_their_place_is_known(tmp_path, place, ground):
+    built = _page(tmp_path / "a", {}, ("bars", "clusteredBarChart", 0, _bars(place)))
+    grounds = {g for (_, _, path), (_, g) in colours.report_text(built).items() if "labels" in path}
+    assert grounds == ({ground} if ground else set())
+
+
+def test_numbers_inside_bars_of_several_colours_are_not_judged(tmp_path):
+    several = _bars("InsideEnd", Series={"projections": [{}]})
+    ruled = _bars("InsideEnd")
+    ruled["visual"]["objects"]["dataPoint"][0]["selector"] = {"data": [{"dataViewWildcard": {"matchingOption": 1}}]}
+    built = _page(tmp_path / "a", {}, ("several", "barChart", 0, several), ("ruled", "barChart", 1, ruled))
+    assert not [path for _, _, path in colours.report_text(built) if "labels" in path]
+
+
+def test_numbers_inside_dark_bars_are_readable_after_a_restyle(tmp_path, monkeypatch):
+    copy = _restyle(_page(tmp_path / "a", {}, ("bars", "clusteredColumnChart", 0, _bars("InsideEnd"))), tmp_path / "out", monkeypatch)
+    found = [both for (_, _, path), both in colours.report_text(copy).items() if "labels" in path]
+    assert found and all(contrast_ratio(*both) >= 4.5 for both in found)
+
+
+# ---------------------------------------------------------------- the question for an AI
+
+def test_the_sheet_tells_what_the_data_leaves_out(report):  # noqa: F811
+    text = sheet(report)
+    top = text[:text.index("PAGE ")]
+    assert "DATA QUERIES" in top and 'keeps only rows where [Status] <> "Cancelled"' in top
+    assert "Sales[Area] → Region[Name], SWITCHED OFF" in top and "SECURITY ROLES (their readers see less): North" in top
+    assert "secret" not in top and "private" not in top
+
+
+def test_a_long_report_cut_short_keeps_the_data_facts(report):  # noqa: F811
+    show(report, "Orders", *(visual("card", [number("Orders")], title="A long title " * 20) for _ in range(60)))
+    text = question(report, limit=5000)
+    assert "CUT HERE" in text and "SWITCHED OFF" in text and "keeps only rows" in text and len(text) < 5000 + len(QUESTION) + 200
+
+
+def test_the_first_0_rows_are_an_empty_table_and_not_a_cut(report):  # noqa: F811
+    sales = report.parent / "R.SemanticModel" / "definition" / "tables" / "Sales.tmdl"
+    text = sales.read_text(encoding="utf-8")
+    for rows, said in ((0, False), (500, True)):
+        sales.write_text(text.replace("Table.SelectRows(", f"Table.FirstN(X, {rows}), Y = Table.SelectRows(", 1), encoding="utf-8")
+        assert ("only the first" in sheet(report)) is said
+
+
+def test_a_damaged_model_is_named_and_does_not_stop_the_question(report):  # noqa: F811
+    from vqs.trail import behind_pages
+
+    class View:
+        dax, rows = {}, {}
+
+    broken = report.parent.parent / "broken"
+    broken.mkdir()
+    (broken / "model.bim").write_text('{"model": 5', encoding="utf-8")
+    assert "damaged" in " ".join(behind_pages(View(), broken, report.parent))
+    (broken / "model.bim").write_text('{"model": {"tables": [{"name": "T", "partitions": 5, "columns": "x"}]}}', encoding="utf-8")
+    assert isinstance(behind_pages(View(), broken, report.parent), list)
+
+
+def test_a_pbix_says_how_to_include_its_formulas():
+    result = {"verdict": "pass", "report": "Sales.pbix", "pages": 1, "findings": [], "note": "n"}
+    assert "Power BI template" in render_text(result) and "Power BI template" not in render_text({**result, "report": "Sales.pbip"})
+
+
+# ---------------------------------------------------------------- charts that went empty
+
+def _rows(pair, tmp_path, before, after):  # noqa: F811
+    page = pages(pair[1])["Areas"]
+    row = {"before": str(_shot(tmp_path / "a.png", *before)), "after": str(_shot(tmp_path / "b.png", *after))}
+    look._differences({page: row}, {"before": pair[0], "after": pair[1]}, {page: (800, 400)}, expected(pair))
+    return row
+
+
+def test_a_chart_that_lost_its_bars_is_named(pair, tmp_path):  # noqa: F811
+    bars = [(10 + 20 * i, 30, 10, 60, 40) for i in range(4)]
+    assert _rows(pair, tmp_path, bars, [(10, 30, 6, 3, 40)])["nearly_empty_now"] == ["“Sales by kind” (barChart)"]
+    assert "nearly_empty_now" not in _rows(pair, tmp_path, bars, [(x, y, w, h - 15, v) for x, y, w, h, v in bars])  # smaller bars
+    assert "nearly_empty_now" not in _rows(pair, tmp_path, [(0, 0, 400, 200, 250), *bars], [(0, 0, 400, 200, 20), *((x, y, w, h, 220) for x, y, w, h, _ in bars)])  # dark mode
+    assert "nearly_empty_now" not in _rows(pair, tmp_path, [(10, 30, 6, 3, 40)], bars)  # it was empty before
+
+
+# ---------------------------------------------------------------- the short answer of gate
+
+def test_gate_in_a_few_lines(pair, capsys):  # noqa: F811
+    base, head = map(str, pair)
+    assert main(["gate", head, "--baseline", base, "--format", "text"]) == 0
+    assert capsys.readouterr().out.strip() == "PASS: 0 new problems"
+    change(pair[1], "SUM(Sales[Amount])", "SUM(Sales[Amount]) * 2")
+    code = main(["gate", head, "--baseline", base, "--format", "text"])
+    out = capsys.readouterr().out
+    assert "Changed formulas" in out and "* 2" in out and "Overview" in out and out.startswith(("PASS", "FAIL")[code])
+    assert main(["gate", head, "--baseline", base + "x", "--format", "text"]) == 2
+    assert "pass" not in capsys.readouterr().out.replace("not a pass", "")
+
+
+def test_gate_names_each_new_problem_in_the_short_answer(pair, capsys):  # noqa: F811
+    show(pair[1], "Areas", visual("barChart", [{**of("Region", "Name")}, number("Net Sales")], title="Net sales by area", x=400))
+    add(pair[1], "\tmeasure More = 1")
+    assert main(["gate", str(pair[1]), "--baseline", str(pair[0]), "--format", "text"]) == 1
+    assert capsys.readouterr().out.startswith("FAIL: ")

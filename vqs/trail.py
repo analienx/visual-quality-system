@@ -605,6 +605,49 @@ def _origins(view: Any, graph: _Graph, used: list[str], tables: set[str], throug
     return lines
 
 
+_UNUSUAL = ((r"Value\.NativeQuery|\[\s*Query\s*=", "a handwritten database query, which may leave rows out"),
+            (r"Number\.Random", "random numbers"), (r"Table\.Distinct\b", "removes repeated rows"),
+            (r"Table\.ReplaceValue\([^()]*,\s*null\s*,", "puts a value where there was none"),
+            (r"Table\.RemoveRowsWithErrors\b", "drops rows with errors"))
+
+
+def behind_pages(view: Any, model_dir: str | Path | None, project: Path, most: int = 40) -> list[str]:
+    """What the data queries leave out, the relationships and what else changes the numbers readers see, in a few lines."""
+    try:
+        model = _model(model_dir, project)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        return ["DATA QUERIES", "  the data model is damaged and could not be read: say so"]
+    if not model["tables"]:
+        return []
+    graph = _Graph({**model["kpis"], **view.dax}, model)
+    visuals = [v for rows in view.rows.values() for v in rows]
+    own = {graph.tables[t.casefold()] for v in visuals for f in v["fields"] if f["kind"] != "Measure" and (t := f["table"]).casefold() in graph.tables}
+    used = {t for t in graph.below([n for v in visuals for n in view.measures(v)], own)["table"]} | own
+    odd, plain = [], []
+    for table in sorted(used):
+        entry = model["tables"][table]
+        queries = [_with_queries(model, part) for part in entry["parts"]]
+        text = "\n".join(queries)
+        if entry["how"] == "calculated" or entry["items"]:
+            facts = []
+        else:
+            facts = _left_out(queries) + [said for pattern, said in _UNUSUAL if re.search(pattern, text)]
+            facts += ["values typed into the report"] if any(k in text for k, label in _ORIGINS if label == "values typed into the report") else []
+        (odd if facts else plain).append((table, facts))
+    lines = [f"  {table}: {'; '.join(facts)}" for table, facts in odd[:most]]
+    lines += [f"  and {len(odd) - most} more tables with such steps"] if len(odd) > most else []
+    if plain:
+        lines.append(f"  no such steps found: {', '.join(t for t, _ in plain[:most])}" + (f" and {len(plain) - most} more" if len(plain) > most else ""))
+    lines = ["DATA QUERIES (rows left out or changed before they reach the report)", *lines] if lines else []
+    links = _links(graph, used, used)[1:]
+    lines += [*links[:most], *([f"  and {len(links) - most} more"] if len(links) > most else [])]
+    if groups := sorted(t for t, e in model["tables"].items() if e["items"]):
+        lines.append(f"CALCULATION GROUPS (each can change every formula): {', '.join(groups[:10])}")
+    if roles := sorted(model["roles"].keys() | model["unseen"].keys()):
+        lines.append(f"SECURITY ROLES (their readers see less): {', '.join(roles[:10])}")
+    return lines
+
+
 def _told(model: dict[str, Any], table: str, columns: set[str]) -> str:
     entry = model["tables"][table]
     text, parts = entry["text"], []
@@ -647,7 +690,7 @@ def _left_out(queries: list[str]) -> list[str]:
             lead = ("combines several sources and has these row filters, which need not apply to every row: "
                     if re.search(r"Table\.(?:Combine|NestedJoin|Join)\b", query) else "keeps only rows where ")
             said.append(lead + "; ".join(rows[:6]))
-        if first := re.search(r"Table\.FirstN\([^()]*,\s*(\d+)\s*\)", query):
+        if first := re.search(r"Table\.FirstN\([^()]*,\s*([1-9]\d*)\s*\)", query):  # the first 0 only make an empty table
             said.append(f"keeps only the first {first[1]} rows")
         each.append(said)
     different = list(dict.fromkeys(" and ".join(said) or "keeps all rows" for said in each))
