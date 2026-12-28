@@ -327,7 +327,7 @@ def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any],
         doc = docs.setdefault(file, _read_json(file))
         holder = doc
         for step in path[:-1]:
-            holder = holder[step]
+            holder = holder.setdefault(step, {}) if step == "textStyle" else holder[step]
         literal = {"Literal": {"Value": f"'{color}'"}}
         value = color if "textRuns" in path else {"solid": {"color": {"expr": literal}}} if whole else literal
         if isinstance(holder.get(path[-1]), dict) and "expr" in holder[path[-1]]:  # keep the form Power BI wrote

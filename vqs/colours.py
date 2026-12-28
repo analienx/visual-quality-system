@@ -503,6 +503,7 @@ def page_text(page: dict[str, Any], docs: dict[str, dict[str, Any]], theme: dict
         if not isinstance(visual, dict) or box is None:
             continue
         drawn, behind = _surface(doc, theme)
+        pictured = not drawn and unknown and (page_picture(page) or 0) < 50 and page_picture(page) is not None
         if not drawn:
             cx, cy, behind = box[0] + box[2] / 2, box[1] + box[3] / 2, paper
             for _, other in sorted((b[4], n) for n, b in boxes.items() if b and n != name and b[4] < box[4]
@@ -510,11 +511,11 @@ def page_text(page: dict[str, Any], docs: dict[str, dict[str, Any]], theme: dict
                                    >= box[2] * box[3]):  # a small button under the middle is not the background
                 covered, colour = _surface(docs[other], theme)
                 if covered:
-                    behind = colour
+                    behind, pictured = colour, unknown and docs[other]["visual"].get("visualType") == "image"
         objects, chrome = visual.get("objects"), visual.get("visualContainerObjects")
 
         def pairs(holder: Any, root: str, group: str, text: str, back: str | None = None,
-                  default: str = "foreground", back_group: str | None = None, name=name, behind=behind):
+                  default: str = "foreground", back_group: str | None = None, name=name, behind=behind, pictured=pictured):
             """One row per state or measure of a text group that has a colour of its own, or a fill behind it."""
             groups = holder if isinstance(holder, dict) else {}
             entries, fills = ([e if isinstance(e, dict) and isinstance(e.get("properties"), dict) else {"properties": {}}
@@ -535,7 +536,7 @@ def page_text(page: dict[str, Any], docs: dict[str, dict[str, Any]], theme: dict
                                 and f.get("selector") in (None, {"id": "default"})), None)
                 ink = resolve(entry["properties"][text], theme) if text in entry["properties"] else theme[default]
                 ground = (resolve(own, theme) if own is not None else None) or behind
-                if ink and (ground or unknown and text in entry["properties"]):
+                if ink and (ground or pictured and text in entry["properties"]):
                     yield name, ("visual", root, group, i, "properties", text), ink, ground
 
         kind = str(visual.get("visualType", ""))
@@ -562,21 +563,23 @@ def page_text(page: dict[str, Any], docs: dict[str, dict[str, Any]], theme: dict
             rows += [r for n in ("titleFontColor", "valueFontColor")
                      for r in pairs(chrome, "visualContainerObjects", "visualTooltip", n, "background")]
         yield from rows
-        if kind == "textbox" and (behind or unknown):
+        if kind == "textbox" and (behind or pictured):
             for i, entry in enumerate(objects.get("general") or [] if isinstance(objects, dict) else []):
                 paragraphs = ((entry.get("properties") or {}).get("paragraphs") if isinstance(entry, dict) else None) or []
                 for j, paragraph in enumerate(paragraphs if isinstance(paragraphs, list) else []):
                     runs = paragraph.get("textRuns") if isinstance(paragraph, dict) else None
                     for k, run in enumerate(runs if isinstance(runs, list) else []):
-                        style = run.get("textStyle") if isinstance(run, dict) else None
-                        ink = resolve(style.get("color"), theme) if isinstance(style, dict) and "color" in style else None
+                        style = run.get("textStyle", {}) if isinstance(run, dict) else None
+                        if not isinstance(style, dict) or pictured and "color" not in style:
+                            continue
+                        ink = resolve(style["color"], theme) if "color" in style else theme["foreground"]
                         if ink:
                             yield name, ("visual", "objects", "general", i, "properties", "paragraphs", j, "textRuns", k,
                                          "textStyle", "color"), ink, behind
 
 
 def text_on_pictures(report: Path) -> dict[tuple, str]:
-    """{(page, visual, path): text colour} of the hand-coloured text whose background VQS cannot know."""
+    """{(page, visual, path): text colour} of the hand-coloured text on a page picture or on an image."""
     theme, out = tokens(report), {}
     for folder in sorted((report / "definition" / "pages").glob("*")):
         docs = {f.parent.name: _load(f) for f in sorted(folder.glob("visuals/*/visual.json"))}
