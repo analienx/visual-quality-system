@@ -80,6 +80,30 @@ def test_a_groups_place_in_the_stack_counts_before_that_of_what_is_in_it(tmp_pat
     assert {ground for (_, name, _), (_, ground) in colours.report_text(built).items() if name == "words"} == {"#000000"}
 
 
+def test_a_group_with_a_background_of_its_own_can_be_restyled(tmp_path, monkeypatch):
+    built = _page(tmp_path / "a", {}, ("group", "x", 0, {}), ("words", "textbox", 1, {**_words("#111111"), "parentGroupName": "group"}))
+    file = next(f for f in built.rglob("visual.json") if f.parent.name == "group")
+    doc = json.loads(file.read_text(encoding="utf-8"))
+    del doc["visual"]
+    file.write_text(json.dumps({**doc, "visualGroup": {"displayName": "g", "groupMode": "ScaleMode", "objects": {
+        "background": [{"properties": {"show": _lit("true"), "color": _fill("#12212E")}}]}}}), encoding="utf-8")
+    copy = _restyle(built, tmp_path / "out", monkeypatch)
+    assert all(contrast_ratio(*both) >= 4.5 for both in colours.report_text(copy).values())
+
+
+def test_a_restyle_that_fails_halfway_leaves_no_copy(tmp_path, monkeypatch, capsys):
+    from vqs import restyle
+
+    built = _page(tmp_path / "a", {}, ("words", "textbox", 1, _words("#111111")))
+    (tmp_path / "mine").mkdir()
+    (tmp_path / "mine" / "notes.txt").write_text("keep", encoding="utf-8")
+    monkeypatch.setattr(restyle, "_keep_readable", lambda *a: {}["broken"])
+    for name, left in (("new", False), ("mine", True)):
+        assert main(["restyle", str(built), "--out", str(tmp_path / name)]) == 2
+        assert "blocked" in capsys.readouterr().out and (tmp_path / name).exists() is left
+    assert (tmp_path / "mine" / "notes.txt").read_text(encoding="utf-8") == "keep"
+
+
 @pytest.mark.parametrize("kind", ["shape", "actionButton"])
 def test_a_dark_panel_in_a_colour_of_its_own_stays_dark(tmp_path, monkeypatch, kind):
     copy = _restyle(_page(tmp_path / "a", {}, ("panel", kind, 0, DARK)), tmp_path / "out", monkeypatch)

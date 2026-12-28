@@ -332,7 +332,7 @@ def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any],
     def put(file: Path, path: tuple, color: str, whole: bool = False) -> None:
         nonlocal count
         doc = docs.setdefault(file, _read_json(file))
-        if file.name == "visual.json" and path[4:5] == ("properties",):
+        if path[0] == "visual" and path[4:5] == ("properties",):
             _make_room(doc["visual"], *path[1:4])
         holder = doc
         for step in path[:-1]:
@@ -855,7 +855,13 @@ def request(report: str | Path, *, palette: str | None = None, brand: str | None
     colours, mode, label, adjusted, notes = resolve_palette(palette, brand, mode, style)
     out = Path(out) if out is not None else default_out()
     if not is_pbix(report):
-        return restyle(report, colours, mode, out, label, adjusted=adjusted, notes=notes)
+        ours = not out.exists() or not any(out.iterdir())
+        try:
+            return restyle(report, colours, mode, out, label, adjusted=adjusted, notes=notes)
+        except Exception:
+            if ours:
+                shutil.rmtree(out, ignore_errors=True)  # a half-finished copy looks like a good one
+            raise
     kind = Path(report).suffix.lower()
     if is_pbix(out) and out.suffix.lower() != kind:
         raise ThemeError(f"the new file must end in {kind}, like the original")
