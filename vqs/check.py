@@ -184,7 +184,7 @@ def check(report: str | Path) -> dict[str, Any]:
 
     try:
         folder, model = (Path(p) if p else None for p in resolve_project_input(str(report)))
-        found, pages = _find(folder, model)
+        found, pages, _ = _find(folder, model)
     except FileNotFoundError as exc:
         return {"tool": "vqs.check", "verdict": "blocked", "reason": f"the report is incomplete, {Path(str(exc.filename)).name} is missing"}
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
@@ -198,10 +198,21 @@ def check(report: str | Path) -> dict[str, Any]:
 
 def added(before: tuple[Path, Path | None], after: tuple[Path, Path | None]) -> list[tuple[str, str]]:
     """(rule, place) of what readers would newly misunderstand; each side is (report folder, model or None)."""
-    old, new = _find(*before)[0], _find(*after)[0]
-    # shortcut: by number per rule, so a renamed title or page is not new; misses one fixed while another is added. Compare ids if that happens.
-    return [(rule, place) for rule in RULES if len(new.get(rule, ())) > len(old.get(rule, ()))
-            for place in (Counter(new[rule]) - Counter(old.get(rule, ())))]
+    sides = []
+    for side in (before, after):
+        try:
+            sides.append(_find(*side)[2])
+        except _NoPage:  # nothing a reader could misunderstand
+            sides.append({})
+    old, new = sides
+    # By number per visual (or page), so a renamed title or page is not new.
+    return list(dict.fromkeys((rule, place) for rule in RULES for (kind, at), places in new.items()
+                              if kind == rule and len(places) > len(old.get((kind, at), ()))
+                              for place in Counter(places) - Counter(old.get((kind, at), ()))))
+
+
+class _NoPage(ValueError):
+    pass
 
 
 def _read(folder: Path, settings: set[str] = frozenset(), whole: bool = False) -> tuple[dict[str, str], dict[str, Any], dict[str, list[dict[str, Any]]]]:
@@ -219,7 +230,7 @@ def _read(folder: Path, settings: set[str] = frozenset(), whole: bool = False) -
     visuals = _visuals(folder)
     reached = {page for page, doc in every.items() if whole or doc.get("visibility") != "HiddenInViewMode" and doc.get("type") != "Drillthrough"}
     if not reached:
-        raise ValueError("no visible page")
+        raise _NoPage("no visible page")
     links = defaultdict(set)
     for (page, _), doc in visuals.items():
         if not doc.get("isHidden"):
@@ -309,10 +320,20 @@ def _leads_to(doc: dict[str, Any], pages: set[str]) -> set[str]:
     return out & pages
 
 
-def _find(folder: Path, model: Path | None = None) -> tuple[dict[str, list[str]], int]:
+def _find(folder: Path, model: Path | None = None) -> tuple[dict[str, list[str]], int, dict[tuple[str, str | None], list[str]]]:
+    """Places by rule, the number of pages, and the places by (rule, id of the visual or page)."""
     from vqs.trail import repeats  # builds on this module
 
     found: dict[str, list[str]] = defaultdict(list)
+    placed: dict[tuple[str, str | None], list[str]] = defaultdict(list)
+    done: Counter = Counter()
+
+    def belongs(at: str | None) -> None:
+        for rule, places in found.items():
+            if len(places) > done[rule]:
+                placed[rule, at] += places[done[rule]:]
+                done[rule] = len(places)
+
     dax, unsorted, settings, _ = _model(model, folder)
     names, pages, by_page = _read(folder, settings)
     known = {_words(f["name"]) for rows in by_page.values() for v in rows for f in v["fields"] if len(f["name"]) > 3}
@@ -327,20 +348,24 @@ def _find(folder: Path, model: Path | None = None) -> tuple[dict[str, list[str]]
 
     everything = told([v for rows in by_page.values() for v in rows], *names.values())
     _filters(found, "All pages", _hidden_filters(root, pane_hidden), everything)
+    belongs(None)
     for page, doc in pages.items():
         rows, name = by_page[page], names.get(page, page)
         _filters(found, name, _hidden_filters(doc, pane_hidden), told(rows, name))
         if len(pages) > 1 and _DEFAULT_PAGE.fullmatch(name.strip()):
             found["default_page_name"].append(name)
         _titles(found, name, rows)
-        _cuts(found, name, rows)
+        belongs(page)
         for visual in rows:
+            _cuts(found, name, visual, rows)
             _visual(found, name, visual, rows, known)
             _scales(found, name, visual, rows)
-        _with_model(found, name, rows, unsorted)
-    for page, place in repeats(folder, model, dax, by_page):
+            _with_model(found, name, visual, unsorted)
+            belongs(visual["id"] or page)
+    for page, visual_id, place in repeats(folder, model, dax, by_page):
         found["same_in_every_row"].append(f"{names.get(page, page)}: {place}")
-    return {rule: list(dict.fromkeys(places)) for rule, places in found.items()}, len(pages)
+        belongs(visual_id or page)
+    return {rule: list(dict.fromkeys(places)) for rule, places in found.items()}, len(pages), placed
 
 
 def _facts(doc: dict[str, Any]) -> dict[str, Any]:
@@ -433,16 +458,15 @@ def _visual(found: dict[str, list[str]], name: str, visual: dict[str, Any], rows
             found["technical_name"].append(f"{name}: " + ", ".join(dict.fromkeys(raw[:3])))
 
 
-def _cuts(found: dict[str, list[str]], name: str, rows: list[dict[str, Any]]) -> None:
+def _cuts(found: dict[str, list[str]], name: str, visual: dict[str, Any], rows: list[dict[str, Any]]) -> None:
     told = " ".join([name, *(v["text"] for v in rows)])
-    for visual in rows:
-        near = " ".join([told, visual["title"], *(f["shown"] for f in visual["fields"])])
-        if not visual["fields"] or visual["computed"] or "slicer" in visual["kind"].casefold():
-            continue
-        for line in visual["filters"]:
-            top = re.search(r"shows only the (?:top|bottom) (\d+) of .+? by (.+)$", line)
-            if top and int(top[1]) > 1 and not _TIME.search(top[2]) and not _TOP.search(near) and not re.search(rf"\b{top[1]}\b", near):
-                found["only_the_top"].append(f"{name}: “{visual['label']}” {line.split(': ', 1)[1]}")
+    near = " ".join([told, visual["title"], *(f["shown"] for f in visual["fields"])])
+    if not visual["fields"] or visual["computed"] or "slicer" in visual["kind"].casefold():
+        return
+    for line in visual["filters"]:
+        top = re.search(r"shows only the (?:top|bottom) (\d+) of .+? by (.+)$", line)
+        if top and int(top[1]) > 1 and not _TIME.search(top[2]) and not _TOP.search(near) and not re.search(rf"\b{top[1]}\b", near):
+            found["only_the_top"].append(f"{name}: “{visual['label']}” {line.split(': ', 1)[1]}")
 
 
 def _amounts(visual: dict[str, Any]) -> list[dict[str, Any]]:
@@ -465,13 +489,12 @@ def _scales(found: dict[str, list[str]], name: str, visual: dict[str, Any], rows
         found["parts_of_rates"].append(f"{place} splits {'the average of ' if values[0]['function'] == 1 else ''}{values[0]['shown']}")
 
 
-def _with_model(found: dict[str, list[str]], name: str, rows: list[dict[str, Any]], unsorted: set[str]) -> None:
-    for visual in rows:
-        place = f"{name}: “{visual['label']}”"
-        across = [f for f in visual["fields"] if f["role"] == "Category"]
-        if (across and _CHART.search(visual["kind"]) and across[-1]["kind"] == "Column" and across[-1]["name"] in unsorted
-                and _CALENDAR.fullmatch(_words(across[-1]["name"])) and not any(_TIME.search(s) or "day" in s.casefold() for s in visual["sort"])):
-            found["calendar_order"].append(f"{place} lists {across[-1]['shown']}")
+def _with_model(found: dict[str, list[str]], name: str, visual: dict[str, Any], unsorted: set[str]) -> None:
+    place = f"{name}: “{visual['label']}”"
+    across = [f for f in visual["fields"] if f["role"] == "Category"]
+    if (across and _CHART.search(visual["kind"]) and across[-1]["kind"] == "Column" and across[-1]["name"] in unsorted
+            and _CALENDAR.fullmatch(_words(across[-1]["name"])) and not any(_TIME.search(s) or "day" in s.casefold() for s in visual["sort"])):
+        found["calendar_order"].append(f"{place} lists {across[-1]['shown']}")
 
 
 def render_text(result: dict[str, Any], limit: int = 5) -> str:

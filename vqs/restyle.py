@@ -287,13 +287,15 @@ def _fade_pictures(cand_report: Path, mode: str) -> list[str]:
     names, faded, margin = _page_names(cand_report), [], []
     for file in sorted((cand_report / "definition" / "pages").glob("*/page.json")):
         page = _read_json(file)
-        if colours.page_picture(page, "outspace") is not None:
-            margin.append(names.get(file.parent.name, file.parent.name))
         hidden = colours.page_picture(page)
+        if colours.page_picture(page, "outspace") is not None:  # it would shine through instead of the new colour
+            margin.append(names.get(file.parent.name, file.parent.name))
+            continue
         if hidden is None or hidden >= _FADED:
             continue
         for group, value in (("background", _FADED), ("outspace", 0)):  # the margin colour is what shines through
-            for entry in page["objects"].get(group) or []:
+            entries = page["objects"].get(group)
+            for entry in entries if isinstance(entries, list) else []:
                 props = entry.get("properties") if isinstance(entry, dict) else None
                 if isinstance(props, dict) and ("transparency" in props or "image" in props and group == "background"):
                     props["transparency"] = {"expr": {"Literal": {"Value": f"{value}D"}}}
@@ -308,7 +310,8 @@ def _fade_pictures(cand_report: Path, mode: str) -> list[str]:
         out.append(f"{listed(faded)}: the page picture cannot be recoloured, so it is {_FADED}% see-through now; "
                    f"a version made for {mode} mode would look better")
     if margin:
-        out.append(f"{listed(margin)}: the picture around the page was left as it is; check the text on it")
+        out.append(f"{listed(margin)}: the picture around the page was left as it is, also one on the page; "
+                   f"check the text on them, or use pictures made for {mode} mode")
     return out
 
 
@@ -388,10 +391,15 @@ def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any],
             # The numbers keep the colour the report gave them: where the new theme changed it, the bars make room.
             shown_doc = docs.get(copy) or _read_json(copy)
             label, was_label = _funnel_label(shown_doc, now), _funnel_label(doc, theme)
-            points = _properties(shown_doc["visual"], "dataPoint")
-            for i, props in enumerate(points if label and label != was_label else []):
+            points, was_points = (_properties(d["visual"], "dataPoint") for d in (shown_doc, doc))
+            if label and not points and contrast_ratio(label, bar) < min(4.5, contrast_ratio(was_label or label, theme["dataColors"][0])):
+                put(copy, ("visual", "objects", "labels", 0, "properties", "color"),  # the bars have the theme's colour
+                    max((ink, ground), key=lambda c: contrast_ratio(c, bar)), whole=True)
+            for i, props in enumerate(points if label else []):
                 fill = colours.resolve(props.get("fill"), now)
-                if fill and contrast_ratio(label, fill) < 4.5:
+                was_fill = colours.resolve(was_points[i].get("fill"), theme) if i < len(was_points) else None
+                if fill and contrast_ratio(label, fill) < (4.5 if label != was_label or not was_fill else min(
+                        4.5, contrast_ratio(label, was_fill))):
                     away = "dark" if colours.lightness(label) < 0.5 else "light"
                     put(copy, ("visual", "objects", "dataPoint", i, "properties", "fill"),
                         _readable_on(fill, [label], away, 4.5), whole=True)

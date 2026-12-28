@@ -352,8 +352,8 @@ _ROWS = re.compile(r"(?i)chart|pie|donut|treemap|funnel|map|table|matrix|card") 
 _ADD_ON = re.compile(r"\d{3}|[0-9A-F]{8}|_")  # its generated name; it may draw anything
 
 
-def repeats(folder: Path, model_dir: Path | None, dax: dict[str, str], pages: dict[str, list[dict[str, Any]]]) -> Iterator[tuple[str, str]]:
-    """(page, place) of charts and tables in which no number depends on what they are split by.
+def repeats(folder: Path, model_dir: Path | None, dax: dict[str, str], pages: dict[str, list[dict[str, Any]]]) -> Iterator[tuple[str, str | None, str]]:
+    """(page, visual, place) of charts and tables in which no number depends on what they are split by.
 
     Silent where that cannot be seen: in a .pbix or a damaged data model, and next to a calculation group, which can change any number.
     """
@@ -366,7 +366,9 @@ def repeats(folder: Path, model_dir: Path | None, dax: dict[str, str], pages: di
         return
     for page, visuals in pages.items():
         for visual in visuals:
-            fields = [f for f in visual["fields"] if f["role"] != "Tooltips"]
+            card = visual["kind"] == "cardVisual"  # a column there is a figure or an icon of its own; only "Rows" splits
+            fields = [f for f in visual["fields"] if f["role"] != "Tooltips" and not (
+                card and f["role"] != "Rows" and f["kind"] != "Measure" and f["function"] is None)]
             if not _ROWS.search(visual["kind"]) or _ADD_ON.search(visual["kind"]) or not all(
                     f["kind"] == "Measure" or f["kind"] in ("Column", "HierarchyLevel") and f["table"].casefold() in graph.tables for f in fields):
                 continue
@@ -378,7 +380,7 @@ def repeats(folder: Path, model_dir: Path | None, dax: dict[str, str], pages: di
             blind = [f["shown"] for f in split if f["table"].casefold() in {t.casefold() for t in loose}]
             if numbers and blind:
                 same, each = (" and ".join(list(dict.fromkeys(some))[:3]) for some in ([f["shown"] for f in numbers], blind))
-                yield page, f"“{visual['label']}” shows the same {same} for every {each}"
+                yield page, visual["id"], f"“{visual['label']}” shows the same {same} for every {each}"
 
 
 # ---------------------------------------------------------------- where a number comes from

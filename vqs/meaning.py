@@ -163,7 +163,7 @@ def compare(base: str | Path, head: str | Path, base_model: str | Path | None = 
             *((p, None, papers[0][p], papers[1][p]) for p in sorted(papers[0].keys() & papers[1].keys())),
             *((*k, before[k], after[k]) for k in sorted(before.keys() & after.keys()))):
         if turned_over and not visual and (hidden := shown.page_picture(now_doc)) is not None and hidden < 50 and (
-                shown.page_picture(was_doc) is not None):
+                shown.picture_id(base, was_doc) == shown.picture_id(head, now_doc)):
             add(problems, "picture_not_adapted", page, None, "the page changed between light and dark, but the picture "
                 "behind it did not: text on it may be unreadable. Replace it, or make it mostly see-through")
         panels, now_panels = _panels(was_doc, themes[0]), _panels(now_doc, themes[1])

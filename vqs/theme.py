@@ -1657,13 +1657,14 @@ def _readable_styles(theme: dict[str, Any], palette: dict[str, Any], mode: str) 
     def hexed(value: Any) -> str | None:
         return colours.resolve(value, {**palette, "background": ground})
 
-    for kind, entries in colours.theme_groups(theme, "background"):
-        for entry in entries:
-            colour = hexed(entry.get("color"))
-            if colour and (colours.lightness(colour) > 0.65 if mode == "dark" else colours.lightness(colour) < 0.5):
-                entry["color"] = _solid(colour := colours.mix(colour, ground, 0.75))
-            if colour and kind != "*":  # the new theme sets the general one itself
-                panels[kind] = colour
+    for group, prop in (("background", "color"), ("fillCustom", "fillColor"), *((g, b) for g, _, b in _THEME_TEXT if b)):
+        for kind, entries in colours.theme_groups(theme, group):
+            for entry in entries:
+                colour = hexed(entry.get(prop))
+                if colour and (colours.lightness(colour) > 0.65 if mode == "dark" else colours.lightness(colour) < 0.5):
+                    entry[prop] = _solid(colour := colours.mix(colour, ground, 0.75))
+                if colour and kind != "*" and prop != "background" and entry.get("$id") in (None, "default"):  # the new theme sets the general one itself
+                    panels[kind] = colour
     for group, text, back in _THEME_TEXT:
         for kind, entries in colours.theme_groups(theme, group):
             for entry in entries:
@@ -1698,7 +1699,7 @@ def _report_theme(report_dir: Path, palette: dict[str, Any], mode: str, theme_na
         series[:len(before["dataColors"])]))), readable)
     source = colours.recolour_theme(own, *new)
     base, below = colours.base_theme(report_dir), {}
-    for group, *props in (("background", "color"), *_THEME_TEXT):  # only colours: Power BI keeps applying the rest
+    for group, *props in (("background", "color"), ("fillCustom", "fillColor"), *_THEME_TEXT):  # only colours: Power BI keeps applying the rest
         for kind, entries in colours.theme_groups(base, group):
             if kind != "*" and (found := [{p: e[p] for p in props if p and p in e} for e in entries]) and any(found):
                 below.setdefault(kind, {"*": {}})["*"][group] = [e for e in found if e][:1]

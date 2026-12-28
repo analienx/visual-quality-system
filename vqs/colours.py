@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import colorsys
 import copy
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -58,7 +59,7 @@ def readable_on(color: str, backgrounds: list[str], mode: str, minimum: float = 
     """`color`, or the same hue moved darker (light) / lighter (dark) until it is visible on every background."""
     step = -0.01 if mode == "light" else 0.01
     h, light, s = colorsys.rgb_to_hls(*rgb(color))
-    while min(contrast(color, bg) for bg in backgrounds) < minimum and 0.0 < light < 1.0:
+    while min(contrast(color, bg) for bg in backgrounds) < minimum and (light > 0.0 if step < 0 else light < 1.0):
         light = max(0.0, min(1.0, light + step))
         color = to_hex(colorsys.hls_to_rgb(h, light, s))
     return color
@@ -127,11 +128,19 @@ def custom_theme(report: Path) -> dict[str, Any]:
             or _load(resources / "SharedResources" / "BuiltInThemes" / f"{name.removesuffix('.json')}.json"))
 
 
+def _base_file(report: Path) -> Path | None:
+    """The base theme report.json names; the first one lying there when it names none of them."""
+    collection = _load(report / "definition" / "report.json").get("themeCollection")
+    entry = collection.get("baseTheme") if isinstance(collection, dict) else None
+    name = str(entry.get("name")).removesuffix(".json") if isinstance(entry, dict) else None
+    files = sorted((report / "StaticResources" / "SharedResources" / "BaseThemes").glob("*.json"))
+    return next((f for f in files if f.stem == name), files[0] if files else None)
+
+
 def base_theme(report: Path) -> dict[str, Any]:
     """The theme below the report's own one, if somebody made it; {} for one of Microsoft's."""
-    for file in sorted((report / "StaticResources" / "SharedResources" / "BaseThemes").glob("*.json"))[:1]:
-        return {} if re.match(r"CY\d|Fluent2", file.name) else _load(file)
-    return {}
+    file = _base_file(report)
+    return {} if file is None or re.match(r"CY\d|Fluent2", file.name) else _load(file)
 
 
 def tokens(report: str | Path) -> dict[str, Any]:
@@ -146,8 +155,8 @@ def tokens(report: str | Path) -> dict[str, Any]:
         **dict(zip(("minimum", "center", "maximum"), _DEFAULT_SCALE["Fluent2" if fluent else ""])),
         "background": "#FFFFFF", "foreground": "#252423", "foregroundNeutralSecondary": "#605E5C",
         "dataColors": list(_DEFAULT_SERIES), "panels": {}, "margin": "#FFFFFF"}
-    bases = sorted((report / "StaticResources" / "SharedResources" / "BaseThemes").glob("*.json"))
-    for doc in (*(_load(b) for b in bases[:1]), custom_theme(report)):
+    file = _base_file(report)
+    for doc in (_load(file) if file else {}, custom_theme(report)):
         for key in [k for k in out if k not in ("dataColors", "fluent", "panels", "margin")]:
             if isinstance(doc.get(key), str) and _HEX.fullmatch(doc[key]):
                 out[key] = doc[key][:7].upper()
@@ -156,12 +165,18 @@ def tokens(report: str | Path) -> dict[str, Any]:
             out["dataColors"] = [c[:7].upper() for c in series]
     for doc in (base_theme(report), custom_theme(report)):
         for kind, entries in theme_groups(doc, "background"):
-            if colour := next((c for e in entries if (c := resolve(e.get("color"), out))), None):
+            if any(e.get("show") is False or _number(e.get("transparency")) >= 50 for e in entries):
+                out["panels"][kind] = None  # not drawn
+            elif colour := next((c for e in entries if (c := resolve(e.get("color"), out))), None):
                 out["panels"][kind] = colour
         for kind, entries in theme_groups(doc, "outspace"):  # what shines through a see-through page
             if kind == "page" and (colour := next((c for e in entries if (c := resolve(e.get("color"), out))), None)):
                 out["margin"] = colour
     return out
+
+
+def _number(value: Any) -> float:
+    return value if isinstance(value, (int, float)) else 0.0
 
 
 def theme_groups(theme: dict[str, Any], *names: str):
@@ -432,6 +447,17 @@ def _box(doc: dict[str, Any], docs: dict[str, dict[str, Any]]) -> tuple[float, f
         return None
 
 
+def _hidden(doc: Any, docs: dict[str, dict[str, Any]]) -> bool:
+    """Hidden itself, or in a hidden group."""
+    for _ in range(20):
+        if not isinstance(doc, dict):
+            return False
+        if doc.get("isHidden") is True:
+            return True
+        doc = docs.get(doc.get("parentGroupName")) if isinstance(doc.get("parentGroupName"), str) else None
+    return False
+
+
 def _shared(a: tuple, b: tuple) -> float:
     """Area two boxes have in common."""
     return max(0.0, min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0])) * max(0.0, min(a[1] + a[3], b[1] + b[3]) - max(a[1], b[1]))
@@ -449,12 +475,11 @@ def _surface(doc: dict[str, Any], theme: dict[str, Any]) -> tuple[bool, str | No
         fill = _entry(visual.get("objects"), "fill")
         if "fillColor" in fill and _covers(fill, True, "transparency"):
             return True, resolve(fill["fillColor"], theme)
-    chrome = _entry(visual.get("visualContainerObjects"), "background")
-    if not _covers(chrome, kind not in _SEE_THROUGH, "transparency"):
+    chrome, panels = _entry(visual.get("visualContainerObjects"), "background"), theme.get("panels", {})
+    panel = panels[kind] if kind in panels else panels.get("*", theme["background"])
+    if not _covers(chrome, kind not in _SEE_THROUGH and panel is not None, "transparency"):
         return False, None
-    panels = theme.get("panels", {})
-    return True, resolve(chrome["color"], theme) if "color" in chrome else (
-        panels.get(kind) or panels.get("*") or theme["background"])
+    return True, resolve(chrome["color"], theme) if "color" in chrome else panel or theme["background"]
 
 
 def page_fill(page: dict[str, Any]) -> Any:
@@ -474,20 +499,47 @@ def page_picture(page: dict[str, Any], group: str = "background") -> float | Non
     props = _entry(page.get("objects"), group)
     image = props.get("image")
     source = image.get("image") if isinstance(image, dict) else None
-    return _percent(props, "transparency") if isinstance(source, dict) and source.get("url") else None
+    if not isinstance(source, dict) or not source.get("url") or _literal(source, "url") == "''":
+        return None
+    return _percent(props, "transparency")
+
+
+def picture_id(report: Path, page: dict[str, Any]) -> str | None:
+    """What tells one page picture from another: its content, or its address when the file is not there."""
+    if page_picture(page) is None:
+        return None
+    url = _entry(page["objects"], "background")["image"]["image"]["url"]
+    name = next((v for path, v in _strings(url) if path[-1:] == ("ItemName",)), "")
+    file = report / "StaticResources" / "RegisteredResources" / Path(name).name
+    return hashlib.sha256(file.read_bytes()).hexdigest() if name and file.is_file() else json.dumps(url, sort_keys=True)
+
+
+def _strings(node: Any, path: tuple = ()):
+    for key, child in node.items() if isinstance(node, dict) else ():
+        yield from [((*path, key), child)] if isinstance(child, str) else _strings(child, (*path, key))
+
+
+def _on_picture(page: dict[str, Any]) -> bool:
+    """Does the page show a picture: its own, or the one around it through a see-through page?"""
+    if (own := page_picture(page)) is not None and own < 50:
+        return True
+    ground, around = _entry(page.get("objects"), "background"), page_picture(page, "outspace")
+    return around is not None and around < 50 and (not ground or _percent(ground, "transparency") >= 50)
 
 
 def _paper(page: dict[str, Any], theme: dict[str, Any]) -> str | None:
     """The page colour a reader sees: the margin colour (white by default) shines through a see-through background."""
     seen = theme.get("margin", "#FFFFFF")
-    if (hidden := page_picture(page)) is not None and hidden < 50:
+    if _on_picture(page):
         return None  # what the picture looks like is not known here
     for group in ("outspace", "background"):
         props = _entry(page.get("objects"), group)
         colour = resolve(props["color"], theme) if "color" in props else None
         if colour is None:
-            if group == "background" or "color" in props:
+            if "color" in props:
                 return None
+            if group == "background":  # no colour chosen: known when page and margin look alike anyway
+                return seen if abs(lightness(theme["background"]) - lightness(seen)) < 0.1 else None
             continue
         seen = mix(colour, seen, _percent(props, "transparency") / 100)
     return seen
@@ -497,16 +549,17 @@ def page_text(page: dict[str, Any], docs: dict[str, dict[str, Any]], theme: dict
     """(visual, path to the colour, text colour, background colour) where both are known and one was chosen by hand.
     With `unknown` also text on a picture; its background colour is None."""
     paper = _paper(page, theme)
-    boxes = {name: _box(doc, docs) for name, doc in docs.items()}
+    boxes, hidden = {name: _box(doc, docs) for name, doc in docs.items()}, {n for n, d in docs.items() if _hidden(d, docs)}
     for name, doc in docs.items():
         visual, box = doc.get("visual"), boxes[name]
         if not isinstance(visual, dict) or box is None:
             continue
         drawn, behind = _surface(doc, theme)
-        pictured = not drawn and unknown and (page_picture(page) or 0) < 50 and page_picture(page) is not None
+        pictured = not drawn and unknown and _on_picture(page)
         if not drawn:
             cx, cy, behind = box[0] + box[2] / 2, box[1] + box[3] / 2, paper
             for _, other in sorted((b[4], n) for n, b in boxes.items() if b and n != name and b[4] < box[4]
+                                   and (n not in hidden or name in hidden)  # what is hidden together is shown together
                                    and b[0] <= cx <= b[0] + b[2] and b[1] <= cy <= b[1] + b[3] and 2 * _shared(b, box)
                                    >= box[2] * box[3]):  # a small button under the middle is not the background
                 covered, colour = _surface(docs[other], theme)
@@ -564,7 +617,8 @@ def page_text(page: dict[str, Any], docs: dict[str, dict[str, Any]], theme: dict
                      for r in pairs(chrome, "visualContainerObjects", "visualTooltip", n, "background")]
         yield from rows
         if kind == "textbox" and (behind or pictured):
-            for i, entry in enumerate(objects.get("general") or [] if isinstance(objects, dict) else []):
+            general = objects.get("general") if isinstance(objects, dict) else None
+            for i, entry in enumerate(general if isinstance(general, list) else []):
                 paragraphs = ((entry.get("properties") or {}).get("paragraphs") if isinstance(entry, dict) else None) or []
                 for j, paragraph in enumerate(paragraphs if isinstance(paragraphs, list) else []):
                     runs = paragraph.get("textRuns") if isinstance(paragraph, dict) else None

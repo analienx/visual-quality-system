@@ -52,16 +52,16 @@ def resolve_project_input(report: str, model: str | None = None) -> tuple[str, s
         return str(selected.resolve()), str(Path(model).expanduser().resolve())
     models = [p / "definition" for p in root.glob("*.SemanticModel")
               if p.is_dir() and (p / "definition").is_dir()]
-    if len(models) == 1:
-        return str(selected.resolve()), str(models[0].resolve())
-    # Multi-model sources: the report's own definition.pbir byPath names its
+    # The report's own definition.pbir byPath names its
     # model (F09/D1). Never pick one at random when it does not.
-    if len(models) > 1:
+    if models:
         from vqs.pbir import _resolve_model_dir
 
         named, rule, _ = _resolve_model_dir(selected)
         if rule in ("model_reference_remote", "model_reference_unread"):
             return str(selected.resolve()), None  # it names its model, only not one of these
+        if len(models) == 1:
+            return str(selected.resolve()), str(models[0].resolve())
         resolved = {m.resolve() for m in models}
         if named is not None and Path(named).resolve() in resolved:
             return str(selected.resolve()), str(Path(named).resolve())
