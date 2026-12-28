@@ -11,7 +11,7 @@
 - **`vqs look` names visuals that went almost empty** (`nearly_empty_now`) and then ends with exit code 1.
 - **`vqs gate --format text`** answers in a few lines, and says which pages it cannot judge because text lies on a picture. JSON stays the default.
 - **A `.pbix` hides its formulas:** `vqs check` now says how to include them with a Power BI template.
-- **For maintainers:** a workflow that uploads a published release to PyPI, started by hand. Not in use yet.
+- **`pip install visual-quality-system`:** a workflow, started by hand, uploads each published release to PyPI, which gets a page of its own.
 - Tried and left out of `vqs check`, because fewer than 9 in 10 hits were right on 260 public reports: queries cut to the first rows (0 of 4), added-up measures that should not be (about 2 of 5), a year fixed in a query (about 3 of 4) and charts by month that join several years (at most 5 of 14). `--ask` shows an AI the facts instead.
 - **Fixed: names in other alphabets stopped VQS on Windows.** The MCP server and commands whose output went to a file or an agent failed on a character that Windows' old character set does not have, such as `ř`, `年` or `→`. Everything is UTF-8 now.
 - **Fixed: colours that a report's own theme sets for one type of visual** slipped through `vqs restyle`: light blue slicer panels stayed in dark mode under light text (184 slicers in one public report), and chart titles or axis labels could be faint. 84 of 260 public reports have such settings. `vqs gate` did not see it either; it does now.

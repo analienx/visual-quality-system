@@ -35,15 +35,15 @@ These missed the target we had set before the test, or are too small to rely on.
 
 260 reports went in, once for dark mode in one set of brand colours and once for a light look in another. **239 came out as a new copy each time, with no crash, no changed original and no new error in Microsoft's validator.** The other 21 were refused with a reason: in 19 the project is incomplete, damaged or keeps its model elsewhere, and in 2 files could not be copied. Contrast could be measured in 237.
 
-| 237 reports, 1,596 pages, 30,198 measured texts | Original | Theme only | With VQS |
+| 237 reports, 1,596 pages, 30,318 measured texts | Original | Theme only | With VQS |
 |---|---|---|---|
 | **Dark mode:** pages that are dark | 159 | 1,110 | **1,595** |
 | Visuals still on a light background | 9,166 | 4,248 | **9** |
-| Unreadable texts (contrast below 3:1) | 444 | 5,261 | **9** |
-| Hard to read (3:1 to 4.5:1) | 1,140 | 1,541 | **37** |
+| Unreadable texts (contrast below 3:1) | 444 | 5,282 | **9** |
+| Hard to read (3:1 to 4.5:1) | 1,151 | 1,547 | **37** |
 | Reports with more unreadable texts than the original | | 131 | **0** |
 | **Light brand colours:** unreadable texts | 444 | 1,010 | **86** |
-| Hard to read | 1,140 | 1,023 | **368** |
+| Hard to read | 1,151 | 1,029 | **368** |
 | Reports with more unreadable texts than the original | | 25 | **0** |
 
 "Clean" in the first table means: every page dark, no visual left on a light background and no unreadable text. Another 857 texts could not be measured, mostly because they lie on SVG or missing pictures. Numbers of bars and lines were measured only where the report fixes their place and colour; Power BI places the others itself.
@@ -72,7 +72,7 @@ These are rules, not opinions: the same report always gives the same findings. H
 
 - **Restyle:** every report we had, none left out. Contrast was measured by a separate script that contains no VQS code. Text below 3:1 counts as unreadable. On page pictures (PNG and JPG) the text is compared with the median colour of the picture behind it.
 - **Corrected on 28 December 2026:** a review found that VQS took hidden shapes for backgrounds. Our measuring script did the same, and it took removed pictures for real ones. We fixed both and measured everything on this page about restyling again, the originals and "theme only" too. The studies with AI agents were measured before that correction.
-- **Corrected again on the same day:** our measuring script did not follow groups inside groups and judged axes that pie charts do not have. We fixed both and measured the originals, "theme only" and VQS again.
+- **Corrected again on the same day:** our measuring script did not follow groups inside groups and judged axes that pie charts do not have. We fixed both and measured the originals, "theme only" and VQS again. Looking at the pages in Power BI then showed two faults that the script could not see, in gauges and Key influencers. VQS is fixed, the script now reads those texts, and the 31 reports concerned were measured once more.
 - **"Theme only"** is the original report with nothing but the new theme switched on, as Power BI's own theme menu does it. It is VQS's theme, so the difference is what VQS repairs beyond a theme.
 - **Dark mode by agents:** the same prompt and limits, one run per report and side. "Pass" means: finished, original untouched, every page dark, at most 2% of texts unreadable and 2% of visuals still light, nothing but the look changed, no new error in Microsoft's validator.
 - **Edits:** the faults were confirmed by reading the report files. "Right" was read from the changed files and the agent's answer.

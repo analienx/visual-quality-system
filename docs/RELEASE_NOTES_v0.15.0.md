@@ -9,7 +9,7 @@ There is no new command. The ones you have do their job better on real reports. 
 | New brand colours: reports with more unreadable texts than before | 25 | **0** |
 | Dark mode: reports with more unreadable texts than before | 131 | **0** |
 | Dark mode: every page dark, no bright visual, no unreadable text | 79 | **225** |
-| Dark mode: unreadable texts | 5,261 | **9** |
+| Dark mode: unreadable texts | 5,282 | **9** |
 
 Fixed on the way, also wrong in v0.14.0:
 

@@ -10,6 +10,15 @@ def _read(path: str) -> str:
     return (ROOT / path).read_text(encoding="utf-8")
 
 
+def test_the_page_on_pypi_has_only_full_addresses():
+    page = (ROOT / "docs/PYPI.md").read_text(encoding="utf-8")
+    links = re.findall(r"]\(([^)]+)\)", page)
+    assert len(links) >= 5 and all(link.startswith("https://") for link in links)
+    for path, anchor in re.findall(r"/blob/main/([^)#]+)(?:#([^)]+))?", page):
+        text = (ROOT / path).read_text(encoding="utf-8")
+        assert not anchor or anchor in {re.sub(r"[^a-z0-9 -]", "", h.lower()).replace(" ", "-") for h in re.findall(r"^#+ (.+)$", text, re.MULTILINE)}
+
+
 def test_homepage_latest_release_matches_package_version() -> None:
     version = tomllib.loads(_read("pyproject.toml"))["project"]["version"]
     readme = _read("README.md")
