@@ -28,6 +28,7 @@ These missed the target we had set before the test, or are too small to rely on.
 |---|---|
 | A simple edit in a report without faults | Right with and without VQS. VQS doubled the cost, from 0.5 to 1.0 cent |
 | The most thorough review | An agent that relied on VQS alone found **fewer** real problems: 97 against 132 in 30 reports. The skill now tells agents to read the formulas themselves; the review row above is the result |
+| Review by a small AI model (Haiku) on 20 reports VQS had never seen | Missed the marks set beforehand, twice. Serious real problems: 48 without VQS, **44** with it; wrong claims 9% and **13%**; $0.10 and $0.04 a report. After fixing `--ask`: 54 without, **45** with it; wrong claims 10% and 11%. Use `--ask` as a cheap first look, not as the review |
 | Edits by a stronger model in a report with a hidden fault | Sonnet: 3 of 4 without, 4 of 4 with VQS, at 1.6 times the cost. Too few to call |
 | Asking an agent where a number comes from | Three small tests: two missed the target, the third was about equal |
 
@@ -51,6 +52,18 @@ These missed the target we had set before the test, or are too small to rely on.
 `vqs gate --style-only`, VQS's own check that only the look changed, accepted 235 of the 239 dark copies and 231 of the light ones. In 2 it could not read the model. The other 2 and 6 are for a person to look at, mostly texts on a page picture, which it cannot judge.
 
 Half of the reports took less than 26 seconds, with 8 to 18 running at once. The longest took a little over six minutes: 37 pages with 3,500 colours of their own.
+
+## 100 reports VQS had never seen
+
+The faults VQS handles were partly found on the 260 reports. So we fixed the pass marks first, then ran it once on 100 other public reports. 96 came out as a new copy in both looks, 4 were refused with a reason. No crash, no changed original, no new error in Microsoft's validator.
+
+| 96 unseen reports, 396 pages | Only the theme switched | With VQS, first run | After fixing what it brought up |
+|---|---|---|---|
+| **Dark mode:** more unreadable texts than the original | 64 | **0** | **0** |
+| Every page dark, no bright visual, no unreadable text | 22 | **94** | **94** |
+| **Light brand colours:** more unreadable texts than the original | 12 | **2** | **0** |
+
+The first run is the honest test: it passed every mark (at most 5% of reports worse, at least 95% of copies accepted by `vqs gate`; it accepted 189 of 192). It also brought up four faults, now fixed. The last column was measured on the same reports after the fixes, so they are no longer unseen. Between the marks and the first run, our measuring script learned to read gauges and Key influencers. Before the last column it was corrected for text boxes, which changed "only the theme switched" to 10 in light colours.
 
 ## `vqs check` on the same reports
 
