@@ -6,9 +6,9 @@ There is no new command. The ones you have do their job better on real reports.
 
 | The same 237 public reports in dark mode | Only the theme switched | With VQS |
 |---|---|---|
-| Come out clean: every page dark, no bright visual, no unreadable text | 79 | **212** |
+| Come out clean: every page dark, no bright visual, no unreadable text | 79 | **222** |
 | Have more unreadable texts than before | 132 | **0** |
-| Unreadable texts | 5,316 | **51** |
+| Unreadable texts | 5,316 | **6** |
 
 Fixed on the way, also wrong in v0.14.0:
 
@@ -37,7 +37,7 @@ The [changelog](../CHANGELOG.md) lists every fix, and the [test results](TEST_RE
 
 ## Limits
 
-- VQS cannot recolour pictures. Text on SVG pictures was not measured.
+- VQS cannot recolour pictures. Text on SVG pictures and numbers inside or next to bars and lines were not measured.
 - In new light colours, 5 of the 237 reports have more unreadable texts than before.
 - `vqs gate` cannot judge text on a picture or on a page coloured by a rule. It then asks a person to look, also when the text is fine.
 - Most public reports hold no data, so they were checked in their files. Look at your pages before you use a copy.

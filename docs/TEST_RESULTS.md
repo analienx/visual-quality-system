@@ -6,7 +6,7 @@ Measured in December 2026 on public Power BI reports from GitHub and Microsoft: 
 
 | Use case | Without VQS | With VQS | Measured on |
 |---|---|---|---|
-| **Dark mode for a whole report**, without AI | Only the theme switched, as in Power BI's own menu: 79 of 237 reports come out clean, 132 become harder to read | **212 of 237 clean**, none harder to read | 237 public reports, 23,333 visuals |
+| **Dark mode for a whole report**, without AI | Only the theme switched, as in Power BI's own menu: 79 of 237 reports come out clean, 132 become harder to read | **222 of 237 clean**, none harder to read | 237 public reports, 23,333 visuals |
 | **New colours for a whole light report**, without AI | Only the theme switched: 30 of 237 become harder to read | **5 of 237** | the same reports |
 | **Edits by a small AI model in a report with a hidden fault** (Haiku) | 12 of 24 right, or the person was told | **24 of 24**, for 2.0 instead of 1.1 cents | 8 public reports, 3 runs each |
 
@@ -39,18 +39,18 @@ These missed the target we had set before the test, or are too small to rely on.
 |---|---|---|---|
 | **Dark mode:** pages that are dark | 159 | 1,110 | **1,595** |
 | Visuals still on a light background | 9,166 | 4,248 | **93** |
-| Unreadable texts (contrast below 3:1) | 439 | 5,316 | **51** |
-| Hard to read (3:1 to 4.5:1) | 1,151 | 1,529 | **67** |
+| Unreadable texts (contrast below 3:1) | 439 | 5,316 | **6** |
+| Hard to read (3:1 to 4.5:1) | 1,151 | 1,529 | **49** |
 | Reports with more unreadable texts than the original | | 132 | **0** |
 | **New light colours:** unreadable texts | 439 | 1,129 | **106** |
 | Hard to read | 1,151 | 1,750 | **184** |
 | Reports with more unreadable texts than the original | | 30 | **5** |
 
-"Clean" in the first table means: every page dark, no visual left on a light background and no unreadable text. Another 914 texts could not be measured, mostly because they lie on SVG or missing pictures.
+"Clean" in the first table means: every page dark, no visual left on a light background and no unreadable text. Another 914 texts could not be measured, mostly because they lie on SVG or missing pictures. Numbers inside or next to bars and lines were not measured at all.
 
 `vqs gate --style-only`, VQS's own check that only the look changed, accepted 235 of the 239 copies, dark and light alike. In 2 it could not read the model. The other 2 are for a person to look at.
 
-Half of the reports took less than 21 seconds, with 18 running at once. The longest took a little over three minutes.
+Half of the reports took less than 22 seconds, with 18 running at once. The longest took a little over three minutes.
 
 ## `vqs check` on the same reports
 
