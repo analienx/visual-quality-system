@@ -99,11 +99,16 @@ def test_a_picture_around_the_page_stays_and_so_does_the_one_on_it(tmp_path, mon
     assert "left as it is, also one on the page" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("around", [3, "x", {"a": 1}, [3], None])
-def test_a_wrongly_shaped_page_margin_does_not_crash(tmp_path, monkeypatch, around):
-    built = _page(tmp_path / "src", {"background": [_picture()], "outspace": around}, ("t", "textbox", 1, _words()))
+@pytest.mark.parametrize("bad", [3, "x", {"a": 1}, [3], [{"properties": 3}], None])
+@pytest.mark.parametrize("place", ["background", "outspace", "general", "title"])
+def test_wrongly_shaped_formatting_blocks(tmp_path, monkeypatch, capsys, place, bad):
+    where = {"general": "objects", "title": "visualContainerObjects"}.get(place)
+    built = _page(tmp_path / "src", {"background": [_picture()], **({} if where else {place: bad})},
+                  ("t", "textbox", 1, {"visual": {where: {place: bad}}} if where else _words()))
     monkeypatch.setattr(mscli, "validate", lambda *a, **k: _answer())
-    assert main(["restyle", str(built), "--mode", "dark", "--out", str(tmp_path / "out")]) == (2 if around is None else 0)  # null is refused
+    assert main(["restyle", str(built), "--mode", "dark", "--out", str(tmp_path / "out")]) == 2
+    assert "malformed report" in capsys.readouterr().out and not (tmp_path / "out").exists()
+    assert gate.run(str(built), baseline=built, style_only=True)["verdict"] == "blocked"
 
 
 def test_a_removed_picture_is_no_picture(tmp_path, monkeypatch, capsys):
@@ -253,3 +258,23 @@ def test_a_fixed_problem_does_not_hide_a_new_one(copies):  # noqa: F811
     _edit(after, "6eef7fa2804207db6a94", "title", "text", "'Renamed'", "visualContainerObjects")
     folders = [(next(r.glob("*.Report")), next(r.glob("*.SemanticModel")) / "definition") for r in (before, after)]
     assert [place for _, place in added(*folders) if "Renamed" in place] == [] and len(added(*folders)) == 1
+
+
+def test_a_visual_of_the_same_name_on_another_page_is_another_visual(copies):  # noqa: F811
+    before, after = copies
+    for root in copies:
+        file = next(root.rglob("2c82531fad7beac43747/visual.json"))
+        source = next(root.rglob("6eef7fa2804207db6a94/visual.json"))
+        assert file.parents[2] == source.parents[2]
+        page = file.parents[2].with_name("copied")
+        shutil.copytree(file.parents[2], page)
+        _change(page / "page.json", lambda d: d.update(name="copied", displayName="Second"))
+        _change(root / "Contoso Retail.Report/definition/pages/pages.json", lambda d: d["pageOrder"].append("copied"))
+
+    def cut(root, second):
+        for file in root.rglob("6eef7fa2804207db6a94/visual.json"):
+            if (file.parents[2].name == "copied") == second:
+                _change(file, lambda d: d["visual"].setdefault("objects", {}).update(valueAxis=[{"properties": {"start": _lit("4000000D")}}]))
+    cut(before, False)
+    cut(after, True)  # fixed on the first page, new on the second
+    assert ["Second" in i["message"] for i in _new(before, after)[1] if "starts at 4,000,000" in i["message"]] == [True]

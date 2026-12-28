@@ -321,7 +321,7 @@ def _leads_to(doc: dict[str, Any], pages: set[str]) -> set[str]:
 
 
 def _find(folder: Path, model: Path | None = None) -> tuple[dict[str, list[str]], int, dict[tuple[str, str | None], list[str]]]:
-    """Places by rule, the number of pages, and the places by (rule, id of the visual or page)."""
+    """Places by rule, the number of pages, and the places by (rule, page or page/visual)."""
     from vqs.trail import repeats  # builds on this module
 
     found: dict[str, list[str]] = defaultdict(list)
@@ -361,10 +361,10 @@ def _find(folder: Path, model: Path | None = None) -> tuple[dict[str, list[str]]
             _visual(found, name, visual, rows, known)
             _scales(found, name, visual, rows)
             _with_model(found, name, visual, unsorted)
-            belongs(visual["id"] or page)
+            belongs(f"{page}/{visual['id']}")
     for page, visual_id, place in repeats(folder, model, dax, by_page):
         found["same_in_every_row"].append(f"{names.get(page, page)}: {place}")
-        belongs(visual_id or page)
+        belongs(f"{page}/{visual_id}")
     return {rule: list(dict.fromkeys(places)) for rule, places in found.items()}, len(pages), placed
 
 
