@@ -539,7 +539,7 @@ def test_a_wrongly_shaped_theme_style_is_skipped(tmp_path, monkeypatch, styles):
     report = _with_theme(tmp_path)
     file = next(report.rglob("Own.json"))
     file.write_text(json.dumps({"name": "Own", "visualStyles": styles}), encoding="utf-8")
-    assert colours.tokens(report)["panels"] == {}
+    assert colours.tokens(report)["panels"] == {"textbox": None}
     monkeypatch.setattr(mscli, "validate", lambda *a, **k: _answer())
     assert main(["restyle", str(report), "--mode", "dark", "--out", str(tmp_path / "out")]) in (0, 2)
 

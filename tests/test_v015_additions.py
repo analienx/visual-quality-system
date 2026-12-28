@@ -128,6 +128,23 @@ def test_a_new_card_on_its_own_dark_fill_gets_a_colour_it_obeys(tmp_path, monkey
     assert bool(more) is (switch is None)
 
 
+@pytest.mark.parametrize("base, drawn", [("CY24SU10", True), ("Fluent2-CY26SU10", False), ("CY18SU07", False)])
+def test_a_text_box_with_only_a_colour_is_drawn_by_the_classic_theme(tmp_path, monkeypatch, base, drawn):
+    band = {"visual": {**_words("#FFFFFF")["visual"], "visualContainerObjects": {"background": [{"properties": {"color": _fill("#1F3A8A")}}]}}}
+    built = _page(tmp_path / "a", {"background": [{"properties": {"color": _fill("#EEF1F7"), "transparency": _lit("0D")}}]},
+                  ("band", "textbox", 0, band), ("pick", "slicer", 5, {"visual": {
+                      "objects": {"header": [{"properties": {"fontColor": _slot(0)}}]},
+                      "visualContainerObjects": {"background": [{"properties": {"show": _lit("false")}}]}}}))
+    file = built / "definition" / "report.json"
+    doc = json.loads(file.read_text(encoding="utf-8"))
+    doc["themeCollection"]["baseTheme"] = {**(doc["themeCollection"].get("baseTheme") or {}), "name": base}
+    file.write_text(json.dumps(doc), encoding="utf-8")
+    assert (colours._surface(_doc(built, "band"), colours.tokens(built)) == (True, "#1F3A8A")) is drawn
+    copy = _restyle(built, tmp_path / "out", monkeypatch, "--brand", "#0B5FFF,#FF7A00", mode="light")
+    if drawn:
+        assert all(contrast_ratio(*both) >= 4.5 for (_, name, _), both in colours.report_text(copy, unset=True).items() if name in ("band", "pick"))
+
+
 def test_a_dark_bar_on_a_white_visual_turns_light_on_a_dark_one(tmp_path, monkeypatch):
     bar = {"visual": {"visualContainerObjects": {"background": [{"properties": {"show": _lit("true"), "color": _fill("#FFFFFF")}}]},
                       "objects": {"dataPoint": [{"properties": {"fill": _slot(0, -0.8)}}]}}}

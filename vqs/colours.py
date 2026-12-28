@@ -18,7 +18,7 @@ _DEFAULT_SERIES = ["#118DFF", "#12239E", "#E66C37", "#6B007B", "#E044A7", "#744E
 # (minimum, center, maximum) of the default themes, for colour scales that name no colours of their own.
 _DEFAULT_SCALE = {"Fluent2": ("#FCE4D6", "#FAFAFA", "#D4EDFC"), "": ("#DEEFFF", "#D9B300", "#118DFF")}
 _HEX = re.compile(r"#[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?")
-_SEE_THROUGH = {"textbox", "shape", "basicShape", "image", "actionButton", "group", "pageNavigator", "bookmarkNavigator"}
+_SEE_THROUGH = {"shape", "basicShape", "image", "actionButton", "group", "pageNavigator", "bookmarkNavigator"}
 # Text that sits on the visual's own background: (group, text colour, colour behind it).
 _LABELS = (("referenceLabelTitle", "titleFontColor", None), ("referenceLabelValue", "valueFontColor", None),
            ("referenceLabelDetail", "detailFontColor", None), ("cardTitle", "color", None),
@@ -157,15 +157,18 @@ def tokens(report: str | Path) -> dict[str, Any]:
     report = Path(report)
     collection = _load(report / "definition" / "report.json").get("themeCollection")
     base = collection.get("baseTheme") if isinstance(collection, dict) else None
-    fluent = isinstance(base, dict) and str(base.get("name")).startswith("Fluent2")
+    name = str(base.get("name")) if isinstance(base, dict) else ""
+    fluent, classic = name.startswith("Fluent2"), name.startswith("CY")
     out = {
         "fluent": fluent, "backgroundLight": "#C8C6C4" if fluent else "#F3F2F1", "backgroundNeutral": "#C8C6C4",
         "foregroundNeutralTertiary": "#B3B0AD", "secondaryBackground": "#F5F5F5", "shapeStroke": "#D1D1D1",
         **dict(zip(("minimum", "center", "maximum"), _DEFAULT_SCALE["Fluent2" if fluent else ""])),
         "background": "#FFFFFF", "foreground": "#252423", "foregroundNeutralSecondary": "#605E5C",
-        "dataColors": list(_DEFAULT_SERIES), "panels": {}, "styles": {}, "margin": "#FFFFFF",
+        "dataColors": list(_DEFAULT_SERIES), "styles": {}, "margin": "#FFFFFF",
+        # Microsoft's classic themes since 2019 draw the background of a text box, the newer ones do not.
+        "panels": {} if classic and name[2:4] >= "19" else {"textbox": None},
         # How see-through a page colour is when the page does not say so: Microsoft's classic theme does not show it.
-        "clear": 14.0 if fluent else 100.0 if isinstance(base, dict) and str(base.get("name")).startswith("CY") else 0.0}
+        "clear": 14.0 if fluent else 100.0 if classic else 0.0}
     file = _base_file(report)
     for doc in (_load(file) if file else {}, custom_theme(report)):
         for key in [k for k in out if k not in ("dataColors", "fluent", "panels", "styles", "margin", "clear")]:
