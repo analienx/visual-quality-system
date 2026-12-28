@@ -140,7 +140,7 @@ Initial supported source-only CLI/MCP distribution.
 
 [Download v0.1.0 and assets](https://github.com/analienx/visual-quality-system/releases/tag/v0.1.0) · [Distribution scope and limitations](PRODUCTION_DISTRIBUTION_v0.1.0.md)
 
-**Version integrity:** download a wheel or source archive from the release matching the version you intend to run, and verify it against the checksums attached to that release. These are GitHub Release artifacts; a PyPI deployment is not implied.
+**Version integrity:** download a wheel or source archive from the release matching the version you intend to run, and verify it against the checksums attached to that release. From v0.15.0, PyPI has the same files, uploaded unchanged from the release.
 
 ## Engineering history versus published releases
 

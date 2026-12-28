@@ -23,10 +23,10 @@
 | Teach your AI agent all of this | `vqs agents-md FOLDER`, or connect the MCP server `vqs-mcp` |
 
 ## Quickstart
-In the browser you need nothing. For the command line you need Python 3.11+ and Node.js. [Download v0.15.0 and verify its SHA-256 checksum](https://github.com/analienx/visual-quality-system/releases/latest), then:
+In the browser you need nothing. For the command line you need Python 3.11+ and Node.js:
 
 ```bash
-python -m pip install ./visual_quality_system-0.15.0-py3-none-any.whl
+python -m pip install visual-quality-system   # or visual_quality_system-0.15.0-py3-none-any.whl from the release page
 npm install --global @microsoft/powerbi-report-authoring-cli@0.5.0
 vqs check "Sales.pbix"                                              # what readers may misunderstand
 vqs restyle "Sales.pbix" --palette petrol-gold --out "C:/Work/new"  # a new, validated .pbix with its data

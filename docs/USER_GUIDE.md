@@ -32,17 +32,17 @@ The page runs VQS inside the browser. Your report is not uploaded, and the origi
 ## Start with the published release
 
 1. Install Python 3.11 or newer and Node.js.
-2. Download the wheel and `SHA256SUMS` from the [latest release](https://github.com/analienx/visual-quality-system/releases/latest) into one folder.
-3. In that folder, check the download, then install it and Microsoft's report validator:
+2. Install VQS from PyPI, and Microsoft's report validator:
 
 ```bash
-python -c "import hashlib; from pathlib import Path; print(hashlib.sha256(Path('visual_quality_system-0.15.0-py3-none-any.whl').read_bytes()).hexdigest())"
-python -m pip install ./visual_quality_system-0.15.0-py3-none-any.whl
+python -m pip install visual-quality-system
 npm install --global @microsoft/powerbi-report-authoring-cli@0.5.0
 vqs doctor
 ```
 
-The first line must print the value that `SHA256SUMS` lists for the wheel. If not, delete the file and download it again. `vqs doctor` shows what is missing. Only `vqs look` needs Power BI Desktop; everything else runs without it, also on a Mac or in CI.
+No access to PyPI? The [latest release](https://github.com/analienx/visual-quality-system/releases/latest) has the same files. Compare their SHA-256 with `SHA256SUMS`, then `python -m pip install ./visual_quality_system-0.15.0-py3-none-any.whl`.
+
+`vqs doctor` shows what is missing. Only `vqs look` needs Power BI Desktop; everything else runs without it, also on a Mac or in CI.
 
 ## Pick a job
 
