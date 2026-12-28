@@ -38,8 +38,8 @@ vqs restyle "Sales.pbix" --palette petrol-gold --out "C:/Work/new"  # a new, val
 
 | Dark mode for the same 237 reports, 23,333 visuals | Only the theme switched | With VQS |
 | :--- | :--- | :--- |
-| Come out clean: every page dark, no bright visual, no unreadable text | 77 | **210** |
-| Are harder to read than before | 125 | **1** |
+| Come out clean: every page dark, no bright visual, no unreadable text | 79 | **212** |
+| Are harder to read than before | 132 | **0** |
 
 No crash, no original changed, and no new error in Microsoft's validator. The other 23 could not be read, copied or measured, most of them incomplete projects. In a small study on 8 reports with a hidden fault, a small AI model got **24 of 24 edits right with VQS, and 12 of 24 without**. [All results, also where VQS does not help](docs/TEST_RESULTS.md).<br>
 **Large reports:** 150 pages with 1,620 visuals take about 2.5 minutes, and an AI agent reads about 4,300 tokens instead of 2.9 million. [How to work with them](docs/USER_GUIDE.md#large-reports).
