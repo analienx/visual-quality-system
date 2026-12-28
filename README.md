@@ -1,6 +1,6 @@
-# Visual Quality System (VQS): what will readers of your Power BI report misunderstand?
+# Visual Quality System (VQS): your company colours in every Power BI report, checked
 
-**A page shows only 2014 and nobody is told. A title says "by Region" but the bars are age groups.** VQS finds this in ordinary `.pbix` files and Power BI projects (PBIP), and turns a report into a short question your AI assistant can answer. It can also give the whole report your colours or dark mode, and prove nothing else changed.<br>
+**New brand, and fifty reports to change? One command makes a checked copy of each one**, light or dark, and names the few you should look at. Texts stay readable, warning colours stay recognisable, and VQS shows that no field, filter or formula changed. It works on ordinary `.pbix` files and Power BI projects (PBIP), for people and for AI agents. It also finds what readers may misunderstand, such as a page that shows only 2014 without saying so.<br>
 **[Open VQS in your browser](https://analienx.github.io/visual-quality-system/):** nothing to install, nothing is uploaded.
 
 [![CI](https://github.com/analienx/visual-quality-system/actions/workflows/ci.yml/badge.svg)](https://github.com/analienx/visual-quality-system/actions/workflows/ci.yml) [![Latest Release](https://img.shields.io/github/v/release/analienx/visual-quality-system?label=release)](https://github.com/analienx/visual-quality-system/releases/latest) [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB)](pyproject.toml) [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-18977A)](LICENSE)
@@ -13,10 +13,10 @@
 
 | Goal | Command |
 | :--- | :--- |
-| Find what readers may misunderstand, without AI | `vqs check Sales.pbix` |
-| A quick reading by any AI, for cents | `vqs check Sales.pbix --ask`, then paste or pipe the output |
-| Brand colours, a palette or dark mode for the whole report | `vqs restyle Sales.pbix --brand "#0B5FFF" --mode dark` |
-| The look of your best report, for one report or a folder | `vqs restyle Sales.pbip --style Best.pbip`, `vqs fleet REPORTS --style Best.pbip` |
+| New company colours for a folder of reports | `vqs fleet REPORTS --brand "#0B5FFF,#FF7A00"` ([step by step](docs/USER_GUIDE.md#5-give-all-your-reports-the-new-company-colours)) |
+| Brand colours, a palette or dark mode for one report | `vqs restyle Sales.pbix --brand "#0B5FFF" --mode dark` |
+| The look of your best report | `vqs restyle Sales.pbip --style Best.pbip`, or `vqs fleet REPORTS --style Best.pbip` |
+| Find what readers may misunderstand | `vqs check Sales.pbix`; with `--ask` it prints a short question for any AI, for cents |
 | Find and fix differences between pages | `vqs xray Sales.pbip`, then `vqs set COPY --apply all` |
 | See pages before and after (Windows, Power BI Desktop) | `vqs look COPY --baseline Sales.pbip` |
 | Check that a change did no harm, also in pull requests | `vqs gate COPY --baseline Sales.pbip` |
