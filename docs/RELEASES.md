@@ -8,7 +8,7 @@
 
 ### v0.15.0 — latest
 
-**Published 28 December 2026.** Dark mode and new colours stay readable on panels, cards, buttons and page pictures. `vqs gate` fails when a change adds something readers would misunderstand, and agents know when to use VQS. Tested on 260 public reports.
+**Published 28 December 2026.** Company colours and dark mode for many reports stay readable on panels, cards, buttons and page pictures. `vqs gate` fails when a change adds something readers would misunderstand, and agents know when to use VQS. Tested on 260 public reports.
 
 [Download v0.15.0](https://github.com/analienx/visual-quality-system/releases/tag/v0.15.0) · [SHA-256 checksums](https://github.com/analienx/visual-quality-system/releases/download/v0.15.0/SHA256SUMS) · [Release notes and limits](RELEASE_NOTES_v0.15.0.md)
 

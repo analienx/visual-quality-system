@@ -1,14 +1,15 @@
-# VQS v0.15.0: dark mode that stays readable, tested on 260 public reports
+# VQS v0.15.0: company colours and dark mode that stay readable, tested on 260 public reports
 
-There is no new command. The ones you have do their job better on real reports.
+There is no new command. The ones you have do their job better on real reports. New brand and many reports to change? Follow the [step-by-step guide](USER_GUIDE.md#5-give-all-your-reports-the-new-company-colours).
 
-## Dark mode and new colours
+## New colours and dark mode
 
-| The same 237 public reports in dark mode | Only the theme switched | With VQS |
+| The same 237 public reports | Only the theme switched | With VQS |
 |---|---|---|
-| Come out clean: every page dark, no bright visual, no unreadable text | 79 | **222** |
-| Have more unreadable texts than before | 132 | **0** |
-| Unreadable texts | 5,316 | **6** |
+| New brand colours: reports with more unreadable texts than before | 25 | **0** |
+| Dark mode: reports with more unreadable texts than before | 131 | **0** |
+| Dark mode: every page dark, no bright visual, no unreadable text | 79 | **225** |
+| Dark mode: unreadable texts | 5,261 | **9** |
 
 Fixed on the way, also wrong in v0.14.0:
 
@@ -18,7 +19,9 @@ Fixed on the way, also wrong in v0.14.0:
 - **Black panels** a designer chose on purpose turned near-white. They stay black.
 - **White text taken from the theme**, such as numbers inside bars, could turn into the dark page colour. It stays light.
 - **Hidden visuals** counted as the background of visible text, so the wrong text colour could be chosen.
-- **Text without a colour of its own** could become hard to read on a coloured page.
+- **Text without a colour of its own** (slicer headings, cards, axes, titles) could become hard to read on a coloured page or panel.
+- **Numbers in and beside bars** are kept readable where the report fixes their place.
+- **Groups inside groups** could make VQS take the wrong panel for the background of a text.
 
 ## Changes that mislead readers
 
@@ -27,17 +30,25 @@ Fixed on the way, also wrong in v0.14.0:
 - **`vqs gate` notices a new problem also when another one was fixed** in the same change, and refuses wrongly shaped formatting instead of passing it on.
 - **`vqs check` finds charts that repeat one number** because no relationship connects it with what it is split by.
 
+## Reports in any language, and safer failures
+
+- **Names in other alphabets stopped VQS on Windows** when an AI agent or a file received the answer (`ř`, `年`, `→`). Fixed.
+- **A restyle that cannot finish leaves no half-made copy** of a project behind.
+- **`vqs look` names charts that went empty:** they showed data before and show almost nothing now.
+
 ## For AI agents
 
 - The texts agents read now say when to use VQS: after every change.
 - They tell agents that `vqs check` is a start and that they must read the formulas themselves.
+- `vqs check --ask` first says what lies behind the pages: rows the data queries leave out, relationships that are switched off, security roles.
+- `vqs gate --format text` answers in a few lines, and for a small edit that one call is enough.
+- For a `.pbix`, VQS says how to include its formulas: export a Power BI template.
 - With a hidden fault in the report, Claude Haiku got 24 of 24 edits right with VQS and 12 of 24 without.
 
 The [changelog](../CHANGELOG.md) lists every fix, and the [test results](TEST_RESULTS.md) also show where VQS does not help.
 
 ## Limits
 
-- VQS cannot recolour pictures. Text on SVG pictures and numbers inside or next to bars and lines were not measured.
-- In new light colours, 5 of the 237 reports have more unreadable texts than before.
+- VQS cannot recolour pictures, so replace an old logo by hand. Text on SVG pictures was not measured, nor were numbers of bars and lines that Power BI places itself.
 - `vqs gate` cannot judge text on a picture or on a page coloured by a rule. It then asks a person to look, also when the text is fine.
 - Most public reports hold no data, so they were checked in their files. Look at your pages before you use a copy.

@@ -36,18 +36,18 @@ vqs restyle "Sales.pbix" --palette petrol-gold --out "C:/Work/new"  # a new, val
 
 ## Tested on 260 public reports
 
-| Dark mode for the same 237 reports, 23,333 visuals | Only the theme switched | With VQS |
+| The same 237 reports, 23,333 visuals, without AI | Only the theme switched | With VQS |
 | :--- | :--- | :--- |
-| Come out clean: every page dark, no bright visual, no unreadable text | 79 | **222** |
-| Have more unreadable texts than before | 132 | **0** |
+| New brand colours: reports that became harder to read | 25 | **0** |
+| Dark mode: reports that became harder to read | 131 | **0** |
+| Dark mode: every page dark, no bright visual, no unreadable text | 79 | **225** |
 
-No crash, no original changed, and no new error in Microsoft's validator. The other 23 could not be read, copied or measured, most of them incomplete projects. In a small study on 8 reports with a hidden fault, a small AI model got **24 of 24 edits right with VQS, and 12 of 24 without**. [All results, also where VQS does not help](docs/TEST_RESULTS.md).<br>
-**Large reports:** 150 pages with 1,620 visuals take about 2.5 minutes, and an AI agent reads about 4,300 tokens instead of 2.9 million. [How to work with them](docs/USER_GUIDE.md#large-reports).
+No crash, no original changed, no new error in Microsoft's validator. The other 23 could not be read, copied or measured, most of them incomplete projects. A separate AI reviewer tried to break this version and found 13 faults that our tests had missed; all are fixed. In a small study on 8 reports with a hidden fault, a small AI model got **24 of 24 edits right with VQS, and 12 of 24 without**. [All results, also where VQS does not help](docs/TEST_RESULTS.md).<br>**Large reports:** 150 pages with 1,620 visuals take about 2.5 minutes, and an AI agent reads about 4,300 tokens instead of 2.9 million. [How to work with them](docs/USER_GUIDE.md#large-reports).
 
 ## How VQS works
 `Copy` -> `Restyle or fix` -> `Check with Microsoft's validator and vqs gate` -> `Look at the pages` -> `You decide`<br>
 `vqs restyle` writes a copy, so the original stays as it is until you replace it yourself. Missing evidence is reported, not treated as a pass. VQS does not judge taste, does not move visuals and does not approve reports. [Capabilities and limits](docs/CAPABILITIES.md) · [Guard pull requests](docs/OWNER_DECISIONS_AND_PR_GATE.md).<br>
-**New in v0.15.0:** dark mode and new colours stay readable on panels, cards, buttons and page pictures, and `vqs gate` fails when a change adds something readers would misunderstand.
+**New in v0.15.0:** new colours and dark mode stay readable on panels, cards, buttons and pictures; `vqs gate` fails when a change misleads readers.
 
 ## Real Power BI showcase
 **Organic Palette:** real Power BI Desktop captures of a separate fictional Contoso theme candidate (historical source digest; see [provenance](docs/images/adaptive-showcase/PROVENANCE.json)). [Contoso PBIP](examples/contoso-retail-verified/Contoso%20Retail.pbip) · [Five-page Contoso report](docs/VERIFIED_CONTOSO_SHOWCASE.md) · [All 14 Light/Dark themes](docs/REAL_THEME_SHOWCASE.md)
