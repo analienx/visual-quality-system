@@ -7,7 +7,7 @@ There is no new command. The ones you have do their job better on real reports.
 | The same 237 public reports in dark mode | Only the theme switched | With VQS |
 |---|---|---|
 | Come out clean: every page dark, no bright visual, no unreadable text | 79 | **212** |
-| Are harder to read than before | 132 | **0** |
+| Have more unreadable texts than before | 132 | **0** |
 | Unreadable texts | 5,316 | **51** |
 
 Fixed on the way, also wrong in v0.14.0:
@@ -16,6 +16,7 @@ Fixed on the way, also wrong in v0.14.0:
 - **Panels, buttons, new-style cards, tooltips, slicers and tables** could stay bright in dark mode, also when only the theme coloured them.
 - **Small buttons** under a visual were taken for its background, so dark text could land on a dark page.
 - **Black panels** a designer chose on purpose turned near-white. They stay black.
+- **White text taken from the theme**, such as numbers inside bars, could turn into the dark page colour. It stays light.
 - **Hidden visuals** counted as the background of visible text, so the wrong text colour could be chosen.
 - **Text without a colour of its own** could become hard to read on a coloured page.
 

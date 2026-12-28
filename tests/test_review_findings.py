@@ -142,6 +142,18 @@ def test_a_black_panel_stays_black_in_dark_mode_and_a_white_one_white(tmp_path, 
     assert pairs[0][1] == ("#000000" if slot else "#FFFFFF") and theme.contrast_ratio(*pairs[0]) >= 4.5
 
 
+@pytest.mark.parametrize("kind, group, prop", [("columnChart", "labels", "color"), ("multiRowCard", "dataLabels", "color"),
+                                               ("slicer", "header", "fontColor"), ("actionButton", "text", "fontColor")])
+def test_white_text_from_the_theme_does_not_become_the_dark_page_colour(tmp_path, monkeypatch, kind, group, prop):
+    objects = {group: [{"properties": {prop: _slot(0)}}]}
+    if kind == "actionButton":
+        objects["fill"] = [{"properties": {"fillColor": _slot(1), "transparency": _lit("0D")}, "selector": {"id": "default"}}]
+    built = _page(tmp_path / "src", {"background": [_picture()]}, ("v", kind, 1, {"visual": {"objects": objects}}))
+    copy = _restyle(built, tmp_path / "out", monkeypatch)
+    color = colours.resolve(_read(copy, "visual.json")["visual"]["objects"][group][0]["properties"][prop], colours.tokens(copy))
+    assert colours.lightness(color) > 0.8
+
+
 # ---- what lies under a text
 
 NO_PANEL = {"visualContainerObjects": {"background": [{"properties": {"show": _lit("false")}}]}}
