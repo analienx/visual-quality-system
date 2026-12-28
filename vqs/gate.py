@@ -153,6 +153,17 @@ def _policy_identity(config: dict[str, Any]) -> dict[str, str]:
     return {"schema": SCHEMA_VERSION, "sha256": policy_sha256(config)}
 
 
+def _on_pictures(finding: dict[str, Any]) -> str:
+    """In plain words: why contrast could not be judged, and where to look."""
+    detail = finding.get("detail") if finding.get("check") == "typography.text_contrast" else None
+    detail = detail.get("evidence") if isinstance(detail, dict) else None
+    rows = detail.get("unresolved") if isinstance(detail, dict) and not detail.get("failures") else None
+    rows = [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+    pages = sorted({str(row.get("page")) for row in rows if row.get("page")})
+    return (f"{len(rows)} texts lie on a picture or a see-through area, where VQS cannot judge whether they are readable. "
+            f"Look at the page{'s' * (len(pages) > 1)} {', '.join(pages[:8])}{' and more' * (len(pages) > 8)}") if pages else ""
+
+
 def _items(findings: list[dict[str, Any]], facts: Any) -> list[dict[str, Any]]:
     """Subject-level items for every failing/blocked finding."""
     from vqs.repair.decisions import normalize_findings, subject_of
@@ -185,7 +196,7 @@ def _items(findings: list[dict[str, Any]], facts: Any) -> list[dict[str, Any]]:
                 "subject": subject, "check": check, "status": record_status,
                 "page": record.get("page"), "visual": record.get("visual"),
                 "cohort": record.get("cohort"), "pair": record.get("pair"),
-                "message": f"{check}: {record.get('reason', '')}"[:600]})
+                "message": f"{check}: {_on_pictures(finding) or record.get('reason', '')}"[:600]})
             if record_status == "blocked":
                 out[subject]["status"] = "blocked"
             found = True
@@ -809,8 +820,7 @@ def render_text(result: dict[str, Any], most: int = 12) -> str:
 
     count = int((result.get("counts") or {}).get("new", len(result.get("new", []))))
     lines.append(f"{'PASS' if result['verdict'] == 'pass' else 'FAIL'}: {count} new problem{'s' * (count != 1)}")
-    part([f"{item['check']}: {item['message']} (decision_id {item['decision_id']})" if item.get("decision_id")
-          else f"{item['check']}: {item['message']}" for item in result.get("new", [])], count)
+    part([item["message"] + (f" (decision_id {item['decision_id']})" if item.get("decision_id") else "") for item in result.get("new", [])], count)
     if formulas := meaning.get("formulas"):
         lines.append("Changed formulas, tell the person:")
         part([f"{row['formula']}: {row['was']} -> {row['now']}; seen in {', '.join(row['shown_on']) or 'no visual'}" for row in formulas],

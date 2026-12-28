@@ -241,6 +241,19 @@ def test_gate_in_a_few_lines(pair, capsys):  # noqa: F811
     assert "pass" not in capsys.readouterr().out.replace("not a pass", "")
 
 
+def test_gate_says_which_pages_it_cannot_judge():
+    from vqs.config import default_config
+    from vqs.gate import _items, _on_pictures
+    from vqs.pipeline import run_check
+
+    dark = {"foreground": "#FFFFFF", "background": None, "role": "title", "count": 1, "paragraph": 0, "unresolved": "canvas-image"}
+    facts = {"rules": {"typography.text_contrast": {"readings": [{**dark, "page": p, "visual": v} for p, v in (("p1", "a"), ("p1", "b"), ("p2", "c"))]}}}
+    item, = _items(run_check(facts, config=default_config())["findings"], facts)
+    assert item["status"] == "blocked" and "3 texts lie on a picture" in item["message"] and item["message"].endswith("Look at the pages p1, p2")
+    for detail in ({"evidence": {"unresolved": 5}}, {"evidence": {"unresolved": [{"page": "p"}], "failures": [{}]}}, {"evidence": []}, [], None):
+        assert _on_pictures({"check": "typography.text_contrast", "detail": detail}) == ""
+
+
 def test_gate_names_each_new_problem_in_the_short_answer(pair, capsys):  # noqa: F811
     show(pair[1], "Areas", visual("barChart", [{**of("Region", "Name")}, number("Net Sales")], title="Net sales by area", x=400))
     add(pair[1], "\tmeasure More = 1")
