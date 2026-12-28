@@ -6,10 +6,12 @@ There is no new command. The ones you have do their job better on real reports. 
 
 | The same 237 public reports | Only the theme switched | With VQS |
 |---|---|---|
-| New brand colours: reports with more unreadable texts than before | 25 | **0** |
-| Dark mode: reports with more unreadable texts than before | 131 | **0** |
-| Dark mode: every page dark, no bright visual, no unreadable text | 79 | **225** |
-| Dark mode: unreadable texts | 5,282 | **9** |
+| New brand colours: reports with more unreadable texts than before | 20 | **0** |
+| Dark mode: reports with more unreadable texts than before | 109 | **0** |
+| Dark mode: every page dark, no bright visual, no unreadable text | 99 | **226** |
+| Dark mode: unreadable texts | 4,176 | **7** |
+
+Tested once on **100 other reports VQS had never seen** (96 measurable): the first run passed every pre-set mark (**0** reports harder to read in dark mode with **94** clean, `2` in light brand colours, `189` of `192` copies accepted by `vqs gate`). After fixing the four faults it brought up, **0** of the 96 became harder to read in either mode.
 
 Fixed on the way, also wrong in v0.14.0:
 

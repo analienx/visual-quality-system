@@ -38,11 +38,11 @@ vqs restyle "Sales.pbix" --palette petrol-gold --out "C:/Work/new"  # a new, val
 
 | The same 237 reports, 23,333 visuals, without AI | Only the theme switched | With VQS |
 | :--- | :--- | :--- |
-| New brand colours: reports that became harder to read | 25 | **0** |
-| Dark mode: reports that became harder to read | 131 | **0** |
-| Dark mode: every page dark, no bright visual, no unreadable text | 79 | **225** |
+| New brand colours: reports that became harder to read | 20 | **0** |
+| Dark mode: reports that became harder to read | 109 | **0** |
+| Dark mode: every page dark, no bright visual, no unreadable text | 99 | **226** |
 
-No crash, no original changed, no new error in Microsoft's validator. The other 23 could not be read, copied or measured, most of them incomplete projects. A separate AI reviewer tried to break this version and found 13 faults that our tests had missed; all are fixed. In a small study on 8 reports with a hidden fault, a small AI model got **24 of 24 edits right with VQS, and 12 of 24 without**. [All results, also where VQS does not help](docs/TEST_RESULTS.md).<br>**Large reports:** 150 pages with 1,620 visuals take about 2.5 minutes, and an AI agent reads about 4,300 tokens instead of 2.9 million. [How to work with them](docs/USER_GUIDE.md#large-reports).
+No crash, no original changed, no new error in Microsoft's validator. On **100 other unseen reports** (96 measurable), the first run had **0** harder to read in dark mode (`94` clean) and `2` in light colours (`0` after fixing the four faults it found). An independent AI reviewer tried to break this version and found 19 faults that our tests had missed; all are fixed. In a small study on 8 reports with a hidden fault, a small AI model got **24 of 24 edits right with VQS, and 12 of 24 without**. [All results, also where VQS does not help](docs/TEST_RESULTS.md).<br>**Large reports:** 150 pages with 1,620 visuals take about 2.5 minutes, and an AI agent reads about 4,300 tokens instead of 2.9 million. [How to work with them](docs/USER_GUIDE.md#large-reports).
 
 ## How VQS works
 `Copy` -> `Restyle or fix` -> `Check with Microsoft's validator and vqs gate` -> `Look at the pages` -> `You decide`<br>

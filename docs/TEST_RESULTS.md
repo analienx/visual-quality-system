@@ -6,8 +6,8 @@ Measured in December 2026 on public Power BI reports from GitHub and Microsoft: 
 
 | Use case | Without VQS | With VQS | Measured on |
 |---|---|---|---|
-| **Company colours for many reports**, without AI | Only the theme switched, as in Power BI's own menu: 25 of 237 reports become harder to read | **None of 237** | 237 public reports, 23,333 visuals |
-| **Dark mode for many reports**, without AI | Only the theme switched: 79 of 237 come out clean, 131 become harder to read | **225 of 237 clean**, none harder to read | the same reports |
+| **Company colours for many reports**, without AI | Only the theme switched, as in Power BI's own menu: 20 of 237 reports become harder to read | **None of 237** (and 2 of 96 unseen on first run, 0 after fixes) | 237 + 96 public reports |
+| **Dark mode for many reports**, without AI | Only the theme switched: 99 of 237 come out clean, 109 become harder to read | **226 of 237 clean**, none harder to read (and **94 of 96** unseen, none harder) | the same reports |
 | **Edits by a small AI model in a report with a hidden fault** (Haiku) | 12 of 24 right, or the person was told | **24 of 24**, for 2.0 instead of 1.1 cents | 8 public reports, 3 runs each |
 
 A hidden fault is, for example, a chart that shows the same number in every bar because two tables are not connected. `vqs check` finds one that makes a number or title misleading in 12 of 250 public reports, about 1 in 20.
@@ -36,22 +36,22 @@ These missed the target we had set before the test, or are too small to rely on.
 
 260 reports went in, once for dark mode in one set of brand colours and once for a light look in another. **239 came out as a new copy each time, with no crash, no changed original and no new error in Microsoft's validator.** The other 21 were refused with a reason: in 19 the project is incomplete, damaged or keeps its model elsewhere, and in 2 files could not be copied. Contrast could be measured in 237.
 
-| 237 reports, 1,596 pages, 30,318 measured texts | Original | Theme only | With VQS |
+| 237 reports, 1,596 pages, 30,320 measured texts | Original | Theme only | With VQS |
 |---|---|---|---|
-| **Dark mode:** pages that are dark | 159 | 1,110 | **1,595** |
-| Visuals still on a light background | 9,166 | 4,248 | **9** |
-| Unreadable texts (contrast below 3:1) | 444 | 5,282 | **9** |
-| Hard to read (3:1 to 4.5:1) | 1,151 | 1,547 | **37** |
-| Reports with more unreadable texts than the original | | 131 | **0** |
-| **Light brand colours:** unreadable texts | 444 | 1,010 | **86** |
-| Hard to read | 1,151 | 1,029 | **368** |
-| Reports with more unreadable texts than the original | | 25 | **0** |
+| **Dark mode:** pages that are dark | 159 | 864 | **1,595** |
+| Visuals still on a light background | 9,221 | 3,521 | **9** |
+| Unreadable texts (contrast below 3:1) | 442 | 4,176 | **7** |
+| Hard to read (3:1 to 4.5:1) | 1,152 | 1,042 | **37** |
+| Reports with more unreadable texts than the original | | 109 | **0** |
+| **Light brand colours:** unreadable texts | 442 | 588 | **82** |
+| Hard to read | 1,152 | 716 | **368** |
+| Reports with more unreadable texts than the original | | 20 | **0** |
 
-"Clean" in the first table means: every page dark, no visual left on a light background and no unreadable text. Another 857 texts could not be measured, mostly because they lie on SVG or missing pictures. Numbers of bars and lines were measured only where the report fixes their place and colour; Power BI places the others itself.
+"Clean" in the first table means: every page dark, no visual left on a light background and no unreadable text. Another 855 texts could not be measured, mostly because they lie on SVG or missing pictures. Numbers of bars and lines were measured only where the report fixes their place and colour; Power BI places the others itself.
 
 `vqs gate --style-only`, VQS's own check that only the look changed, accepted 235 of the 239 dark copies and 231 of the light ones. In 2 it could not read the model. The other 2 and 6 are for a person to look at, mostly texts on a page picture, which it cannot judge.
 
-Half of the reports took less than 26 seconds, with 8 to 18 running at once. The longest took a little over six minutes: 37 pages with 3,500 colours of their own.
+Half of the reports took less than 10 seconds, with 8 running at once. The longest took about a minute and a half.
 
 ## 100 reports VQS had never seen
 
@@ -85,7 +85,7 @@ These are rules, not opinions: the same report always gives the same findings. H
 
 - **Restyle:** every report we had, none left out. Contrast was measured by a separate script that contains no VQS code. Text below 3:1 counts as unreadable. On page pictures (PNG and JPG) the text is compared with the median colour of the picture behind it.
 - **Corrected on 28 December 2026:** a review found that VQS took hidden shapes for backgrounds. Our measuring script did the same, and it took removed pictures for real ones. We fixed both and measured everything on this page about restyling again, the originals and "theme only" too. The studies with AI agents were measured before that correction.
-- **Corrected again on the same day:** our measuring script did not follow groups inside groups and judged axes that pie charts do not have. We fixed both and measured the originals, "theme only" and VQS again. Looking at the pages in Power BI then showed two faults that the script could not see, in gauges and Key influencers. VQS is fixed, the script now reads those texts, and the 31 reports concerned were measured once more.
+- **Corrected again on the same day:** our measuring script did not follow groups inside groups, judged axes that pie charts do not have, and later was updated for classic-theme page transparency and text-box backgrounds found on the 100 unseen reports. Looking at pages in Power BI also showed two faults in gauges and Key influencers. We fixed VQS and the script and measured all 260 reports (originals, "theme only" and VQS) again on the final code (`192be75`).
 - **"Theme only"** is the original report with nothing but the new theme switched on, as Power BI's own theme menu does it. It is VQS's theme, so the difference is what VQS repairs beyond a theme.
 - **Dark mode by agents:** the same prompt and limits, one run per report and side. "Pass" means: finished, original untouched, every page dark, at most 2% of texts unreadable and 2% of visuals still light, nothing but the look changed, no new error in Microsoft's validator.
 - **Edits:** the faults were confirmed by reading the report files. "Right" was read from the changed files and the agent's answer.
@@ -93,7 +93,7 @@ These are rules, not opinions: the same report always gives the same findings. H
 
 ## Independent review
 
-A separate AI reviewer, which did not write the code, went through this version and tried to break it. It found 13 faults that our own tests had missed. Each one is fixed and has a test that fails without the fix. The reviewer did not repeat the measurement of the 260 reports.
+A separate AI reviewer, which did not write the code, went through this version across multiple rounds and tried to break it. It found 19 faults that our own tests had missed. Each one is fixed and has a test that fails without the fix, and the final code (`192be75`) passed independent review. The subsequent docs-only commit updates the final 260-report numbers and release wording without changing code.
 
 ## Check it yourself
 
