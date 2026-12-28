@@ -145,10 +145,10 @@ def tokens(report: str | Path) -> dict[str, Any]:
         "foregroundNeutralTertiary": "#B3B0AD", "secondaryBackground": "#F5F5F5", "shapeStroke": "#D1D1D1",
         **dict(zip(("minimum", "center", "maximum"), _DEFAULT_SCALE["Fluent2" if fluent else ""])),
         "background": "#FFFFFF", "foreground": "#252423", "foregroundNeutralSecondary": "#605E5C",
-        "dataColors": list(_DEFAULT_SERIES), "panels": {}}
+        "dataColors": list(_DEFAULT_SERIES), "panels": {}, "margin": "#FFFFFF"}
     bases = sorted((report / "StaticResources" / "SharedResources" / "BaseThemes").glob("*.json"))
     for doc in (*(_load(b) for b in bases[:1]), custom_theme(report)):
-        for key in [k for k in out if k not in ("dataColors", "fluent", "panels")]:
+        for key in [k for k in out if k not in ("dataColors", "fluent", "panels", "margin")]:
             if isinstance(doc.get(key), str) and _HEX.fullmatch(doc[key]):
                 out[key] = doc[key][:7].upper()
         series = doc.get("dataColors")
@@ -158,6 +158,9 @@ def tokens(report: str | Path) -> dict[str, Any]:
         for kind, entries in theme_groups(doc, "background"):
             if colour := next((c for e in entries if (c := resolve(e.get("color"), out))), None):
                 out["panels"][kind] = colour
+        for kind, entries in theme_groups(doc, "outspace"):  # what shines through a see-through page
+            if kind == "page" and (colour := next((c for e in entries if (c := resolve(e.get("color"), out))), None)):
+                out["margin"] = colour
     return out
 
 
@@ -459,9 +462,26 @@ def page_fill(page: dict[str, Any]) -> Any:
     return _entry(page.get("objects"), "background").get("color")
 
 
+def _percent(props: dict[str, Any], name: str) -> float:
+    try:
+        return min(100.0, max(0.0, float((_literal(props, name) or "0").rstrip("DLdl"))))
+    except ValueError:
+        return 0.0
+
+
+def page_picture(page: dict[str, Any], group: str = "background") -> float | None:
+    """How see-through (0 to 100) the picture behind a page is; None without one. Power BI also writes empty ones."""
+    props = _entry(page.get("objects"), group)
+    image = props.get("image")
+    source = image.get("image") if isinstance(image, dict) else None
+    return _percent(props, "transparency") if isinstance(source, dict) and source.get("url") else None
+
+
 def _paper(page: dict[str, Any], theme: dict[str, Any]) -> str | None:
     """The page colour a reader sees: the margin colour (white by default) shines through a see-through background."""
-    seen = "#FFFFFF"
+    seen = theme.get("margin", "#FFFFFF")
+    if (hidden := page_picture(page)) is not None and hidden < 50:
+        return None  # what the picture looks like is not known here
     for group in ("outspace", "background"):
         props = _entry(page.get("objects"), group)
         colour = resolve(props["color"], theme) if "color" in props else None
@@ -469,16 +489,13 @@ def _paper(page: dict[str, Any], theme: dict[str, Any]) -> str | None:
             if group == "background" or "color" in props:
                 return None
             continue
-        try:
-            through = float((_literal(props, "transparency") or "0").rstrip("DLdl")) / 100
-        except ValueError:
-            through = 0.0
-        seen = mix(colour, seen, min(1.0, max(0.0, through)))
+        seen = mix(colour, seen, _percent(props, "transparency") / 100)
     return seen
 
 
-def page_text(page: dict[str, Any], docs: dict[str, dict[str, Any]], theme: dict[str, Any]):
-    """(visual, path to the colour, text colour, background colour) where both are known and one was chosen by hand."""
+def page_text(page: dict[str, Any], docs: dict[str, dict[str, Any]], theme: dict[str, Any], unknown: bool = False):
+    """(visual, path to the colour, text colour, background colour) where both are known and one was chosen by hand.
+    With `unknown` also text on a picture; its background colour is None."""
     paper = _paper(page, theme)
     boxes = {name: _box(doc, docs) for name, doc in docs.items()}
     for name, doc in docs.items():
@@ -518,7 +535,7 @@ def page_text(page: dict[str, Any], docs: dict[str, dict[str, Any]], theme: dict
                                 and f.get("selector") in (None, {"id": "default"})), None)
                 ink = resolve(entry["properties"][text], theme) if text in entry["properties"] else theme[default]
                 ground = (resolve(own, theme) if own is not None else None) or behind
-                if ink and ground:
+                if ink and (ground or unknown and text in entry["properties"]):
                     yield name, ("visual", root, group, i, "properties", text), ink, ground
 
         kind = str(visual.get("visualType", ""))
@@ -545,7 +562,7 @@ def page_text(page: dict[str, Any], docs: dict[str, dict[str, Any]], theme: dict
             rows += [r for n in ("titleFontColor", "valueFontColor")
                      for r in pairs(chrome, "visualContainerObjects", "visualTooltip", n, "background")]
         yield from rows
-        if kind == "textbox" and behind:
+        if kind == "textbox" and (behind or unknown):
             for i, entry in enumerate(objects.get("general") or [] if isinstance(objects, dict) else []):
                 paragraphs = ((entry.get("properties") or {}).get("paragraphs") if isinstance(entry, dict) else None) or []
                 for j, paragraph in enumerate(paragraphs if isinstance(paragraphs, list) else []):
@@ -556,6 +573,17 @@ def page_text(page: dict[str, Any], docs: dict[str, dict[str, Any]], theme: dict
                         if ink:
                             yield name, ("visual", "objects", "general", i, "properties", "paragraphs", j, "textRuns", k,
                                          "textStyle", "color"), ink, behind
+
+
+def text_on_pictures(report: Path) -> dict[tuple, str]:
+    """{(page, visual, path): text colour} of the hand-coloured text whose background VQS cannot know."""
+    theme, out = tokens(report), {}
+    for folder in sorted((report / "definition" / "pages").glob("*")):
+        docs = {f.parent.name: _load(f) for f in sorted(folder.glob("visuals/*/visual.json"))}
+        for name, path, ink, ground in page_text(_load(folder / "page.json"), docs, theme, unknown=True):
+            if ground is None:
+                out[(folder.name, name, path)] = ink
+    return out
 
 
 def report_text(report: Path) -> dict[tuple, tuple[str, str]]:

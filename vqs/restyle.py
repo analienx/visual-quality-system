@@ -53,6 +53,7 @@ _DECORATION = {"textbox", "shape", "basicShape", "image", "actionButton", "pageN
 _TOUCHING = 4  # pixels
 _DATA_CONTRAST = 3.0  # WCAG 1.4.11 non-text contrast for chart marks against the surface
 _MARKER = 20  # pixels: a shape or background thinner than this is a strip or marker, not a panel
+_FADED = 85  # percent: ordinary text stays above 4.5:1 even on a white picture
 _LIGHT_PANEL = 0.65  # lightness above which a panel glares on a dark page
 
 
@@ -280,6 +281,37 @@ def _keep_seamless(report_dir: Path, cand_report: Path, palette: dict[str, Any])
     return len(plain)
 
 
+def _fade_pictures(cand_report: Path, mode: str) -> list[str]:
+    """A page that turns from light to dark (or back) keeps its picture, so the new text colours would vanish on it.
+    The picture becomes a faint layer over the new page colour. Returns what to look at."""
+    names, faded, margin = _page_names(cand_report), [], []
+    for file in sorted((cand_report / "definition" / "pages").glob("*/page.json")):
+        page = _read_json(file)
+        if colours.page_picture(page, "outspace") is not None:
+            margin.append(names.get(file.parent.name, file.parent.name))
+        hidden = colours.page_picture(page)
+        if hidden is None or hidden >= _FADED:
+            continue
+        for group, value in (("background", _FADED), ("outspace", 0)):  # the margin colour is what shines through
+            for entry in page["objects"].get(group) or []:
+                props = entry.get("properties") if isinstance(entry, dict) else None
+                if isinstance(props, dict) and ("transparency" in props or "image" in props and group == "background"):
+                    props["transparency"] = {"expr": {"Literal": {"Value": f"{value}D"}}}
+        file.write_text(json.dumps(page, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        faded.append(names.get(file.parent.name, file.parent.name))
+    def listed(pages: list[str]) -> str:
+        more = len(pages) - 3
+        return ", ".join(pages[:3]) + (f" and {more} more page{'s' * (more > 1)}" if more > 0 else "")
+
+    out = []
+    if faded:
+        out.append(f"{listed(faded)}: the page picture cannot be recoloured, so it is {_FADED}% see-through now; "
+                   f"a version made for {mode} mode would look better")
+    if margin:
+        out.append(f"{listed(margin)}: the picture around the page was left as it is; check the text on it")
+    return out
+
+
 def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any], mode: str) -> int:
     """Repair in the copy what a new palette breaks: colour scales with two meanings, tints of theme colours,
     data bars, and text that is harder to read on its own background than it was. Returns the number of repairs."""
@@ -446,6 +478,12 @@ def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any],
                 kept = next((new for new, (_, old) in zip(fills, paths) if new == old), fills[0])
                 for path, _ in paths:
                     put(copy, (*path, "expr"), kept)
+    _save(docs)
+    docs.clear()
+    still = colours.text_on_pictures(cand_report)  # not the pages whose picture made room for the new colour
+    for (page, visual, path), ink_before in colours.text_on_pictures(report_dir).items():
+        if (page, visual, path) in still:  # the picture stays as it is, so the text on it does too
+            put(cand_report / "definition" / "pages" / page / "visuals" / visual / "visual.json", path, ink_before, whole=True)
     _save(docs)
     docs.clear()
     before = colours.report_text(report_dir)
@@ -644,14 +682,16 @@ def restyle(report: str | Path, palette: dict[str, Any], mode: str, out: Path,
     cand_report = Path(out) / manifest["candidateReport"]
     text_edits, warnings = _keep_meaning(cand_report, manifest["changes"], palette, mode)
     seamless = _keep_seamless(report_dir, cand_report, palette)
-    repaired = _keep_readable(report_dir, cand_report, palette, mode)
     flipped = (colours.lightness(colours.tokens(report_dir)["background"]) > 0.5) != (mode == "light")
+    pictures = _fade_pictures(cand_report, mode) if flipped else []
+    warnings += pictures
+    repaired = _keep_readable(report_dir, cand_report, palette, mode)
     fixed = _colours_in_formulas(report_dir, cand_report, palette, flipped)
     if flipped:
         warnings += [f"{text}. VQS never changes formulas: adapt them to {mode} mode yourself" for text in fixed]
     else:
         notes = [*(notes or []), *(f"{text}. They keep the old look: VQS never changes formulas" for text in fixed)]
-    if text_edits or repaired or seamless:  # deliberate re-seal: the audit still checks this digest against the final copy
+    if text_edits or repaired or seamless or pictures:  # deliberate re-seal: the audit still checks this digest against the final copy
         manifest.update(candidateDigest=source_digest(cand_report), statusTextEdits=text_edits)
         (Path(out) / "theme-manifest.json").write_text(
             json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")

@@ -157,10 +157,15 @@ def compare(base: str | Path, head: str | Path, base_model: str | Path | None = 
     for (page, visual), found in sorted(hard_text.items()):
         add(problems, "text_unreadable", page, visual,
             f"text contrast fell from {min(found)[1]:.1f}:1 to {min(found)[0]:.1f}:1 on its background")
+    turned_over = (shown.lightness(themes[0]["background"]) > 0.5) != (shown.lightness(themes[1]["background"]) > 0.5)
     papers = [{f.parent.name: d for f, d in shown.documents(r) if f.name == "page.json"} for r in (base, head)]
     for page, visual, was_doc, now_doc in (
             *((p, None, papers[0][p], papers[1][p]) for p in sorted(papers[0].keys() & papers[1].keys())),
             *((*k, before[k], after[k]) for k in sorted(before.keys() & after.keys()))):
+        if turned_over and not visual and (hidden := shown.page_picture(now_doc)) is not None and hidden < 50 and (
+                shown.page_picture(was_doc) is not None):
+            add(problems, "picture_not_adapted", page, None, "the page changed between light and dark, but the picture "
+                "behind it did not: text on it may be unreadable. Replace it, or make it mostly see-through")
         panels, now_panels = _panels(was_doc, themes[0]), _panels(now_doc, themes[1])
         loud = sorted(p for p in panels.keys() & now_panels.keys()
                       if shown.is_neutral(panels[p]) and not shown.is_neutral(now_panels[p])
