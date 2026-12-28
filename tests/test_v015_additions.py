@@ -48,6 +48,20 @@ def test_text_without_a_colour_keeps_its_old_one_on_a_picture_that_stays(tmp_pat
     assert colours.text_on_pictures(copy).values()  # written down now
 
 
+def test_a_white_gauge_on_its_own_coloured_panel_stays_visible_in_dark_mode(tmp_path, monkeypatch):
+    white = {"color": _slot(0)}
+    gauge = {"visual": {"visualContainerObjects": {"background": [{"properties": {"show": _lit("true"), "color": _fill("#744EC2")}}]},
+                        "objects": {**{g: [{"properties": dict(white)}] for g in ("target", "calloutValue", "labels")},
+                                    "dataPoint": [{"properties": {"fill": _slot(0)}}]}}}
+    built = _page(tmp_path / "a", {}, ("goal", "gauge", 1, gauge))
+    assert len([k for k in colours.report_text(built) if k[1] == "goal"]) == 3
+    copy = _restyle(built, tmp_path / "out", monkeypatch, "--palette", "petrol-gold", mode="dark")
+    rows = {path[2]: both for (_, name, path), both in colours.report_text(copy).items() if name == "goal"}
+    assert len(rows) == 3 and all(contrast_ratio(*both) >= 4.5 for both in rows.values()), rows
+    bar = colours.resolve(_doc(copy, "goal")["visual"]["objects"]["dataPoint"][0]["properties"]["fill"], colours.tokens(copy))
+    assert contrast_ratio(bar, rows["target"][1]) >= 3, (bar, rows)
+
+
 def test_a_new_card_gets_the_colour_in_its_own_default_state():
     from vqs.restyle import _make_room
 

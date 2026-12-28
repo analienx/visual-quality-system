@@ -379,8 +379,10 @@ def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any],
             # Power BI tints towards white and shades towards black: keep the direction, towards the background or
             # the text. Its first two colours are fixed white and black: one was the background, the other the text.
             if (percent or slot < 2) and isinstance(percent, (int, float)) and "FillRule" not in path:
-                was_ground = (slot == 0) == was_light and not (
-                    _is_text(path) and abs(percent) <= 0.2)  # white text was never on a white page
+                own = colours._surface(doc, theme)[1] if "dataPoint" in path else None
+                was_ground = (slot == 0) == was_light and not (  # white text was never on a white page, nor a white
+                    _is_text(path) and abs(percent) <= 0.2       # bar that stood out on its visual's own colour
+                    or own and contrast_ratio(was, own) >= _DATA_CONTRAST)
                 base = colours.slot_colour(slot, now) if slot > 1 else ground if was_ground else ink
                 to_ground = (percent > 0) == was_light if slot > 1 else not was_ground
                 put(copy, path, _readable_on(colours.mix(base, ground if to_ground else ink, min(abs(percent), 0.7)),

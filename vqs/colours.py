@@ -675,6 +675,8 @@ def page_text(page: dict[str, Any], docs: dict[str, dict[str, Any]], theme: dict
                     rows += pairs(objects, "objects", "labels", "color")
                 elif place.startswith("Inside") and (bar := _bar_colour(visual, theme)):
                     rows += pairs(objects, "objects", "labels", "color", behind=bar, pictured=False)
+            if kind == "gauge":
+                rows += [r for g in ("labels", "calloutValue", "target") for r in pairs(objects, "objects", g, "color")]
             if "card" in kind.casefold():
                 rows += [r for g, p in (("labels", "color"), ("categoryLabels", "color"), ("value", "fontColor"),
                                         ("label", "fontColor"))
