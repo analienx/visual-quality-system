@@ -4,7 +4,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sys
 from pathlib import Path
+from typing import Any
 
 from .install import package_version
 
@@ -189,9 +191,17 @@ def _theme(args: argparse.Namespace) -> int:
         return 2
 
 
+def speak_utf8(*streams: Any) -> None:
+    """Files, pipes and agents get UTF-8. Windows would use an old character set and fail on a name like Tržby → 2026."""
+    for stream in streams:
+        if hasattr(stream, "reconfigure") and not stream.isatty():
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+
+
 def main(argv: list[str] | None = None) -> int:
     from .evidence import decode_cache_scope
 
+    speak_utf8(sys.stdout, sys.stderr)
     with decode_cache_scope():  # one command is one run
         return _main(argv)
 

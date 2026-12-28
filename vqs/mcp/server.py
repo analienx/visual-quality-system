@@ -296,6 +296,9 @@ def handle_message(message: Any,
 
 def serve(reader: Any = None, writer: Any = None) -> int:
     """Serve one stdio session; streams are injectable for tests."""
+    from vqs.cli import speak_utf8
+
+    speak_utf8(sys.stdin, sys.stdout)
     reader = sys.stdin if reader is None else reader
     writer = sys.stdout if writer is None else writer
     session: dict[str, Any] = {}

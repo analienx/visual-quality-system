@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 
 import pytest
 
@@ -185,6 +188,19 @@ def test_a_chart_that_lost_its_bars_is_named(pair, tmp_path):  # noqa: F811
     assert "nearly_empty_now" not in _rows(pair, tmp_path, bars, [(x, y, w, h - 15, v) for x, y, w, h, v in bars])  # smaller bars
     assert "nearly_empty_now" not in _rows(pair, tmp_path, [(0, 0, 400, 200, 250), *bars], [(0, 0, 400, 200, 20), *((x, y, w, h, 220) for x, y, w, h, _ in bars)])  # dark mode
     assert "nearly_empty_now" not in _rows(pair, tmp_path, [(10, 30, 6, 3, 40)], bars)  # it was empty before
+
+
+# ---------------------------------------------------------------- names in any language
+
+@pytest.mark.parametrize("server", [False, True])
+def test_names_in_any_language_reach_a_pipe(report, server):  # noqa: F811
+    show(report, "Areas", visual("card", [number("Orders")], title="Tržby → 2026 年"))
+    asks = [{"id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}},
+            {"method": "notifications/initialized"},
+            {"id": 2, "method": "tools/call", "params": {"name": "vqs_check", "arguments": {"report_dir": str(report)}}}]
+    done = subprocess.run([sys.executable, "-m", "vqs", *(["mcp"] if server else ["check", str(report), "--ask"])], check=False, capture_output=True, timeout=120,
+                          input=b"".join(json.dumps({"jsonrpc": "2.0", **ask}).encode() + b"\n" for ask in asks) if server else b"", env={**os.environ, "PYTHONUTF8": "0", "PYTHONIOENCODING": "cp1252"})
+    assert "Tržby → 2026 年" in done.stdout.decode("utf-8"), done.stderr.decode("utf-8", "replace")[-500:]
 
 
 # ---------------------------------------------------------------- the short answer of gate
