@@ -482,7 +482,7 @@ def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any],
     docs.clear()
     still = colours.text_on_pictures(cand_report)  # not the pages whose picture made room for the new colour
     for (page, visual, path), ink_before in colours.text_on_pictures(report_dir).items():
-        if (page, visual, path) in still:  # the picture stays as it is, so the text on it does too
+        if still.get((page, visual, path), ink_before) != ink_before:  # the picture stays as it is, so the text on it does too
             put(cand_report / "definition" / "pages" / page / "visuals" / visual / "visual.json", path, ink_before, whole=True)
     _save(docs)
     docs.clear()

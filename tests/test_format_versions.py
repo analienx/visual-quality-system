@@ -703,3 +703,15 @@ def test_text_without_a_colour_of_its_own_stays_readable_on_a_coloured_page(tmp_
     copy = next((tmp_path / "out").glob("*.Report"))
     rows = [pair for (_, visual, _), pair in colours.report_text(copy).items() if visual == file.parent.name]
     assert rows and all(theme.contrast_ratio(*pair) >= 4.5 for pair in rows)
+
+
+def test_text_on_a_picture_that_already_has_its_colour_is_not_written_again(tmp_path, monkeypatch):
+    report, file = _card_on(tmp_path / "src", "image")
+    doc = json.loads((report / file).read_text(encoding="utf-8"))
+    white = {"solid": {"color": {"expr": {"ThemeDataColor": {"ColorId": 0, "Percent": 0}}}}}
+    doc["visual"]["objects"]["labels"][0]["properties"]["color"] = white
+    (report / file).write_text(json.dumps(doc), encoding="utf-8")
+    monkeypatch.setattr(mscli, "validate", lambda *a, **k: _answer())
+    assert main(["restyle", str(report), "--mode", "light", "--out", str(tmp_path / "out")]) == 0
+    copy = next((tmp_path / "out").glob("*.Report"))
+    assert json.loads((copy / file).read_text(encoding="utf-8"))["visual"]["objects"]["labels"][0]["properties"]["color"] == white
