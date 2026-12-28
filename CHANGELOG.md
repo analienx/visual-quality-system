@@ -11,7 +11,7 @@
   - `vqs check`: columns in new-style cards are figures of their own, not a split by row.
   - Wrongly shaped formatting makes a report unreadable for `vqs restyle`, `vqs gate` and the other commands that measure a report (`look`, `xray`, the browser page). It was passed on unread.
 - **Fixed: deliberate black panels turned near-white in dark mode**, and a page with a see-through margin of its own stayed white under light text. Found when the measuring script was corrected after that review.
-- **Fixed: white text taken from the theme became the dark page colour** in dark mode where VQS did not know what lies behind it: numbers inside bars, some slicer headers and cards. 47 of 260 public reports have such texts.
+- **Fixed: white text taken from the theme became the dark page colour** in dark mode where VQS did not know what lies behind it: numbers inside bars and gauges, some slicer headers and cards. 47 of 260 public reports have such texts.
 - **Fixed, dark mode:** the area around the page stayed white; a darker shade of a theme colour turned into a pale panel; small buttons and chart tooltips stayed bright; and funnel numbers that VQS recoloured could sit at 3:1 on a dark bar.
 - **Fixed: a small button or shape under the middle of a visual was taken for its background**, so `vqs restyle` could write dark text on a dark page (seven invisible slicer headers in one public report).
 - **Fixed: `vqs restyle` left bright panels in dark mode** when a background (also a slicer's or table's own), or a large shape or button, took a colour from the theme's chart colours (a pink gauge panel, a yellow page-wide button). They get a dark tint of that colour now.

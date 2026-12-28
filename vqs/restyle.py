@@ -377,7 +377,8 @@ def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any],
             # Power BI tints towards white and shades towards black: keep the direction, towards the background or
             # the text. Its first two colours are fixed white and black: one was the background, the other the text.
             if (percent or slot < 2) and isinstance(percent, (int, float)) and "FillRule" not in path:
-                was_ground = (slot == 0) == was_light and not (_is_text(path) and not percent)  # white text was never on a white page
+                was_ground = (slot == 0) == was_light and not (
+                    _is_text(path) and abs(percent) <= 0.2)  # white text was never on a white page
                 base = colours.slot_colour(slot, now) if slot > 1 else ground if was_ground else ink
                 to_ground = (percent > 0) == was_light if slot > 1 else not was_ground
                 put(copy, path, _readable_on(colours.mix(base, ground if to_ground else ink, min(abs(percent), 0.7)),
@@ -533,7 +534,7 @@ def _is_text(path: tuple) -> bool:
         return False
     group, prop = names[(at := names.index("properties")) - 1], names[at + 1].casefold()
     return "fontcolor" in prop or prop.endswith(("labelcolor", "titlecolor", "textcolor")) or (
-        prop == "color" and (group.casefold().endswith("labels") or group in ("cardTitle", "text")))
+        prop == "color" and (group.casefold().endswith("labels") or group in ("cardTitle", "text", "calloutValue")))
 
 
 def _is_panel(doc: dict[str, Any], path: tuple) -> bool:
@@ -706,7 +707,7 @@ def restyle(report: str | Path, palette: dict[str, Any], mode: str, out: Path,
     manifest = apply_theme(report_dir, mode, palette, out)
     cand_report = Path(out) / manifest["candidateReport"]
     text_edits, warnings = _keep_meaning(cand_report, manifest["changes"], palette, mode)
-    seamless = _keep_seamless(report_dir, cand_report, palette)
+    _keep_seamless(report_dir, cand_report, palette)
     flipped = (colours.lightness(colours.tokens(report_dir)["background"]) > 0.5) != (mode == "light")
     pictures = _fade_pictures(cand_report, mode) if flipped else []
     warnings += pictures
@@ -716,7 +717,7 @@ def restyle(report: str | Path, palette: dict[str, Any], mode: str, out: Path,
         warnings += [f"{text}. VQS never changes formulas: adapt them to {mode} mode yourself" for text in fixed]
     else:
         notes = [*(notes or []), *(f"{text}. They keep the old look: VQS never changes formulas" for text in fixed)]
-    if text_edits or repaired or seamless or pictures:  # deliberate re-seal: the audit still checks this digest against the final copy
+    if source_digest(cand_report) != manifest["candidateDigest"]:  # whichever step above changed it; deliberate re-seal: the audit still checks this digest against the final copy
         manifest.update(candidateDigest=source_digest(cand_report), statusTextEdits=text_edits)
         (Path(out) / "theme-manifest.json").write_text(
             json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")

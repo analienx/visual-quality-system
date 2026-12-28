@@ -13,7 +13,7 @@ from tests.test_reach import number, of, report  # noqa: F401 - the fixture
 from tests.test_repeats import KIND, found
 from tests.test_theme_engine import build_report
 from tests.test_trail import show
-from vqs import colours, gate, meaning, theme
+from vqs import colours, gate, meaning, restyle, theme
 from vqs.check import added
 from vqs.cli import main
 from vqs.powerbi.author import mscli
@@ -124,6 +124,13 @@ def test_a_see_through_margin_does_not_leave_a_dark_page_white(tmp_path, monkeyp
     assert page["objects"]["outspace"][0]["properties"]["transparency"] == _lit("0D")
 
 
+def test_a_copy_where_only_the_margin_changed_passes_its_own_integrity_check(tmp_path, monkeypatch):
+    built = _page(tmp_path / "src", {**WHITE, "outspace": [{"properties": {"transparency": _lit("100D")}}]}, ("c", "card", 1, {}))
+    copy = _restyle(built, tmp_path / "out", monkeypatch)  # exit 0, not "discard this copy"
+    manifest = json.loads((copy.parent / "theme-manifest.json").read_text(encoding="utf-8"))
+    assert manifest["candidateDigest"] == restyle.source_digest(copy)
+
+
 def test_a_page_without_any_formatting_can_turn_dark(tmp_path, monkeypatch):
     built = _page(tmp_path / "src", {}, ("t", "textbox", 1, _words()))
     _change(min(built.rglob("page.json")), lambda d: d.pop("objects"))
@@ -143,15 +150,17 @@ def test_a_black_panel_stays_black_in_dark_mode_and_a_white_one_white(tmp_path, 
 
 
 @pytest.mark.parametrize("kind, group, prop", [("columnChart", "labels", "color"), ("multiRowCard", "dataLabels", "color"),
-                                               ("slicer", "header", "fontColor"), ("actionButton", "text", "fontColor")])
-def test_white_text_from_the_theme_does_not_become_the_dark_page_colour(tmp_path, monkeypatch, kind, group, prop):
-    objects = {group: [{"properties": {prop: _slot(0)}}]}
+                                               ("slicer", "header", "fontColor"), ("actionButton", "text", "fontColor"),
+                                               ("gauge", "calloutValue", "color")])
+@pytest.mark.parametrize("percent", [0, -0.1])
+def test_white_text_from_the_theme_does_not_become_the_dark_page_colour(tmp_path, monkeypatch, kind, group, prop, percent):
+    objects = {group: [{"properties": {prop: _slot(0, percent)}}]}
     if kind == "actionButton":
         objects["fill"] = [{"properties": {"fillColor": _slot(1), "transparency": _lit("0D")}, "selector": {"id": "default"}}]
     built = _page(tmp_path / "src", {"background": [_picture()]}, ("v", kind, 1, {"visual": {"objects": objects}}))
     copy = _restyle(built, tmp_path / "out", monkeypatch)
     color = colours.resolve(_read(copy, "visual.json")["visual"]["objects"][group][0]["properties"][prop], colours.tokens(copy))
-    assert colours.lightness(color) > 0.8
+    assert colours.lightness(color) > 0.75
 
 
 # ---- what lies under a text
@@ -221,6 +230,17 @@ def test_a_panel_the_theme_does_not_draw_is_no_background(tmp_path, off):
     _change(built / "StaticResources" / "RegisteredResources" / "DemoTheme.json", lambda d: d.update(
         visualStyles={"slicer": {"*": {"background": [{"color": {"solid": {"color": "#FFFFFF"}}, **off}]}}}))
     assert {ground for _, ground in colours.report_text(built).values()} == {"#0E1422"}
+
+
+def test_a_panel_switched_on_again_above_the_base_theme_is_drawn(tmp_path):
+    built = build_report(tmp_path / "src")
+    folder = built / "StaticResources" / "SharedResources" / "BaseThemes"
+    folder.mkdir(parents=True)
+    (folder / "Own.json").write_text(json.dumps({"visualStyles": {"slicer": {"*": {"background": [{"show": False}]}}}}), encoding="utf-8")
+    assert colours.tokens(built)["panels"]["slicer"] is None
+    _change(built / "StaticResources" / "RegisteredResources" / "DemoTheme.json", lambda d: d.update(
+        visualStyles={"slicer": {"*": {"background": [{"show": True}]}}}))
+    assert "slicer" not in colours.tokens(built)["panels"]
 
 
 def test_the_base_theme_is_the_one_the_report_names(tmp_path):

@@ -169,6 +169,8 @@ def tokens(report: str | Path) -> dict[str, Any]:
                 out["panels"][kind] = None  # not drawn
             elif colour := next((c for e in entries if (c := resolve(e.get("color"), out))), None):
                 out["panels"][kind] = colour
+            elif any(e.get("show") is True for e in entries) and out["panels"].get(kind, "") is None:
+                del out["panels"][kind]  # switched on again above the base theme, in the general colour
         for kind, entries in theme_groups(doc, "outspace"):  # what shines through a see-through page
             if kind == "page" and (colour := next((c for e in entries if (c := resolve(e.get("color"), out))), None)):
                 out["margin"] = colour
