@@ -118,6 +118,30 @@ def test_a_removed_picture_is_no_picture(tmp_path, monkeypatch, capsys):
     assert colours.page_picture(page) is None and "see-through" not in capsys.readouterr().out
 
 
+def test_a_see_through_margin_does_not_leave_a_dark_page_white(tmp_path, monkeypatch):
+    built = _page(tmp_path / "src", {"outspace": [{"properties": {"transparency": _lit("100D")}}]}, ("t", "textbox", 1, _words()))
+    page = _read(_restyle(built, tmp_path / "out", monkeypatch), "page.json")
+    assert page["objects"]["outspace"][0]["properties"]["transparency"] == _lit("0D")
+
+
+def test_a_page_without_any_formatting_can_turn_dark(tmp_path, monkeypatch):
+    built = _page(tmp_path / "src", {}, ("t", "textbox", 1, _words()))
+    _change(min(built.rglob("page.json")), lambda d: d.pop("objects"))
+    _restyle(built, tmp_path / "out", monkeypatch)
+
+
+@pytest.mark.parametrize("slot, dark_report, mode", [(1, False, "dark"), (0, True, "light")])
+def test_a_black_panel_stays_black_in_dark_mode_and_a_white_one_white(tmp_path, monkeypatch, slot, dark_report, mode):
+    panel = {"visual": {"objects": {"fill": [{"properties": {"fillColor": _slot(slot), "transparency": _lit("0D")}}]}}}
+    built = _page(tmp_path / "src", WHITE if not dark_report else {}, ("panel", "shape", 1, panel),
+                  ("words", "textbox", 5, _words("#FFFFFF" if slot else "#000000")))
+    if dark_report:
+        _change(built / "StaticResources" / "RegisteredResources" / "DemoTheme.json", lambda d: d.update(background="#101010", foreground="#FFFFFF"))
+    copy = _restyle(built, tmp_path / "out", monkeypatch, mode=mode)
+    pairs = [pair for (_, name, _), pair in colours.report_text(copy).items() if name == "words"]
+    assert pairs[0][1] == ("#000000" if slot else "#FFFFFF") and theme.contrast_ratio(*pairs[0]) >= 4.5
+
+
 # ---- what lies under a text
 
 NO_PANEL = {"visualContainerObjects": {"background": [{"properties": {"show": _lit("false")}}]}}

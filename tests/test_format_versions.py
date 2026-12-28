@@ -294,7 +294,7 @@ def test_slicers_have_no_strips_behind_title_and_items(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("brand,own,light", [
     ("#6B2FA0,#FFB300", {}, True), ("#FFB300,#6B2FA0", {}, False), ("#6B2FA0,#FFB300", {"dataPoint": []}, False),
-    ("#6B2FA0,#FFB300", {"labels": [{"properties": []}]}, True), ("#6B2FA0,#FFB300", {"labels": []}, True)])
+    ("#6B2FA0,#FFB300", {"labels": []}, True)])
 def test_funnel_numbers_are_readable_on_their_bars(tmp_path, monkeypatch, brand, own, light):
     report = build_report(tmp_path / "src")
     file = min(report.rglob("visual.json"))

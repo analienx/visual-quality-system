@@ -291,16 +291,20 @@ def _fade_pictures(cand_report: Path, mode: str) -> list[str]:
         if colours.page_picture(page, "outspace") is not None:  # it would shine through instead of the new colour
             margin.append(names.get(file.parent.name, file.parent.name))
             continue
-        if hidden is None or hidden >= _FADED:
-            continue
-        for group, value in (("background", _FADED), ("outspace", 0)):  # the margin colour is what shines through
-            entries = page["objects"].get(group)
+        fade = hidden is not None and hidden < _FADED
+        # The margin colour is what shines through a page; a see-through margin is white, whatever the theme says.
+        before = json.dumps(page)
+        for group, value in (("background", _FADED), ("outspace", 0))[not fade:]:
+            entries = page.get("objects", {}).get(group)
             for entry in entries if isinstance(entries, list) else []:
                 props = entry.get("properties") if isinstance(entry, dict) else None
                 if isinstance(props, dict) and ("transparency" in props or "image" in props and group == "background"):
                     props["transparency"] = {"expr": {"Literal": {"Value": f"{value}D"}}}
-        file.write_text(json.dumps(page, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-        faded.append(names.get(file.parent.name, file.parent.name))
+        if json.dumps(page) != before:
+            file.write_text(json.dumps(page, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        if fade:
+            faded.append(names.get(file.parent.name, file.parent.name))
+
     def listed(pages: list[str]) -> str:
         more = len(pages) - 3
         return ", ".join(pages[:3]) + (f" and {more} more page{'s' * (more > 1)}" if more > 0 else "")
@@ -367,6 +371,9 @@ def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any],
                 if percent and contrast_ratio(shown, ground) < need - 0.05:
                     put(copy, path, _readable_on(shown, [ground], mode, need))
                 continue
+            if slot < 2 and _is_panel(doc, path) and (
+                    colours.lightness(was) <= 0.35 if mode != "light" else colours.lightness(was) > _LIGHT_PANEL):
+                continue  # a black panel in a light report suits dark mode as it is
             # Power BI tints towards white and shades towards black: keep the direction, towards the background or
             # the text. Its first two colours are fixed white and black: one was the background, the other the text.
             if (percent or slot < 2) and isinstance(percent, (int, float)) and "FillRule" not in path:
