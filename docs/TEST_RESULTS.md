@@ -1,0 +1,87 @@
+# Tested on 260 reports: where VQS clearly helps, and where it does not
+
+Measured in December 2026 on public Power BI reports from GitHub and Microsoft: 220 from GitHub projects, 21 from Microsoft and 19 large ones. The reports belong to other people, so only totals are shown here, no names or pictures. The restyle and check numbers are for v0.15.0; the studies with AI agents ran on versions shortly before it.
+
+## Clear benefit
+
+| Use case | Without VQS | With VQS | Measured on |
+|---|---|---|---|
+| **Dark mode for a whole report**, without AI | Only the theme switched, as in Power BI's own menu: 77 of 237 reports come out clean, 125 become harder to read | **210 of 237 clean**, 1 harder to read | 237 public reports, 23,333 visuals |
+| **New colours for a whole light report**, without AI | Only the theme switched: 29 of 237 become harder to read | **6 of 237** | the same reports |
+| **Edits by a small AI model in a report with a hidden fault** (Haiku) | 12 of 24 right, or the person was told | **24 of 24**, for 2.0 instead of 1.1 cents | 8 public reports, 3 runs each |
+
+A hidden fault is, for example, a chart that shows the same number in every bar because two tables are not connected. `vqs check` finds one that makes a number or title misleading in 12 of 250 public reports, about 1 in 20.
+
+## Promising, not proven
+
+These missed the target we had set before the test, or are too small to rely on.
+
+| Use case | Without VQS | With VQS | Why it is not proven |
+|---|---|---|---|
+| Dark mode by a stronger AI model (Sonnet) | 2 of 8 reports pass; 1 of 3 usable in Power BI | 7 of 8 pass; 3 of 3 usable; same cost, a minute slower | A second try after fixes on the same reports (the first gave 5 of 8), and one report got worse |
+| Dark mode by a small AI model (Haiku) | 0 of 3 usable in Power BI, 12.5 cents | 3 of 3 usable, 5 cents | Only 3 reports opened. The file check, 3 of 8 against 2 of 8, passed pages that were unreadable in Power BI |
+| A cheap review by a small AI model (Haiku) | 24 real problems, 14 serious, 13.5 cents a report | 26 real problems, 12 serious, 2.9 cents a report | 8 reports; two serious problems fewer than without VQS |
+
+## No clear benefit
+
+| Use case | Result |
+|---|---|
+| A simple edit in a report without faults | Right with and without VQS. VQS doubled the cost, from 0.5 to 1.0 cent |
+| The most thorough review | An agent that relied on VQS alone found **fewer** real problems: 97 against 132 in 30 reports. The skill now tells agents to read the formulas themselves; the review row above is the result |
+| Edits by a stronger model in a report with a hidden fault | Sonnet: 3 of 4 without, 4 of 4 with VQS, at 1.6 times the cost. Too few to call |
+| Asking an agent where a number comes from | Three small tests: two missed the target, the third was about equal |
+
+## A new look for a whole report, without AI
+
+260 reports went in, once for dark mode and once for new light colours. **239 came out as a new copy, with no crash, no changed original and no new error in Microsoft's validator.** The other 21 were refused with a reason: in 19 the project is incomplete, damaged or keeps its model elsewhere, and in 2 files could not be copied. Contrast could be measured in 237.
+
+| 237 reports, 1,596 pages, 29,712 measured texts | Original | Theme only | With VQS |
+|---|---|---|---|
+| **Dark mode:** pages that are dark | 159 | 1,110 | **1,583** |
+| Visuals still on a light background | 9,166 | 4,248 | **111** |
+| Unreadable texts (contrast below 3:1) | 559 | 5,274 | **74** |
+| Hard to read (3:1 to 4.5:1) | 1,132 | 1,481 | **68** |
+| Reports with more unreadable texts than the original | | 125 | **1** |
+| **New light colours:** unreadable texts | 559 | 1,274 | **154** |
+| Hard to read | 1,132 | 1,925 | **180** |
+| Reports with more unreadable texts than the original | | 29 | **6** |
+
+"Clean" in the first table means: every page dark, no visual left on a light background and no unreadable text. Another 1,485 texts could not be measured, mostly because they lie on SVG or missing pictures.
+
+`vqs gate --style-only`, VQS's own check that only the look changed, accepted 235 of the 239 dark copies and 232 of the light ones. In 3 it could not read the model or found no visible page. The others are for a person to look at.
+
+Half of the reports took less than 22 seconds, with 18 running at once. The longest took three and a half minutes.
+
+## `vqs check` on the same reports
+
+250 of the 260 could be read, all of them in 17 seconds. 117 have at least one finding:
+
+| Finding | Reports |
+|---|---|
+| Technical field names shown to readers | 72 |
+| A hidden filter that nobody is told about | 23 |
+| The same title on different charts | 17 |
+| A chart without a title | 16 |
+| Page names such as "Page 1" | 14 |
+| Only the top few shown, without saying so | 7 |
+| A number or title that misleads: the same number in every row, added-up IDs or percentages, axes that exaggerate, wrong order or title | 12 |
+
+These are rules, not opinions: the same report always gives the same findings. How many problems the rules miss is not known.
+
+## How it was measured
+
+- **Restyle:** every report we had, none left out. Contrast was measured by a separate script that contains no VQS code. Text below 3:1 counts as unreadable. On page pictures (PNG and JPG) the text is compared with the median colour of the picture behind it.
+- **"Theme only"** is the original report with nothing but the new theme switched on, as Power BI's own theme menu does it. It is VQS's theme, so the difference is what VQS repairs beyond a theme.
+- **Dark mode by agents:** the same prompt and limits, one run per report and side. "Pass" means: finished, original untouched, every page dark, at most 2% of texts unreadable and 2% of visuals still light, nothing but the look changed, no new error in Microsoft's validator.
+- **Edits:** the faults were confirmed by reading the report files. "Right" was read from the changed files and the agent's answer.
+- **Review:** a second model judged every claim against the files without knowing which side it came from. The author re-read 20 of its decisions and agreed with 18.
+
+## Read this before you quote a number
+
+- The VQS project ran and scored these tests itself.
+- The faults that VQS now handles were partly found on these same reports, so expect somewhat worse results on reports it has never seen.
+- The eight reports with a hidden fault were found with VQS, so that row shows what happens when a fault is one that VQS knows.
+- The agent studies are small: 8 to 30 reports and one to three runs each. Costs are API prices with effort set to high.
+- Most public reports hold no data, so the restyled ones were checked in their files. Only a few were looked at in Power BI.
+
+[What VQS can and cannot do](CAPABILITIES.md) · [Try it in your browser](https://analienx.github.io/visual-quality-system/) · [All docs](README.md)

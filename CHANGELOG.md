@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.15.0 - 2026-12-28 - dark mode that stays readable, tested on 260 public reports
 
 - **Fixed: colours that a report's own theme sets for one type of visual** slipped through `vqs restyle`: light blue slicer panels stayed in dark mode under light text (184 slicers in one public report), and chart titles or axis labels could be faint. 84 of 260 public reports have such settings. `vqs gate` did not see it either; it does now.
 - **Fixed: page pictures in dark mode.** A picture behind a page keeps its colours, so light text landed on light pictures: 691 texts in 12 of 260 public reports. When a report changes between light and dark, `vqs restyle` now makes page pictures 85% see-through and says so, and `vqs gate` fails when a page turned dark but kept its picture. Without such a change, text placed on a picture keeps its own colour. The check in `vqs gate` covers pictures that are less than half see-through.
