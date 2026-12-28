@@ -387,8 +387,8 @@ def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any],
                                              [ground], mode, need - 0.05))
         if flipped and mode != "light":
             for path, was in _leaf_colours(doc):
-                if path[-2:] == ("Literal", "Value") and colours.lightness(was) <= 0.35 and _is_panel(doc, path):
-                    put(copy, path[:-2], was)  # so does a dark panel in a colour of its own; its text follows below
+                if path[-2:] == ("Literal", "Value") and colours.lightness(was) <= 0.35 and colours.is_neutral(was) and _is_panel(doc, path):
+                    put(copy, path[:-2], was)  # so does a nearly black panel; a blue one takes the brand colour
         visual, bar = doc.get("visual"), now["dataColors"][0]
         objects = visual.get("objects", {}) if isinstance(visual, dict) and visual.get("visualType") == "funnel" else None
         if isinstance(objects, dict) and "dataPoint" not in objects and "'color'" not in str(objects.get("labels")) and (

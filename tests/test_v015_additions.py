@@ -84,6 +84,13 @@ def test_a_dark_panel_in_a_colour_of_its_own_stays_dark(tmp_path, monkeypatch, k
     assert colours.lightness(fill) <= 0.35
 
 
+def test_a_dark_blue_banner_takes_the_brand_colour(tmp_path, monkeypatch):
+    blue = {"visual": {"objects": {"fill": [{"properties": {"fillColor": _fill("#1F3F7A")}}]}}}
+    copy = _restyle(_page(tmp_path / "a", {}, ("panel", "shape", 0, blue)), tmp_path / "out", monkeypatch)
+    fill = colours.resolve(_doc(copy, "panel")["visual"]["objects"]["fill"][0]["properties"]["fillColor"], colours.tokens(copy))
+    assert colours.same_hue(fill, colours.tokens(copy)["dataColors"][0]) and fill != "#1F3F7A", (fill, colours.tokens(copy)["dataColors"])
+
+
 def test_a_thin_dark_line_still_turns_light(tmp_path, monkeypatch):
     line = {**DARK, "position": {"x": 0, "y": 0, "z": 0, "width": 400, "height": 3}}
     copy = _restyle(_page(tmp_path / "a", {}, ("line", "shape", 0, line)), tmp_path / "out", monkeypatch)
