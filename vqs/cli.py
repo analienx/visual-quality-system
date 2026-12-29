@@ -4,7 +4,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sys
 from pathlib import Path
+from typing import Any
 
 from .install import package_version
 
@@ -96,7 +98,7 @@ def _gate(args) -> int:
     compact = gate.compact(result)
     if emitted:
         compact["baseline_written"] = str(args.emit_baseline)
-    print(json.dumps(compact, indent=2, ensure_ascii=False))
+    print(gate.render_text(compact) if args.format == "text" else json.dumps(compact, indent=2, ensure_ascii=False))
     code = {"pass": 0, "fail": 1}.get(result["verdict"], 2)
     # Capturing a baseline is its own operation, not a comparison: with
     # no --baseline to compare against, `compare` calls every existing
@@ -189,9 +191,17 @@ def _theme(args: argparse.Namespace) -> int:
         return 2
 
 
+def speak_utf8(*streams: Any) -> None:
+    """Files, pipes and agents get UTF-8. Windows would use an old character set and fail on a name like Tržby → 2026."""
+    for stream in streams:
+        if hasattr(stream, "reconfigure") and not stream.isatty():
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+
+
 def main(argv: list[str] | None = None) -> int:
     from .evidence import decode_cache_scope
 
+    speak_utf8(sys.stdout, sys.stderr)
     with decode_cache_scope():  # one command is one run
         return _main(argv)
 
@@ -209,11 +219,13 @@ def _main(argv: list[str] | None = None) -> int:
                      "  vqs restyle REPORT --style BEST       the same, copying the look of another report\n"
                      "  vqs fleet FOLDER --style BEST         every report in a folder; lists the exceptions\n"
                      "  vqs check REPORT                      will readers understand it, in plain words\n"
+                     "  vqs check REPORT --ask                the same as a question for any AI\n"
+                     "  vqs check REPORT --about \"NAME\"       where a number comes from, step by step\n"
                      "  vqs xray REPORT                       what is inconsistent (--brief for agents)\n"
                      "  vqs set COPY --apply all --dry-run    exact fixes on a working copy, with undo\n"
                      "  vqs gate HEAD --baseline BASE         did a change make the report worse\n"
                      "  vqs look COPY --baseline ORIGINAL     pictures before and after (Windows)\n"
-                     "  vqs agents-md FOLDER                  teach AI agents this path"))
+                     "  vqs agents-md FOLDER                  teach AI agents when and how to use VQS"))
     parser.add_argument("--version", action="version",
                         version=f"vqs {package_version() or 'unknown'}")
     commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND",
@@ -320,8 +332,11 @@ def _main(argv: list[str] | None = None) -> int:
     set_cmd.add_argument("--dry-run", action="store_true", help="Print the edits; write nothing")
     set_cmd.add_argument("--undo", metavar="DIR", help="Restore the files one earlier vqs set changed")
     set_cmd.add_argument("--no-validate", action="store_true")
-    guide_cmd = commands.add_parser("agents-md", help="Teach AI agents VQS: FOLDER/AGENTS.md plus an agent skill")
-    guide_cmd.add_argument("folder", type=Path, nargs="?", default=Path("."))
+    guide_cmd = commands.add_parser("agents-md", help="Teach AI agents VQS: FOLDER/AGENTS.md plus an agent skill",
+                                    description="Writes a VQS section into FOLDER/AGENTS.md and the skill into FOLDER/.claude/skills/vqs "
+                                                "(Claude Code) and FOLDER/.agents/skills/vqs (Codex and others). Your own notes and "
+                                                "skills are kept. Run it again after a VQS update.")
+    guide_cmd.add_argument("folder", type=Path, nargs="?", default=Path("."), help="The folder with your reports; default: this one")
     commands.add_parser("doctor", help="Report external tool capabilities; never installs")
     gate_cmd = commands.add_parser(
         "gate", help="PR gate: fail only on findings a change introduces (SARIF/GitHub)")
@@ -346,6 +361,7 @@ def _main(argv: list[str] | None = None) -> int:
                           help="Print ::error workflow annotations for new findings")
     gate_cmd.add_argument("--emit-baseline", type=Path, default=None,
                           help="Write the head findings as a reusable baseline JSON")
+    gate_cmd.add_argument("--format", choices=("json", "text"), default="json", help="text: a few lines")
     gate_cmd.add_argument("--out", type=Path, default=None,
                           help="Write the full gate result JSON")
     look_cmd = commands.add_parser(
@@ -478,11 +494,12 @@ def _main(argv: list[str] | None = None) -> int:
         from vqs.look import look
 
         try:
-            print(json.dumps(look(args.report, args.baseline, args.out, args.page), indent=2, ensure_ascii=False))
+            result = look(args.report, args.baseline, args.out, args.page)
+            print(json.dumps(result, indent=2, ensure_ascii=False))
         except (OSError, RuntimeError, ValueError, KeyError, TypeError) as exc:
             print(f"blocked: {exc}")
             return 2
-        return 0
+        return int(result["verdict"] != "pass")
     return _mcp()
 
 

@@ -9,13 +9,13 @@ VQS gives Power BI reports (`.pbix`, or `.pbip` with PBIR files) a new look, fin
 | Brand colours, palette or dark mode for a whole report | `vqs restyle REPORT --brand "#0B5FFF,#FF7A00" --mode dark --out COPY` or `--palette NAME` |
 | Look like another report | `vqs restyle REPORT --style BEST --out COPY` |
 | Compare palettes first | `vqs restyle REPORT --gallery` |
-| Every report in a folder | `vqs fleet FOLDER --style BEST` |
+| New company colours for every report in a folder | `vqs fleet FOLDER --brand "#0B5FFF,#FF7A00"` or `--style BEST` |
 | Save a report's look for reuse | `vqs learn BEST --out style.json` |
 | Palette work step by step | `vqs theme inspect`, `preview`, `apply`, `audit` |
 | What may readers misunderstand | `vqs check REPORT --ask`, then answer the question it prints; `vqs check REPORT` gives the certain rule hits only |
 | Overview of a report and what is inconsistent | `vqs xray REPORT --brief` |
 | Exact formatting edits, with undo | `vqs set COPY --apply all --dry-run`, or `vqs set COPY "VISUAL object.property=value"` |
-| Did a change do harm | `vqs gate COPY --baseline REPORT --style-only` |
+| Did a change do harm | `vqs gate COPY --baseline REPORT --style-only`, short answer with `--format text` |
 | Pictures before and after (Windows, Power BI Desktop) | `vqs look COPY --baseline REPORT` |
 | Do readers still read the same | `vqs reader FOLDER`, with the folder from `look` |
 | Set up agents, tools check | `vqs agents-md FOLDER`, `vqs mcp`, `vqs doctor` |

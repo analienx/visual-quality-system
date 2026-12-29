@@ -26,6 +26,12 @@ FULL_DIAGNOSTIC_CHAR_LIMIT = 4096
 SCHEMA_UNREACHABLE = "PBIR_SCHEMA_UNREACHABLE"
 # The schema host is flaky; a retry re-runs the full check, it never skips it.
 SCHEMA_RETRY_DELAYS = (3, 10)
+# Microsoft has one code for a theme whose schema was not checked. VQS renames the case where the download failed;
+# a $schema the validator does not trust is the report's own fault and stays a warning.
+THEME_UNCHECKED = "PBIR_THEME_SCHEMA_UNREACHABLE"
+THEME_UNREACHABLE = "PBIR_THEME_SCHEMA_DOWNLOAD_FAILED"
+THEME_NOTE = ("Note: Microsoft's theme schema could not be downloaded, so the theme was not checked against it; "
+              "the other checks ran. Run again to check it")
 SCHEMA_NOTE = ("Note: Microsoft has not published the file schemas for this Power BI version yet, so its validator "
                "ran all other checks and skipped that one")
 
@@ -136,11 +142,13 @@ def _structured(stdout: str, returncode: int) -> dict[str, Any]:
             if not isinstance(item, dict) or not isinstance(item.get("message"), str):
                 return {"status": "error", "note": "malformed diagnostic item",
                         "errors": [], "warnings": [], "result": result}
-            target.append(f"{code}: {item['message']}"[:300])
+            name = (THEME_UNREACHABLE if code == THEME_UNCHECKED and "could not be loaded: http" in item["message"]
+                    else code)
+            target.append(f"{name}: {item['message']}"[:300])
             digest = hashlib.sha256(item["message"].encode("utf-8", "replace")).hexdigest()[:12]
-            ids[f"{group['severity']} {code}#{digest}"] += 1
+            ids[f"{group['severity']} {name}#{digest}"] += 1
             (full_errors if group["severity"] == "error"
-             else full_warnings).append(f"{code}: {item['message'][:FULL_DIAGNOSTIC_CHAR_LIMIT]}")
+             else full_warnings).append(f"{name}: {item['message'][:FULL_DIAGNOSTIC_CHAR_LIMIT]}")
             if code == SCHEMA_UNREACHABLE:
                 missing.update(re.findall(r'JSON Schema "([^"]{1,300})"', item["message"][:400]) or ["(unnamed)"])
             if group["severity"] == "error":
@@ -178,6 +186,10 @@ def _schema_unreachable(result: dict[str, Any]) -> bool:
     return any(key.split(" ", 1)[1].startswith(SCHEMA_UNREACHABLE) for key in _problem_ids(result))
 
 
+def theme_unchecked(result: dict[str, Any]) -> bool:
+    return any(key.split(" ", 1)[1].startswith(THEME_UNREACHABLE) for key in _problem_ids(result))
+
+
 def _outage(result: dict[str, Any]) -> bool:
     """Nothing could be fetched. Microsoft publishes the schemas of a new Power BI version late, so single ones may be
     missing for months; versionMetadata, which every report names, and pagesMetadata have long been there, so if one
@@ -210,10 +222,13 @@ def introduced(before: dict[str, Any], after: dict[str, Any], *, same_folder: bo
     shortcut: a copy elsewhere is compared per code, so one fixed plus one new problem of the same
     code cancel out; compare paths relative to the report if a restyle ever fixes errors.
     """
-    # A schema missing in both runs (see schema_gap) is no problem of the report.
-    before, after = ({**r, "problemIds": {k: n for k, n in _problem_ids(r).items() if SCHEMA_UNREACHABLE not in k},
+    # A schema that could not be fetched is no problem of the report (see schema_gap and theme_unchecked).
+    def fetch(key: str) -> bool:
+        return SCHEMA_UNREACHABLE in key or THEME_UNREACHABLE in key
+
+    before, after = ({**r, "problemIds": {k: n for k, n in _problem_ids(r).items() if not fetch(k)},
                       "warningCount": (r.get("warningCount") or 0) - sum(
-                          n for k, n in _problem_ids(r).items() if SCHEMA_UNREACHABLE in k)} for r in (before, after))
+                          n for k, n in _problem_ids(r).items() if fetch(k))} for r in (before, after))
 
     def code(key: str) -> str:
         return re.split(r"[#:]", key, maxsplit=1)[0]
@@ -259,7 +274,10 @@ def validate(report_dir: str | Path, timeout: int = 300,
             time.sleep(delay)
         result = _run([path, "validate", str(report_dir)], timeout)
         # Retry while any schema fetch failed: a real warning beside it must not hide the outage.
-        if result["returncode"] is None or not _outage(_structured(result["stdout"], result["returncode"])):
+        if result["returncode"] is None:
+            break
+        answer = _structured(result["stdout"], result["returncode"])
+        if not (_outage(answer) or theme_unchecked(answer)):
             break
     record["schema_retries"] = attempt
     record["returncode"] = result["returncode"]

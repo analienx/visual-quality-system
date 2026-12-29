@@ -294,7 +294,7 @@ def test_slicers_have_no_strips_behind_title_and_items(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("brand,own,light", [
     ("#6B2FA0,#FFB300", {}, True), ("#FFB300,#6B2FA0", {}, False), ("#6B2FA0,#FFB300", {"dataPoint": []}, False),
-    ("#6B2FA0,#FFB300", {"labels": [{"properties": []}]}, True), ("#6B2FA0,#FFB300", {"labels": []}, True)])
+    ("#6B2FA0,#FFB300", {"labels": []}, True)])
 def test_funnel_numbers_are_readable_on_their_bars(tmp_path, monkeypatch, brand, own, light):
     report = build_report(tmp_path / "src")
     file = min(report.rglob("visual.json"))
@@ -307,6 +307,64 @@ def test_funnel_numbers_are_readable_on_their_bars(tmp_path, monkeypatch, brand,
     ink = json.loads((out / "theme-manifest.json").read_text(encoding="utf-8"))["palette"]["foreground"]
     copy = json.loads((next(out.glob("*.Report")) / file.relative_to(report)).read_text(encoding="utf-8"))
     assert (ink in json.dumps(copy["visual"]["objects"].get("labels"))) is light
+
+
+@pytest.mark.parametrize("kind,fill_group,ink_group,ink_name,fill,ink", [
+    ("actionButton", "fill", "text", "fontColor", "#E31B1E", "#FFFFFF"),
+    ("cardVisual", "fillCustom", "value", "fontColor", "#F6F6F6", "#141414")])
+def test_dark_mode_leaves_no_light_button_or_card(tmp_path, monkeypatch, kind, fill_group, ink_group, ink_name, fill, ink):
+    from vqs.colours import contrast
+    report = build_report(tmp_path / "src")
+    file = next(report.glob("definition/pages/*/visuals/*/visual.json"))
+    doc = json.loads(file.read_text(encoding="utf-8"))
+    colour = lambda c: {"solid": {"color": {"expr": {"Literal": {"Value": f"'{c}'"}}}}}
+    doc["visual"].update(visualType=kind, objects={
+        fill_group: [{"properties": {"fillColor": colour(fill)}, "selector": {"id": "default"}}],
+        ink_group: [{"properties": {ink_name: colour(ink)}, "selector": {"id": "default"}}]})
+    file.write_text(json.dumps(doc), encoding="utf-8")
+    monkeypatch.setattr(mscli, "validate", lambda *a, **k: _answer())
+    out = tmp_path / "out"
+    assert main(["restyle", str(report), "--brand", "#2F9BFF", "--mode", "dark", "--out", str(out)]) == 0
+    objects = json.loads((next(out.glob("*.Report")) / file.relative_to(report)).read_text(encoding="utf-8"))["visual"]["objects"]
+    get = lambda g, k: objects[g][0]["properties"][k]["solid"]["color"]["expr"]["Literal"]["Value"].strip("'")
+    new_fill, new_ink = get(fill_group, "fillColor"), get(ink_group, ink_name)
+    assert contrast(new_fill, "#FFFFFF") > 2 and contrast(new_fill, new_ink) >= 4.5
+
+
+@pytest.mark.parametrize("kind,group,prop,size,mode,dimmed", [
+    ("gauge", "background", "color", (310, 396), "dark", True),
+    ("shape", "fill", "fillColor", (1280, 80), "dark", True),
+    ("actionButton", "fill", "fillColor", (1280, 720), "dark", True),
+    ("actionButton", "fill", "fillColor", (120, 36), "dark", True),
+    ("actionButton", "fill", "fillColor", (67, 22), "dark", True),
+    ("shape", "fill", "fillColor", (16, 16), "dark", False),  # a marker is an accent
+    ("lineChart", "visualTooltip", "background", (400, 300), "dark", True),
+    ("shape", "background", "color", (1280, 4), "dark", False),  # so is a thin strip
+    ("lineChart", "dataPoint", "fill", (400, 300), "dark", False),
+    ("slicer", "items", "background", (200, 300), "dark", True),
+    ("tableEx", "values", "backColorPrimary", (500, 300), "dark", True),
+    ("gauge", "background", "color", (310, 396), "light", False),
+    ("shape", "fill", "fillColor", ("wide", None), "dark", False)])
+def test_dark_mode_dims_panels_that_take_a_theme_colour(tmp_path, monkeypatch, kind, group, prop, size, mode, dimmed):
+    from vqs.colours import contrast
+    report = build_report(tmp_path / "src")
+    file = min(report.rglob("visual.json"))
+    doc = json.loads(file.read_text(encoding="utf-8"))
+    themed = {"ThemeDataColor": {"ColorId": 3, "Percent": 0}}
+    entry = [{"properties": {prop: {"solid": {"color": {"expr": themed}}}}}]
+    holder = "visualContainerObjects" if group in ("background", "visualTooltip") else "objects"
+    doc["visual"].update({"visualType": kind, "objects": {}, "visualContainerObjects": {}, holder: {group: entry}})
+    doc["position"].update(width=size[0], height=size[1])
+    file.write_text(json.dumps(doc), encoding="utf-8")
+    monkeypatch.setattr(mscli, "validate", lambda *a, **k: _answer())
+    out = tmp_path / "out"
+    assert main(["restyle", str(report), "--brand", "#2F9BFF,#FFF200", "--mode", mode, "--out", str(out)]) == 0
+    copy = json.loads((next(out.glob("*.Report")) / file.relative_to(report)).read_text(encoding="utf-8"))
+    expr = copy["visual"][holder][group][0]["properties"][prop]["solid"]["color"]["expr"]
+    if dimmed:
+        assert contrast(expr["Literal"]["Value"].strip("'"), "#FFFFFF") > 4.5
+    else:
+        assert expr == themed
 
 
 @pytest.mark.parametrize("change", [
@@ -333,3 +391,327 @@ def test_gate_judges_text_on_the_page_colour_a_reader_sees(through, margin, seen
     page = {"objects": {"background": fill("#102030", through), **({"outspace": fill(margin)} if margin else {})}}
     found = colours._paper(page, {})
     assert all(abs(a - b) < 0.01 for a, b in zip(colours.rgb(found), colours.rgb(seen)))
+
+
+@pytest.mark.parametrize("shape,behind", [((175, 25, 50, 10), "#FFFFFF"), ((0, 0, 400, 80), "#2F9BFF")])
+def test_only_a_shape_covering_half_is_the_background_of_a_text(tmp_path, shape, behind):
+    from vqs import colours
+
+    def ink(color):
+        return {"solid": {"color": {"expr": {"Literal": {"Value": f"'{color}'"}}}}}
+
+    box = dict(zip(("x", "y", "width", "height"), shape))
+    docs = {
+        "under": {"position": {**box, "z": 1}, "visual": {"visualType": "shape", "objects": {
+            "fill": [{"properties": {"fillColor": ink("#2F9BFF")}}]}}},
+        "over": {"position": {"x": 0, "y": 0, "width": 400, "height": 60, "z": 2}, "visual": {
+            "visualType": "slicer", "visualContainerObjects": {
+                "background": [{"properties": {"show": {"expr": {"Literal": {"Value": "false"}}}}}],
+                "title": [{"properties": {"fontColor": ink("#EEEEEE")}}]}}}}
+    page = {"objects": {"background": [{"properties": {"color": ink("#FFFFFF"),
+                                                       "transparency": {"expr": {"Literal": {"Value": "0D"}}}}}]}}
+    rows = colours.page_text(page, docs, colours.tokens(tmp_path))
+    assert [ground for name, _, _, ground in rows if name == "over"] == [behind]
+
+
+def _themed(slot, percent=0):
+    return {"solid": {"color": {"expr": {"ThemeDataColor": {"ColorId": slot, "Percent": percent}}}}}
+
+
+def _restyled_visual(tmp_path, monkeypatch, **change):
+    report = build_report(tmp_path / "src")
+    file = min(report.rglob("visual.json"))
+    doc = json.loads(file.read_text(encoding="utf-8"))
+    doc["visual"].update(change)
+    file.write_text(json.dumps(doc), encoding="utf-8")
+    monkeypatch.setattr(mscli, "validate", lambda *a, **k: _answer())
+    out = tmp_path / "out"
+    assert main(["restyle", str(report), "--brand", "#2F9BFF,#FFF200", "--mode", "dark", "--out", str(out)]) == 0
+    copy = next(out.glob("*.Report"))
+    theme_file = next(copy.glob("StaticResources/RegisteredResources/VQS*.json"))
+    return json.loads((copy / file.relative_to(report)).read_text(encoding="utf-8"))["visual"], json.loads(
+        theme_file.read_text(encoding="utf-8"))
+
+
+def _hex(color):
+    return color["solid"]["color"]["expr"]["Literal"]["Value"].strip("'")
+
+
+def test_dark_mode_colours_the_area_around_the_page_and_keeps_dark_shades_dark(tmp_path, monkeypatch):
+    from vqs.colours import lightness
+
+    entry = [{"properties": {"color": _themed(3, -0.5)}}]
+    visual, theme_doc = _restyled_visual(tmp_path, monkeypatch, visualContainerObjects={"background": entry})
+    outspace = theme_doc["visualStyles"]["page"]["*"]["outspace"][0]
+    assert lightness(outspace["color"]["solid"]["color"]) < 0.3
+    color = visual["visualContainerObjects"]["background"][0]["properties"]["color"]
+    assert color == _themed(3, -0.5)  # half of a yellow is already dark: not turned into a pale panel
+
+
+def test_a_funnel_bar_makes_room_for_its_recoloured_numbers(tmp_path, monkeypatch):
+    from vqs.colours import contrast
+
+    # White numbers on a pale tint: in dark mode the numbers turn dark and so does the tint.
+    objects = {"labels": [{"properties": {"color": _themed(0)}}], "dataPoint": [{"properties": {"fill": _themed(2, 0.4)}}]}
+    visual, _ = _restyled_visual(tmp_path, monkeypatch, visualType="funnel", objects=objects)
+    label = _hex(visual["objects"]["labels"][0]["properties"]["color"])
+    assert contrast(label, _hex(visual["objects"]["dataPoint"][0]["properties"]["fill"])) >= 4.5
+
+
+def test_tooltip_text_follows_its_dimmed_background(tmp_path, monkeypatch):
+    from vqs.colours import contrast
+
+    dark = {"solid": {"color": {"expr": {"Literal": {"Value": "'#202020'"}}}}}
+    tip = [{"properties": {"background": _themed(3), "titleFontColor": dark, "valueFontColor": dark}}]
+    visual, _ = _restyled_visual(tmp_path, monkeypatch, visualContainerObjects={"visualTooltip": tip})
+    props = visual["visualContainerObjects"]["visualTooltip"][0]["properties"]
+    for name in ("titleFontColor", "valueFontColor"):
+        assert contrast(_hex(props[name]), _hex(props["background"])) >= 4.5
+
+
+def test_a_pale_table_stripe_turns_into_a_quiet_dark_one(tmp_path, monkeypatch):
+    from vqs.colours import mix
+
+    objects = {"values": [{"properties": {"backColorSecondary": _themed(3, 0.6)}}]}
+    visual, theme_doc = _restyled_visual(tmp_path, monkeypatch, visualType="tableEx", objects=objects)
+    stripe = _hex(visual["objects"]["values"][0]["properties"]["backColorSecondary"])
+    assert stripe == mix(theme_doc["dataColors"][1], theme_doc["background"], 0.6)
+
+
+@pytest.mark.parametrize("change", [
+    {"objects": "x"}, {"objects": [1]}, {"objects": {"labels": "x", "dataPoint": 3}},
+    {"objects": {"labels": [{"properties": "y"}], "dataPoint": ["x"]}},
+    {"objects": {"labels": [{"properties": {"color": _themed(0)}}], "dataPoint": ["x", {"properties": 5}]}},
+    {"visualContainerObjects": "x"}, {"visualContainerObjects": {"visualTooltip": [{"properties": 5}]}}])
+def test_a_wrongly_shaped_funnel_or_tooltip_never_crashes_restyle(tmp_path, monkeypatch, change):
+    report = build_report(tmp_path / "src")
+    file = min(report.rglob("visual.json"))
+    doc = json.loads(file.read_text(encoding="utf-8"))
+    doc["visual"].update({"visualType": "funnel", **change})
+    file.write_text(json.dumps(doc), encoding="utf-8")
+    monkeypatch.setattr(mscli, "validate", lambda *a, **k: _answer())
+    assert main(["restyle", str(report), "--brand", "#2F9BFF,#FFF200", "--mode", "dark",
+                 "--out", str(tmp_path / "out")]) in (0, 1, 2)
+
+
+def _with_theme(tmp_path, name="Own.json", base=False, **styles):
+    report = build_report(tmp_path / name)
+    folder = report / "StaticResources" / ("SharedResources/BaseThemes" if base else "RegisteredResources")
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / name).write_text(json.dumps({"name": "Own", "visualStyles": {k: {"*": v} for k, v in styles.items()}}),
+                               encoding="utf-8")
+    file = report / "definition" / "report.json"
+    doc = json.loads(file.read_text(encoding="utf-8"))
+    doc.setdefault("themeCollection", {})["baseTheme" if base else "customTheme"] = {
+        "name": name.removesuffix(".json") if base else name, "type": "SharedResources" if base else "RegisteredResources"}
+    file.write_text(json.dumps(doc), encoding="utf-8")
+    return report
+
+
+def _new_styles(report, tmp_path, monkeypatch, mode):
+    monkeypatch.setattr(mscli, "validate", lambda *a, **k: _answer())
+    out = tmp_path / f"out-{mode}"
+    assert main(["restyle", str(report), "--brand", "#2F9BFF", "--mode", mode, "--out", str(out)]) == 0
+    return json.loads(next(out.rglob("VQS*.json")).read_text(encoding="utf-8"))["visualStyles"]
+
+
+@pytest.mark.parametrize("mode, panel, text", [("dark", "#BCD9FF", "#455A64"), ("light", "#0A2A5C", "#9ADCDC")])
+@pytest.mark.parametrize("base", [False, True])
+def test_panels_and_texts_a_theme_sets_for_one_visual_type_stay_readable(tmp_path, monkeypatch, mode, panel, text, base):
+    solid = {"solid": {"color": panel}}
+    report = _with_theme(tmp_path, base=base, slicer={"background": [{"color": solid, "transparency": 20}]}, lineChart={
+        "title": [{"fontColor": {"solid": {"color": text}}, "fontSize": 14}],
+        "categoryAxis": [{"labelColor": {"solid": {"color": text}}}]})
+    styles = _new_styles(report, tmp_path, monkeypatch, mode)
+    slicer, chart = styles["slicer"]["*"], styles["lineChart"]["*"]
+    ground = styles["*"]["*"]["background"][0]["color"]["solid"]["color"]
+    # Of a theme below the report's own one only the colours are taken: Power BI keeps applying the rest itself.
+    assert (slicer["background"][0].get("transparency"), chart["title"][0].get("fontSize")) == ((None, None) if base else (20, 14))
+    assert theme.contrast_ratio(slicer["header"][0]["fontColor"]["solid"]["color"],
+                          slicer["background"][0]["color"]["solid"]["color"]) >= 4.5
+    for shown in (chart["title"][0]["fontColor"], chart["categoryAxis"][0]["labelColor"]):
+        assert theme.contrast_ratio(shown["solid"]["color"], ground) >= 4.5
+
+
+@pytest.mark.parametrize("styles", [3, {"slicer": 3}, {"slicer": {"*": 3}}, {"slicer": {"*": {"background": 3, "title": [3]}}},
+                                    {"slicer": {"*": {"background": [{"color": [1]}], "title": [{"fontColor": 5}]}}}])
+def test_a_wrongly_shaped_theme_style_is_skipped(tmp_path, monkeypatch, styles):
+    report = _with_theme(tmp_path)
+    file = next(report.rglob("Own.json"))
+    file.write_text(json.dumps({"name": "Own", "visualStyles": styles}), encoding="utf-8")
+    assert colours.tokens(report)["panels"] == {"textbox": None}
+    monkeypatch.setattr(mscli, "validate", lambda *a, **k: _answer())
+    assert main(["restyle", str(report), "--mode", "dark", "--out", str(tmp_path / "out")]) in (0, 2)
+
+
+def test_gate_sees_light_text_on_a_panel_that_only_the_theme_colours(tmp_path):
+    def write(name, panel):
+        report = _with_theme(tmp_path, name, slicer={"background": [{"color": {"solid": {"color": panel}}}]})
+        file = min(report.rglob("visual.json"))
+        doc = json.loads(file.read_text(encoding="utf-8"))
+        doc["visual"] = {"visualType": "slicer", "objects": {"header": [{"properties": {"fontColor": {"solid": {"color": {
+            "expr": {"Literal": {"Value": "'#F1F5F9'"}}}}}}}]}}
+        file.write_text(json.dumps(doc), encoding="utf-8")
+        return report
+    dark, light = write("Dark.json", "#111C2E"), write("Light.json", "#BCD9FF")
+    assert "text_unreadable" in {p["rule"] for p in meaning.compare(dark, light)["problems"]}
+    assert "text_unreadable" not in {p["rule"] for p in meaning.compare(dark, dark)["problems"]}
+
+
+@pytest.mark.parametrize("mode", ["light", "dark"])
+def test_a_green_number_in_a_new_card_stays_green(tmp_path, monkeypatch, mode):
+    report = build_report(tmp_path / "src")
+    files = sorted(report.rglob("visual.json"))[:3]
+    assert len(files) == 3
+    for file, color in zip(files, ("#16A34A", "#1F2937", "#1F2937")):
+        doc = json.loads(file.read_text(encoding="utf-8"))
+        doc["visual"] = {"visualType": "cardVisual", "objects": {"value": [{"properties": {"fontColor": {"solid": {"color": {
+            "expr": {"Literal": {"Value": f"'{color}'"}}}}}}, "selector": {"id": "default"}}]}}
+        file.write_text(json.dumps(doc), encoding="utf-8")
+    monkeypatch.setattr(mscli, "validate", lambda *a, **k: _answer())
+    assert main(["restyle", str(report), "--mode", mode, "--out", str(tmp_path / "out")]) == 0
+    copy = next((tmp_path / "out").glob("*.Report"))
+    shown = [_hex(json.loads((copy / f.relative_to(report)).read_text(encoding="utf-8"))["visual"]["objects"]["value"][0][
+        "properties"]["fontColor"]) for f in files]
+    assert colours.signal(shown[0]) == "green" and not colours.signal(shown[1])
+
+
+PICTURE = {"image": {"name": {"expr": {"Literal": {"Value": "'a.png'"}}}, "url": {"expr": {"ResourcePackageItem": {
+    "PackageName": "RegisteredResources", "PackageType": 1, "ItemName": "a.png"}}}}}
+
+
+def _with_picture(folder, picture=PICTURE, transparency="0D"):
+    report = build_report(folder)
+    file = min(report.rglob("page.json"))
+    page = json.loads(file.read_text(encoding="utf-8"))
+    page["objects"] = {"background": [{"properties": {"image": picture, "transparency": {
+        "expr": {"Literal": {"Value": transparency}}}}}]}
+    file.write_text(json.dumps(page), encoding="utf-8")
+    return report, file.relative_to(report)
+
+
+@pytest.mark.parametrize("mode, picture, before, after", [
+    ("dark", PICTURE, "0D", 85), ("light", PICTURE, "0D", 0), ("dark", PICTURE, "90D", 90), ("dark", {"image": None}, "0D", None),
+    ("dark", [], "0D", None)])
+def test_a_page_picture_makes_room_for_the_dark_page(tmp_path, monkeypatch, capsys, mode, picture, before, after):
+    report, page = _with_picture(tmp_path / "src", picture, before)
+    monkeypatch.setattr(mscli, "validate", lambda *a, **k: _answer())
+    assert main(["restyle", str(report), "--mode", mode, "--out", str(tmp_path / "out")]) == 0
+    copy = next((tmp_path / "out").glob("*.Report"))
+    assert colours.page_picture(json.loads((copy / page).read_text(encoding="utf-8"))) == after
+    assert ("85% see-through" in capsys.readouterr().out) == (after == 85)
+    assert "picture_not_adapted" not in {p["rule"] for p in meaning.compare(report, copy)["problems"]}
+
+
+def test_gate_names_a_dark_page_that_kept_its_picture(tmp_path, monkeypatch):
+    report, page = _with_picture(tmp_path / "src")
+    monkeypatch.setattr(mscli, "validate", lambda *a, **k: _answer())
+    assert main(["restyle", str(report), "--mode", "dark", "--out", str(tmp_path / "out")]) == 0
+    copy = next((tmp_path / "out").glob("*.Report"))
+    doc = json.loads((copy / page).read_text(encoding="utf-8"))
+    doc["objects"]["background"][0]["properties"]["transparency"]["expr"]["Literal"]["Value"] = "0D"
+    (copy / page).write_text(json.dumps(doc), encoding="utf-8")
+    assert "picture_not_adapted" in {p["rule"] for p in meaning.compare(report, copy)["problems"]}
+    assert "picture_not_adapted" not in {p["rule"] for p in meaning.compare(copy, copy)["problems"]}
+
+
+def test_text_on_a_see_through_page_is_judged_by_the_dark_margin(tmp_path, monkeypatch):
+    report = build_report(tmp_path / "src")
+    page = min(report.rglob("page.json"))
+    doc = json.loads(page.read_text(encoding="utf-8"))
+    doc["objects"] = {"background": [{"properties": {"transparency": {"expr": {"Literal": {"Value": "100D"}}}}}]}
+    page.write_text(json.dumps(doc), encoding="utf-8")
+    file = min(page.parent.rglob("visual.json"))
+    visual = json.loads(file.read_text(encoding="utf-8"))
+    visual["visual"] = {"visualType": "lineChart", "objects": {"categoryAxis": [{"properties": {"labelColor": {"solid": {"color": {
+        "expr": {"Literal": {"Value": "'#333333'"}}}}}}}]}, "visualContainerObjects": {"background": [
+            {"properties": {"show": {"expr": {"Literal": {"Value": "false"}}}}}]}}
+    file.write_text(json.dumps(visual), encoding="utf-8")
+    monkeypatch.setattr(mscli, "validate", lambda *a, **k: _answer())
+    assert main(["restyle", str(report), "--mode", "dark", "--out", str(tmp_path / "out")]) == 0
+    copy = next((tmp_path / "out").glob("*.Report"))
+    shown = json.loads((copy / file.relative_to(report)).read_text(encoding="utf-8"))["visual"]["objects"]["categoryAxis"][0]
+    margin = colours.tokens(copy)["margin"]
+    assert colours.lightness(margin) < 0.3
+    assert theme.contrast_ratio(_hex(shown["properties"]["labelColor"]), margin) >= 4.5
+
+
+@pytest.mark.parametrize("mode, kept", [("light", True), ("dark", False)])
+def test_white_text_on_a_page_picture_stays_white_while_the_picture_stays(tmp_path, monkeypatch, mode, kept):
+    report, page = _with_picture(tmp_path / "src")
+    file = min((report / page).parent.rglob("visual.json"))
+    doc = json.loads(file.read_text(encoding="utf-8"))
+    doc["visual"] = {"visualType": "textbox", "objects": {"general": [{"properties": {"paragraphs": [{"textRuns": [
+        {"value": "Sales", "textStyle": {"color": "#FFFFFF"}}]}]}}]}}
+    file.write_text(json.dumps(doc), encoding="utf-8")
+    monkeypatch.setattr(mscli, "validate", lambda *a, **k: _answer())
+    assert main(["restyle", str(report), "--mode", mode, "--out", str(tmp_path / "out")]) == 0
+    copy = next((tmp_path / "out").glob("*.Report"))
+    run = json.loads((copy / file.relative_to(report)).read_text(encoding="utf-8"))["visual"]["objects"]["general"][0][
+        "properties"]["paragraphs"][0]["textRuns"][0]["textStyle"]["color"]
+    if kept:
+        assert run == "#FFFFFF"
+    else:
+        assert theme.contrast_ratio(run, colours.tokens(copy)["margin"]) >= 4.5
+
+
+def _card_on(folder, under, own=None):
+    """A white-numbered card on a visual of type `under`, or on a panel of its `own`."""
+    report = build_report(folder)
+    file = min(min(report.rglob("page.json")).parent.rglob("visual.json"))
+    doc = json.loads(file.read_text(encoding="utf-8"))
+    panel = [{"properties": {"show": {"expr": {"Literal": {"Value": "true" if own else "false"}}}, **(own or {})}}]
+    doc["visual"] = {"visualType": "card", "objects": {"labels": [{"properties": {"color": {"solid": {"color": {
+        "expr": {"Literal": {"Value": "'#FFFFFF'"}}}}}}}]}, "visualContainerObjects": {"background": panel}}
+    doc["position"] = {"x": 20, "y": 20, "z": 9, "width": 100, "height": 60}
+    file.write_text(json.dumps(doc), encoding="utf-8")
+    if under:
+        doc.update(name="under", visual={"visualType": under}, position={"x": 0, "y": 0, "z": 1, "width": 400, "height": 300})
+        (file.parent.parent / "under").mkdir()
+        (file.parent.parent / "under" / "visual.json").write_text(json.dumps(doc), encoding="utf-8")
+    return report, file.relative_to(report)
+
+
+BY_VALUE = {"color": {"solid": {"color": {"expr": {"Conditional": {"Cases": [{"Condition": {"Literal": {"Value": "true"}}, "Value": {
+    "Literal": {"Value": "'#a1343c'"}}}]}}}}}}
+
+
+@pytest.mark.parametrize("under, own, kept", [("image", None, True), (None, None, False), ("image", BY_VALUE, False)])
+def test_only_text_on_a_picture_keeps_its_colour(tmp_path, monkeypatch, under, own, kept):
+    report, file = _card_on(tmp_path / "src", under, own)
+    monkeypatch.setattr(mscli, "validate", lambda *a, **k: _answer())
+    assert main(["restyle", str(report), "--mode", "light", "--out", str(tmp_path / "out")]) == 0
+    copy = next((tmp_path / "out").glob("*.Report"))
+    visual = json.loads((copy / file).read_text(encoding="utf-8"))["visual"]
+    assert (_hex(visual["objects"]["labels"][0]["properties"]["color"]) == "#FFFFFF") == kept
+
+
+@pytest.mark.parametrize("run", [{"value": "Sales", "textStyle": {"fontSize": "20pt"}}, {"value": "Sales"}])
+def test_text_without_a_colour_of_its_own_stays_readable_on_a_coloured_page(tmp_path, monkeypatch, run):
+    report, _ = _card_on(tmp_path / "src", None)
+    page = min(report.rglob("page.json"))
+    doc = json.loads(page.read_text(encoding="utf-8"))
+    doc["objects"] = {"background": [{"properties": {"color": {"solid": {"color": {"expr": {"ThemeDataColor": {
+        "ColorId": 2, "Percent": 0}}}}}, "transparency": {"expr": {"Literal": {"Value": "0D"}}}}}]}
+    page.write_text(json.dumps(doc), encoding="utf-8")
+    file = min(page.parent.rglob("visual.json"))
+    doc = json.loads(file.read_text(encoding="utf-8"))
+    doc["visual"] = {"visualType": "textbox", "objects": {"general": [{"properties": {"paragraphs": [{"textRuns": [run]}]}}]}}
+    file.write_text(json.dumps(doc), encoding="utf-8")
+    monkeypatch.setattr(mscli, "validate", lambda *a, **k: _answer())
+    assert main(["restyle", str(report), "--mode", "light", "--brand", "#4B0F7A", "--out", str(tmp_path / "out")]) == 0
+    copy = next((tmp_path / "out").glob("*.Report"))
+    rows = [pair for (_, visual, _), pair in colours.report_text(copy).items() if visual == file.parent.name]
+    assert rows and all(theme.contrast_ratio(*pair) >= 4.5 for pair in rows)
+
+
+def test_text_on_a_picture_that_already_has_its_colour_is_not_written_again(tmp_path, monkeypatch):
+    report, file = _card_on(tmp_path / "src", "image")
+    doc = json.loads((report / file).read_text(encoding="utf-8"))
+    white = {"solid": {"color": {"expr": {"ThemeDataColor": {"ColorId": 0, "Percent": 0}}}}}
+    doc["visual"]["objects"]["labels"][0]["properties"]["color"] = white
+    (report / file).write_text(json.dumps(doc), encoding="utf-8")
+    monkeypatch.setattr(mscli, "validate", lambda *a, **k: _answer())
+    assert main(["restyle", str(report), "--mode", "light", "--out", str(tmp_path / "out")]) == 0
+    copy = next((tmp_path / "out").glob("*.Report"))
+    assert json.loads((copy / file).read_text(encoding="utf-8"))["visual"]["objects"]["labels"][0]["properties"]["color"] == white

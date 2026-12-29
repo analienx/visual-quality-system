@@ -229,7 +229,8 @@ def _off_canvas(pos: Any, width: Any, height: Any) -> bool:
             and all(_finite(pos.get(k)) for k in ("x", "y", "width", "height"))):
         return False
     x, y, w, h = (float(pos[k]) for k in ("x", "y", "width", "height"))
-    return x < 0 or y < 0 or x + w > float(width) + 0.01 or y + h > float(height) + 0.01
+    # Desktop saves edges such as 1280.08 on a 1280 px page: under a pixel is rounding.
+    return x < 0 or y < 0 or x + w > float(width) + 1 or y + h > float(height) + 1
 
 
 def _at(doc: Any, pointer: str) -> Any:
@@ -684,9 +685,11 @@ def xray_report(
     # 1. Reuse already-parsed PBIR data for low-noise spacing audit (zero extra reads!).
     # Off-canvas visuals are reported below as hard issues; their spacing is meaningless
     # and would otherwise make the whole spacing audit unmeasurable.
-    comp_pages = [{**page, "visuals": [v for v in page.get("visuals") or []
-                                       if not _off_canvas(v.get("position"), page.get("width"), page.get("height"))]}
-                  for page in composition_facts(read_data)]
+    comp_pages = []
+    for page in composition_facts(read_data):
+        placed = [v for v in page.get("visuals") or []
+                  if not _off_canvas(v.get("position"), page.get("width"), page.get("height"))]
+        comp_pages.append({**page, "visuals": placed, "edges_unknown": len(placed) < len(page.get("visuals") or [])})
     spacing_res = _audit_composition(comp_pages, before_digest, local_formats)
 
     # 2. Per-page structural + style + color + table extraction.
@@ -1286,7 +1289,11 @@ def flat_findings(payload: Mapping[str, Any], visuals_docs: Mapping[tuple[str, s
     for drift in payload.get("cross_page_drift") or []:
         values = drift["values_by_page"]
         usual = _mode_value(list(values.values()))
-        off = sorted(pid for pid, value in values.items() if value != usual)
+        # A page using only some of the usual values is not odd: removing one table must not raise a finding.
+        off = sorted(pid for pid, value in values.items() if value != usual
+                     and not (isinstance(value, list) and isinstance(usual, list) and all(v in usual for v in value)))
+        if not off:
+            continue
         odd = ", ".join(f"{pid}={values[pid]}" for pid in off)
         distinct = len({json.dumps(v, sort_keys=True) for v in values.values()})
         add(f"drift.{drift['dimension']}", None, None,

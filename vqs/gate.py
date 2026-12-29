@@ -153,6 +153,17 @@ def _policy_identity(config: dict[str, Any]) -> dict[str, str]:
     return {"schema": SCHEMA_VERSION, "sha256": policy_sha256(config)}
 
 
+def _on_pictures(finding: dict[str, Any]) -> str:
+    """In plain words: why contrast could not be judged, and where to look."""
+    detail = finding.get("detail") if finding.get("check") == "typography.text_contrast" else None
+    detail = detail.get("evidence") if isinstance(detail, dict) else None
+    rows = detail.get("unresolved") if isinstance(detail, dict) and not detail.get("failures") else None
+    rows = [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+    pages = sorted({str(row.get("page")) for row in rows if row.get("page")})
+    return (f"{len(rows)} texts lie on a picture or a see-through area, where VQS cannot judge whether they are readable. "
+            f"Look at the page{'s' * (len(pages) > 1)} {', '.join(pages[:8])}{' and more' * (len(pages) > 8)}") if pages else ""
+
+
 def _items(findings: list[dict[str, Any]], facts: Any) -> list[dict[str, Any]]:
     """Subject-level items for every failing/blocked finding."""
     from vqs.repair.decisions import normalize_findings, subject_of
@@ -185,7 +196,7 @@ def _items(findings: list[dict[str, Any]], facts: Any) -> list[dict[str, Any]]:
                 "subject": subject, "check": check, "status": record_status,
                 "page": record.get("page"), "visual": record.get("visual"),
                 "cohort": record.get("cohort"), "pair": record.get("pair"),
-                "message": f"{check}: {record.get('reason', '')}"[:600]})
+                "message": f"{check}: {_on_pictures(finding) or record.get('reason', '')}"[:600]})
             if record_status == "blocked":
                 out[subject]["status"] = "blocked"
             found = True
@@ -759,12 +770,13 @@ def run(head: str, *, baseline: Path | None = None, model: str | None = None,
 def _meaning(head: str, model: str | None, head_eval: dict[str, Any], base: str,
              base_eval: dict[str, Any], style_only: bool) -> dict[str, Any]:
     """Add meaning problems to the head's items (so waivers apply); return the notes."""
+    from vqs.check import RULES, added
     from vqs.meaning import compare as compare_meaning
     from vqs.source_paths import resolve_project_input
 
+    models = [Path(m) if m else None for m in (resolve_project_input(base, None)[1], resolve_project_input(head, model)[1])]
     found = compare_meaning(base_eval["report"], head_eval["report"],
-                            resolve_project_input(base, None)[1] or _unread_model(base),
-                            resolve_project_input(head, model)[1] or _unread_model(head))
+                            models[0] or _unread_model(base), models[1] or _unread_model(head))
     # Units, decimals and a scale that turns with dark mode are styling: worth a note, never a style-only failure.
     kept = [n for n in found["notes"] if not style_only or n["rule"] in ("number_format_changed", "scale_turned_with_page")]
     failing = found["problems"] + [n for n in found["notes"] if n not in kept]
@@ -772,6 +784,10 @@ def _meaning(head: str, model: str | None, head_eval: dict[str, Any], base: str,
         "subject": ":".join(filter(None, (f"meaning.{f['rule']}", f["page"], f["visual"]))),
         "check": f"meaning.{f['rule']}", "status": "fail", "page": f["page"], "visual": f["visual"],
         "message": f"meaning.{f['rule']}: {f['message']}"[:600]} for f in failing]
+    head_eval["items"] += [{
+        "subject": f"meaning.readers.{rule}:{place}", "check": f"meaning.readers.{rule}", "status": "fail", "page": None, "visual": None,
+        "message": f"{place}. {RULES[rule][0]}. Fix: {RULES[rule][1]}"[:600]}
+        for rule, place in added((Path(base_eval["report"]), models[0]), (Path(head_eval["report"]), models[1]))]
     return {"status": "checked", "notes": [n["message"] for n in kept], **({"formulas": found["formulas"]} if found["formulas"] else {})}
 
 
@@ -789,6 +805,34 @@ def compact(result: dict[str, Any], limit: int = 50) -> dict[str, Any]:
         if key in item} for item in result.get("new", [])][:limit]
     out["fixed"] = result.get("fixed", [])[:limit]
     return out
+
+
+def render_text(result: dict[str, Any], most: int = 12) -> str:
+    """The same in a few lines; expects the result of `compact`."""
+    if result["verdict"] not in ("pass", "fail"):
+        return f"BLOCKED, not a pass: {result.get('reason') or 'could not be checked'}"
+    meaning, lines = result.get("meaning") or {}, []
+
+    def part(rows: list[str], total: int) -> None:
+        lines.extend(f"- {row}" for row in rows[:most])
+        if total > most:
+            lines.append(f"- and {total - most} more: --format json lists them")
+
+    count = int((result.get("counts") or {}).get("new", len(result.get("new", []))))
+    lines.append(f"{'PASS' if result['verdict'] == 'pass' else 'FAIL'}: {count} new problem{'s' * (count != 1)}")
+    part([item["message"] + (f" (decision_id {item['decision_id']})" if item.get("decision_id") else "") for item in result.get("new", [])], count)
+    if formulas := meaning.get("formulas"):
+        lines.append("Changed formulas, tell the person:")
+        part([f"{row['formula']}: {row['was']} -> {row['now']}; seen in {', '.join(row['shown_on']) or 'no visual'}" for row in formulas],
+             meaning["formulas_total"])
+    if notes := meaning.get("notes"):
+        lines.append("Also changed:")
+        part(notes, meaning["notes_total"])
+    if result.get("model"):
+        lines.append(f"Data model {result['model']}")
+    if stale := result.get("unmatched_waivers"):
+        lines.append(f"Accepted findings that match nothing here: {stale if isinstance(stale, int) else len(stale)}")
+    return "\n".join(lines)
 
 
 def _waived_subjects(evaluated: dict[str, Any], waived: list[str],

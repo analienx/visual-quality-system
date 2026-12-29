@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +30,7 @@ from vqs.theme import _read_json
 from vqs.visual.canvas import CanvasUnproven, crop_canvas, locate_desktop_canvas
 
 _TRIES, _PAUSE = 8, 3.0  # a page is ready when two captures in a row are identical
+_EMPTIED = 0.25  # a chart that shows less than this part of what it drew before
 _VISIBLE, _PIXELS = 24, 12  # a pixel differs by more than this (of 255), and at least so many of them, before a visual counts as changed
 
 
@@ -114,6 +116,20 @@ def _moved(before: Path, after: Path, canvas: tuple[Any, Any], boxes: list[tuple
     return [name for name in hits if hits[name] >= _PIXELS]
 
 
+def _drawn(shot: Path, canvas: tuple[Any, Any], boxes: dict[str, tuple[float, ...]]) -> dict[str, float]:
+    """The part of each visual's box, 0 to 1, that is not its most common colour. Every second pixel is enough."""
+    width, _, channels, packed = _decode_png(shot)
+    raw, scale, out = _unfilter_scanlines(width, channels, packed), width / canvas[0], {}
+    for name, (x, y, w, h) in boxes.items():
+        left, right = max(0, round((x + 4) * scale)), min(width, round((x + w - 4) * scale))
+        rows = range(max(0, round((y + 4) * scale)), min(len(raw) // (width * channels), round((y + h - 4) * scale)), 2)
+        seen = Counter(raw[i:i + channels] for row in rows for i in range((row * width + left) * channels, (row * width + right) * channels, 2 * channels))
+        if seen:
+            most = seen.most_common(1)[0][0]
+            out[name] = sum(n for colour, n in seen.items() if max(abs(p - q) for p, q in zip(colour, most)) > _VISIBLE) / seen.total()
+    return out
+
+
 def _differences(rows: dict[str, dict[str, Any]], reports: dict[str, Path], canvases: dict[str, tuple[Any, Any]], expected: dict[str, set[str]] | None) -> None:
     """Say on each row which visuals look different, and which of them have no reason in the files."""
     docs, was = _visuals(reports["after"]), _visuals(reports["before"])
@@ -138,6 +154,13 @@ def _differences(rows: dict[str, dict[str, Any]], reports: dict[str, Path], canv
         if moved is None:
             row["looks_different"] = "not compared: the pictures differ in size or show the whole window"
             continue
+        place = dict(boxes)
+        data = {v: place[v] for v in moved if v in here and v in earlier and _facts(here[v])["fields"]
+                and "slicer" not in (kind := str(here[v]["visual"].get("visualType")).casefold())
+                and kind == str((earlier[v].get("visual") or {}).get("visualType")).casefold()}  # another kind of visual may well be emptier
+        was_drawn, now_drawn = (_drawn(Path(row[side]), canvases[page], data) for side in ("before", "after"))
+        if empty := [labels[v] for v in data if v in now_drawn and was_drawn.get(v, 0) >= 0.02 and now_drawn[v] < _EMPTIED * was_drawn[v]]:
+            row["nearly_empty_now"] = empty
         row["looks_different"] = [labels[v] for v in moved] if len(moved) < len(boxes) or len(boxes) < 2 else "every visual"
         if expected is not None:
             may = expected.get(page, set())
@@ -255,7 +278,7 @@ def _write_html(out: Path, title: str, rows: list[dict[str, Any]]) -> Path:
                         f'{Path(row[side]).name}" alt="{html.escape(row["name"])}, {side}"></figure>'
                         for side in ("before", "after") if side in row)
         said = [f"{text}: {html.escape(', '.join(row[key]) if isinstance(row[key], list) else row[key]) or 'nothing'}" for key, text in (
-            ("looks_different", "Looks different"), ("without_a_reason_in_the_files", "Changed without a reason in the files"),
+            ("nearly_empty_now", "Shows almost nothing now"), ("looks_different", "Looks different"), ("without_a_reason_in_the_files", "Changed without a reason in the files"),
             ("changed_but_looks_the_same", "Changed in the files, but looks the same")) if key in row]
         body.append(f"<h2>{html.escape(row['name'])}</h2><p>{'<br>'.join(said)}</p><div>{shots}</div>")
     path = out / "look.html"
@@ -342,9 +365,12 @@ def _look(files: dict[str, str | Path], sides: dict[str, tuple[str, str | None]]
         _differences(rows, reports, {p: i["canvas"] for p, i in wanted.items()}, _expected(sides, bool(diff.get("global_changed"))))
     done = list(rows.values())
     prompts = write_prompts(out, done, reports["before"]) if baseline is not None else []
-    return {"tool": "vqs.look", "verdict": "pass", "html": str(_write_html(out, reports["after"].stem, done)),
+    empty = any("nearly_empty_now" in row for row in done)
+    return {"tool": "vqs.look", "verdict": "needs_review" if empty else "pass",
+            **({"reason": "a visual that showed data before shows almost nothing now: see nearly_empty_now"} if empty else {}),
+            "html": str(_write_html(out, reports["after"].stem, done)),
             "pages": done, "notes": notes,
             **({"reader_test": {"prompts": prompts, "next": "optional: give each prompt to 3 fresh small models, save the "
                                 f"replies as answers-before-1.json, answers-after-1.json and so on in {out}, then run: "
                                 f"vqs reader {out}"}} if prompts else {}),
-            "note": "pictures for a person or agent to compare; VQS does not judge them"}
+            "note": "pictures for a person or agent to compare; VQS only names visuals that changed or went empty"}

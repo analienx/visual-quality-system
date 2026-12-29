@@ -1,12 +1,11 @@
-# Visual Quality System (VQS): what will readers of your Power BI report misunderstand?
+# Visual Quality System (VQS): your company colours in every Power BI report, checked
 
-**A page shows only 2014 and nobody is told. A title says "by Region" but the bars are age groups.** VQS finds this in ordinary `.pbix` files and Power BI projects (PBIP), and turns a report into a short question your AI assistant can answer. It can also give the whole report your colours or dark mode, and prove nothing else changed.
-
+**New brand, and fifty reports to change? One command makes a checked copy of each one**, light or dark, and names the few you should look at. Texts stay readable, warning colours stay recognisable, and VQS shows that no field, filter or formula changed. It works on ordinary `.pbix` files and Power BI projects (PBIP), for people and for AI agents. It also finds what readers may misunderstand, such as a page that shows only 2014 without saying so.<br>
 **[Open VQS in your browser](https://analienx.github.io/visual-quality-system/):** nothing to install, nothing is uploaded.
 
 [![CI](https://github.com/analienx/visual-quality-system/actions/workflows/ci.yml/badge.svg)](https://github.com/analienx/visual-quality-system/actions/workflows/ci.yml) [![Latest Release](https://img.shields.io/github/v/release/analienx/visual-quality-system?label=release)](https://github.com/analienx/visual-quality-system/releases/latest) [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB)](pyproject.toml) [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-18977A)](LICENSE)
 
-**Start here:** [What do you want to do?](#what-do-you-want-to-do) · [Quickstart](#quickstart) · [Large reports](#built-for-large-reports) · [How it works](#how-vqs-works) · [Documentation](#documentation)<br>**Direct links:** [Download v0.14.0](https://github.com/analienx/visual-quality-system/releases/latest) · [User guide](docs/USER_GUIDE.md) · [AI agent setup](docs/AI_AGENT_QUICKSTART.md) · [Release notes](docs/RELEASE_NOTES_v0.14.0.md) · [Issues](https://github.com/analienx/visual-quality-system/issues)
+**Start here:** [What do you want to do?](#what-do-you-want-to-do) · [Quickstart](#quickstart) · [Test results](#tested-on-260-public-reports) · [How it works](#how-vqs-works) · [Documentation](#documentation)<br>**Direct links:** [Download v0.15.0](https://github.com/analienx/visual-quality-system/releases/latest) · [User guide](docs/USER_GUIDE.md) · [AI agent setup](docs/AI_AGENT_QUICKSTART.md) · [Release notes](docs/RELEASE_NOTES_v0.15.0.md) · [Issues](https://github.com/analienx/visual-quality-system/issues)
 
 [![Visual Quality System (VQS) Power BI Desktop report with Organic Dark theme](docs/images/adaptive-showcase/organic-palette-dark/executive-overview.webp)](docs/REAL_THEME_SHOWCASE.md#organic-palette)
 
@@ -14,21 +13,20 @@
 
 | Goal | Command |
 | :--- | :--- |
-| Find what readers may misunderstand, without AI | `vqs check Sales.pbix` |
-| A quick reading by any AI, for cents | `vqs check Sales.pbix --ask`, then paste or pipe the output |
-| Brand colours, a palette or dark mode for the whole report | `vqs restyle Sales.pbix --brand "#0B5FFF" --mode dark` |
-| The look of your best report, for one report or a folder | `vqs restyle Sales.pbip --style Best.pbip`, `vqs fleet REPORTS --style Best.pbip` |
+| New company colours for a folder of reports | `vqs fleet REPORTS --brand "#0B5FFF,#FF7A00"` ([step by step](docs/USER_GUIDE.md#5-give-all-your-reports-the-new-company-colours)) |
+| Brand colours, a palette or dark mode for one report | `vqs restyle Sales.pbix --brand "#0B5FFF" --mode dark` |
+| The look of your best report | `vqs restyle Sales.pbip --style Best.pbip`, or `vqs fleet REPORTS --style Best.pbip` |
+| Find what readers may misunderstand | `vqs check Sales.pbix`; with `--ask` it prints a short question for any AI, for cents |
 | Find and fix differences between pages | `vqs xray Sales.pbip`, then `vqs set COPY --apply all` |
 | See pages before and after (Windows, Power BI Desktop) | `vqs look COPY --baseline Sales.pbip` |
 | Check that a change did no harm, also in pull requests | `vqs gate COPY --baseline Sales.pbip` |
 | Teach your AI agent all of this | `vqs agents-md FOLDER`, or connect the MCP server `vqs-mcp` |
 
 ## Quickstart
-
-In the browser you need nothing. For the command line you need Python 3.11+ and Node.js. [Download v0.14.0 and verify its SHA-256 checksum](https://github.com/analienx/visual-quality-system/releases/latest), then:
+In the browser you need nothing. For the command line you need Python 3.11+ and Node.js:
 
 ```bash
-python -m pip install ./visual_quality_system-0.14.0-py3-none-any.whl
+python -m pip install visual-quality-system   # or visual_quality_system-0.15.0-py3-none-any.whl from the release page
 npm install --global @microsoft/powerbi-report-authoring-cli@0.5.0
 vqs check "Sales.pbix"                                              # what readers may misunderstand
 vqs restyle "Sales.pbix" --palette petrol-gold --out "C:/Work/new"  # a new, validated .pbix with its data
@@ -36,19 +34,22 @@ vqs restyle "Sales.pbix" --palette petrol-gold --out "C:/Work/new"  # a new, val
 
 **With an AI agent:** run `vqs agents-md` once in the report's folder, then ask in plain words: *"What would people misunderstand in Sales.pbix?"* or *"Put it in dark mode with our brand colours. Only styling may change."* [Setup and more prompts](docs/AI_AGENT_QUICKSTART.md)
 
-## Built for large reports
+## Tested on 260 public reports
 
-Restyling, fixing and checking a **150-page report with 1,620 visuals** takes about 2.5 minutes, and an AI agent reads about 4,300 tokens instead of 2.9 million tokens of page files. The same input always gives the same report. Measured on copies of our example's pages, without rendering: [numbers and how to work with large reports](docs/USER_GUIDE.md#large-reports).
+| The same 237 reports, 23,333 visuals, without AI | Only the theme switched | With VQS |
+| :--- | :--- | :--- |
+| New brand colours: reports that became harder to read | 20 | **0** |
+| Dark mode: reports that became harder to read | 109 | **0** |
+| Dark mode: every page dark, no bright visual, no unreadable text | 99 | **226** |
+
+No crash, no original changed, no new error in Microsoft's validator. On **100 other unseen reports** (96 measurable), the first run had **0** harder to read in dark mode (`94` clean) and `2` in light colours (`0` after fixing the four faults it found). An independent AI reviewer tried to break this version and found 19 faults that our tests had missed; all are fixed. In a small study on 8 reports with a hidden fault, a small AI model got **24 of 24 edits right with VQS, and 12 of 24 without**. [All results, also where VQS does not help](docs/TEST_RESULTS.md).<br>**Large reports:** 150 pages with 1,620 visuals take about 2.5 minutes, and an AI agent reads about 4,300 tokens instead of 2.9 million. [How to work with them](docs/USER_GUIDE.md#large-reports).
 
 ## How VQS works
-
-`Copy` -> `Restyle or fix` -> `Check with Microsoft's validator and vqs gate` -> `Look at the pages` -> `You decide`
-
+`Copy` -> `Restyle or fix` -> `Check with Microsoft's validator and vqs gate` -> `Look at the pages` -> `You decide`<br>
 `vqs restyle` writes a copy, so the original stays as it is until you replace it yourself. Missing evidence is reported, not treated as a pass. VQS does not judge taste, does not move visuals and does not approve reports. [Capabilities and limits](docs/CAPABILITIES.md) · [Guard pull requests](docs/OWNER_DECISIONS_AND_PR_GATE.md).<br>
-**New in v0.14.0:** `vqs check Sales.pbip --about "Net sales"` shows where a number comes from, and `vqs gate` names the formulas you changed. v0.13.0 added templates (`.pbit`).
+**New in v0.15.0:** new colours and dark mode stay readable on panels, cards, buttons and pictures; `vqs gate` fails when a change misleads readers.
 
 ## Real Power BI showcase
-
 **Organic Palette:** real Power BI Desktop captures of a separate fictional Contoso theme candidate (historical source digest; see [provenance](docs/images/adaptive-showcase/PROVENANCE.json)). [Contoso PBIP](examples/contoso-retail-verified/Contoso%20Retail.pbip) · [Five-page Contoso report](docs/VERIFIED_CONTOSO_SHOWCASE.md) · [All 14 Light/Dark themes](docs/REAL_THEME_SHOWCASE.md)
 
 | Light | Dark |
@@ -57,7 +58,6 @@ Restyling, fixing and checking a **150-page report with 1,620 visuals** takes ab
 | [![VQS Organic Light Power BI Products and Brands](docs/images/adaptive-showcase/organic-palette-light/products-and-brands.webp)](docs/REAL_THEME_SHOWCASE.md#organic-palette) | [![VQS Organic Dark Power BI Products and Brands](docs/images/adaptive-showcase/organic-palette-dark/products-and-brands.webp)](docs/REAL_THEME_SHOWCASE.md#organic-palette) |
 
 ## Documentation
-
 | Goal | Guides |
 | :--- | :--- |
 | **Do it yourself** | [User guide](docs/USER_GUIDE.md) · [Every command](docs/CLI.md) · [Guard pull requests](docs/OWNER_DECISIONS_AND_PR_GATE.md) · [Example CI workflow](examples/ci/powerbi-quality.yml) · [Theme gallery](docs/REAL_THEME_SHOWCASE.md) |

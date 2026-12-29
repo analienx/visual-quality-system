@@ -4,8 +4,10 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from tests.test_xray import _cat_query, _dp_entry, _make_minimal_report, _visual_doc
-from vqs.xray import format_xray_markdown, xray_report
+from vqs.xray import flat_findings, format_xray_markdown, xray_report
 
 
 def _lit(value: str) -> dict:
@@ -90,8 +92,26 @@ def test_off_canvas_visual_is_reported_but_does_not_poison_the_spacing_audit(tmp
     assert [f["visual"] for f in _by_rule(res, "off_canvas")] == ["far"]
 
 
+@pytest.mark.parametrize("x,lopsided", [(880.08, False), (900, False), (500, True)])
+def test_page_margins_count_visuals_at_the_page_edge(tmp_path: Path, x, lopsided):
+    """Ends at 1280.08 (rounding), 1300 (off the page, so the edge is unknown) or 900 (really lopsided)."""
+    page = {"a": _visual_doc("a", "card", 0, 0, 851, 96), "b": _visual_doc("b", "card", x, 300, 400, 96)}
+    res = xray_report(_make_minimal_report(tmp_path / "R.Report", {"p1": page}))
+    assert bool(_by_rule(res, "page_margin_asymmetry")) is lopsided
+
+
 def test_same_highlight_on_every_page_is_advisory_not_a_regression(tmp_path: Path):
     def row():
         return {f"k{i}": _card(f"k{i}", 24 + i * 312, "#EAF1F8" if i == 0 else "#FFFFFF") for i in range(4)}
     res = xray_report(_make_minimal_report(tmp_path / "R.Report", {"p1": row(), "p2": row()}))
     assert {f["severity"] for f in _by_rule(res, "kpi_fill_outlier")} == {"advisory"}
+
+
+def test_a_page_with_only_some_of_the_usual_values_is_not_odd():
+    def odd(values):
+        drift = [{"dimension": "container_padding_table", "values_by_page": values}]
+        return [f["message"] for f in flat_findings({"cross_page_drift": drift}, {})]
+
+    usual = {"a": ["8", "unset"], "b": ["8", "unset"]}
+    assert odd({**usual, "c": ["8"]}) == []  # one of its tables was removed
+    assert "c=['12']" in odd({**usual, "c": ["12"]})[0] and "c=['12', '8']" in odd({**usual, "c": ["12", "8"]})[0]

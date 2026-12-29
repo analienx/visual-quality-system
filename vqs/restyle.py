@@ -52,6 +52,9 @@ _AREAS = ("background", "backcolor", "fill", "grid", "border", "outline", "divid
 _DECORATION = {"textbox", "shape", "basicShape", "image", "actionButton", "pageNavigator", "bookmarkNavigator"}
 _TOUCHING = 4  # pixels
 _DATA_CONTRAST = 3.0  # WCAG 1.4.11 non-text contrast for chart marks against the surface
+_MARKER = 20  # pixels: a shape or background thinner than this is a strip or marker, not a panel
+_FADED = 85  # percent: ordinary text stays above 4.5:1 even on a white picture
+_LIGHT_PANEL = 0.65  # lightness above which a panel glares on a dark page
 
 
 def _hls(color: str, hue: float | None = None, light: float | None = None, sat: float | None = None) -> str:
@@ -194,7 +197,7 @@ def _keep_meaning(cand_report: Path, changes: list[dict[str, Any]], palette: dic
     found = inventory(cand_report)
     kpis = {(c["file"], c["pointer"]): str(c["old"]).strip("'").upper() for c in changes
             if c.get("role") == "foreground" and "card" in str(c.get("visualType", "")).casefold()
-            and c["pointer"].startswith("/visual/objects/labels/")}
+            and c["pointer"].startswith(("/visual/objects/labels/", "/visual/objects/value/"))}
     share = Counter(kpis.values())
     cards = sum("card" in str((v.get("visual") or {}).get("visualType", "")).casefold()  # with or without a colour
                 for v in read_report_files(cand_report)["visuals"].values())
@@ -278,6 +281,44 @@ def _keep_seamless(report_dir: Path, cand_report: Path, palette: dict[str, Any])
     return len(plain)
 
 
+def _fade_pictures(cand_report: Path, mode: str) -> list[str]:
+    """A page that turns from light to dark (or back) keeps its picture, so the new text colours would vanish on it.
+    The picture becomes a faint layer over the new page colour. Returns what to look at."""
+    names, faded, margin = _page_names(cand_report), [], []
+    for file in sorted((cand_report / "definition" / "pages").glob("*/page.json")):
+        page = _read_json(file)
+        hidden = colours.page_picture(page)
+        if colours.page_picture(page, "outspace") is not None:  # it would shine through instead of the new colour
+            margin.append(names.get(file.parent.name, file.parent.name))
+            continue
+        fade = hidden is not None and hidden < _FADED
+        # The margin colour is what shines through a page; a see-through margin is white, whatever the theme says.
+        before = json.dumps(page)
+        for group, value in (("background", _FADED), ("outspace", 0))[not fade:]:
+            entries = page.get("objects", {}).get(group)
+            for entry in entries if isinstance(entries, list) else []:
+                props = entry.get("properties") if isinstance(entry, dict) else None
+                if isinstance(props, dict) and ("transparency" in props or "image" in props and group == "background"):
+                    props["transparency"] = {"expr": {"Literal": {"Value": f"{value}D"}}}
+        if json.dumps(page) != before:
+            file.write_text(json.dumps(page, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        if fade:
+            faded.append(names.get(file.parent.name, file.parent.name))
+
+    def listed(pages: list[str]) -> str:
+        more = len(pages) - 3
+        return ", ".join(pages[:3]) + (f" and {more} more page{'s' * (more > 1)}" if more > 0 else "")
+
+    out = []
+    if faded:
+        out.append(f"{listed(faded)}: the page picture cannot be recoloured, so it is {_FADED}% see-through now; "
+                   f"a version made for {mode} mode would look better")
+    if margin:
+        out.append(f"{listed(margin)}: the picture around the page was left as it is, also one on the page; "
+                   f"check the text on them, or use pictures made for {mode} mode")
+    return out
+
+
 def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any], mode: str) -> int:
     """Repair in the copy what a new palette breaks: colour scales with two meanings, tints of theme colours,
     data bars, and text that is harder to read on its own background than it was. Returns the number of repairs."""
@@ -291,9 +332,11 @@ def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any],
     def put(file: Path, path: tuple, color: str, whole: bool = False) -> None:
         nonlocal count
         doc = docs.setdefault(file, _read_json(file))
+        if path[0] == "visual" and path[4:5] == ("properties",):
+            _make_room(doc["visual"], *path[1:4])
         holder = doc
         for step in path[:-1]:
-            holder = holder[step]
+            holder = holder.setdefault(step, {}) if step == "textStyle" else holder[step]
         literal = {"Literal": {"Value": f"'{color}'"}}
         value = color if "textRuns" in path else {"solid": {"color": {"expr": literal}}} if whole else literal
         if isinstance(holder.get(path[-1]), dict) and "expr" in holder[path[-1]]:  # keep the form Power BI wrote
@@ -311,23 +354,43 @@ def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any],
             need = 0 if area else min(_DATA_CONTRAST, contrast_ratio(
                 colours.shade(colours.slot_colour(slot, theme), percent), theme["background"]))
             was = colours.shade(colours.slot_colour(slot, theme), percent)
+            shown = colours.shade(colours.slot_colour(slot, now), percent)
+            # A pale tint turns into a dark one below, and better than here (table stripes stay quiet).
+            tinted = flipped and isinstance(percent, (int, float)) and percent > 0 and colours.lightness(
+                colours.mix(colours.slot_colour(slot, now), ground, min(percent, 0.7))) <= _LIGHT_PANEL
+            if mode != "light" and slot > 1 and not tinted and _is_panel(doc, path):
+                if colours.lightness(shown) > _LIGHT_PANEL and (flipped or colours.lightness(was) <= _LIGHT_PANEL):
+                    # The palette's slot can be a pastel or a yellow: a panel keeps only a dark tint of it.
+                    put(copy, path, colours.mix(shown, ground, 0.75))
+                    continue
+                if flipped and isinstance(percent, (int, float)) and percent < 0:
+                    continue  # already a dark shade: turning it towards the text would light the panel up
             if percent and colours.is_neutral(was) and any(step in ("background", "outspace") for step in path) and not (
                     colours.is_neutral(colours.shade(colours.slot_colour(slot, now), percent))):
                 put(copy, path, move(was))  # a barely tinted background stays one, whatever the new chart colour is
                 continue
             if not flipped:
-                shown = colours.shade(colours.slot_colour(slot, now), percent)
                 if percent and contrast_ratio(shown, ground) < need - 0.05:
                     put(copy, path, _readable_on(shown, [ground], mode, need))
                 continue
+            if slot < 2 and _is_panel(doc, path) and (
+                    colours.lightness(was) <= 0.35 if mode != "light" else colours.lightness(was) > _LIGHT_PANEL):
+                continue  # a black panel in a light report suits dark mode as it is
             # Power BI tints towards white and shades towards black: keep the direction, towards the background or
             # the text. Its first two colours are fixed white and black: one was the background, the other the text.
             if (percent or slot < 2) and isinstance(percent, (int, float)) and "FillRule" not in path:
-                was_ground = (slot == 0) == was_light
+                own = colours._surface(doc, theme)[1] if "dataPoint" in path else None
+                was_ground = (slot == 0) == was_light and not (  # white text was never on a white page, nor a white
+                    abs(percent) <= 0.2 and (_is_text(path)      # bar that stood out on its visual's own colour
+                                             or bool(own) and contrast_ratio(was, own) >= _DATA_CONTRAST))
                 base = colours.slot_colour(slot, now) if slot > 1 else ground if was_ground else ink
                 to_ground = (percent > 0) == was_light if slot > 1 else not was_ground
                 put(copy, path, _readable_on(colours.mix(base, ground if to_ground else ink, min(abs(percent), 0.7)),
                                              [ground], mode, need - 0.05))
+        if flipped and mode != "light":
+            for path, was in _leaf_colours(doc):
+                if path[-2:] == ("Literal", "Value") and colours.lightness(was) <= 0.35 and colours.is_neutral(was) and _is_panel(doc, path):
+                    put(copy, path[:-2], was)  # so does a nearly black panel; a blue one takes the brand colour
         visual, bar = doc.get("visual"), now["dataColors"][0]
         objects = visual.get("objects", {}) if isinstance(visual, dict) and visual.get("visualType") == "funnel" else None
         if isinstance(objects, dict) and "dataPoint" not in objects and "'color'" not in str(objects.get("labels")) and (
@@ -340,6 +403,22 @@ def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any],
             docs.setdefault(copy, _read_json(copy))["visual"].setdefault("objects", {})["labels"] = [
                 label, *(old[1:] if isinstance(old, list) else [])]
             count += 1
+        if isinstance(visual, dict) and visual.get("visualType") == "funnel":
+            # The numbers keep the colour the report gave them: where the new theme changed it, the bars make room.
+            shown_doc = docs.get(copy) or _read_json(copy)
+            label, was_label = _funnel_label(shown_doc, now), _funnel_label(doc, theme)
+            points, was_points = (_properties(d["visual"], "dataPoint") for d in (shown_doc, doc))
+            if label and not points and contrast_ratio(label, bar) < min(4.5, contrast_ratio(was_label or label, theme["dataColors"][0])):
+                put(copy, ("visual", "objects", "labels", 0, "properties", "color"),  # the bars have the theme's colour
+                    max((ink, ground), key=lambda c: contrast_ratio(c, bar)), whole=True)
+            for i, props in enumerate(points if label else []):
+                fill = colours.resolve(props.get("fill"), now)
+                was_fill = colours.resolve(was_points[i].get("fill"), theme) if i < len(was_points) else None
+                if fill and contrast_ratio(label, fill) < (4.5 if label != was_label or not was_fill else min(
+                        4.5, contrast_ratio(label, was_fill))):
+                    away = "dark" if colours.lightness(label) < 0.5 else "light"
+                    put(copy, ("visual", "objects", "dataPoint", i, "properties", "fill"),
+                        _readable_on(fill, [label], away, 4.5), whole=True)
         ramps = colours.scales(_read_json(copy), now)
         for path, stops in colours.scales(doc, theme).items():
             on_a_map = any(str(step).endswith("Layer") for step in path)  # bubbles and areas are marks, not text fills
@@ -425,8 +504,15 @@ def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any],
                     put(copy, (*path, "expr"), kept)
     _save(docs)
     docs.clear()
-    before = colours.report_text(report_dir)
-    for key, (text, behind) in colours.report_text(cand_report).items():
+    # Not the pages whose picture made room for the new colour.
+    still = colours.text_on_pictures(cand_report, unset=True)
+    for (page, visual, path), ink_before in colours.text_on_pictures(report_dir, unset=True).items():
+        if still.get((page, visual, path), ink_before) != ink_before:  # the picture stays as it is, so the text on it does too
+            put(cand_report / "definition" / "pages" / page / "visuals" / visual / "visual.json", path, ink_before, whole=True)
+    _save(docs)
+    docs.clear()
+    before = colours.report_text(report_dir, unset=True)
+    for key, (text, behind) in colours.report_text(cand_report, unset=True).items():
         if (ratio := contrast_ratio(text, behind)) >= 4.5 or (key in before and contrast_ratio(*before[key]) <= ratio):
             continue
         hue = [] if colours.is_neutral(text) else [_readable_on(text, [behind], m, 4.5) for m in (mode, against_text)]
@@ -435,6 +521,55 @@ def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any],
         put(cand_report / "definition" / "pages" / page / "visuals" / visual / "visual.json", path, new, whole=True)
     _save(docs)
     return count
+
+
+def _make_room(visual: dict[str, Any], root: str, group: str, index: int) -> None:
+    """The entry a text colour goes into, when the report had none because the theme set the colour."""
+    entries = visual.setdefault(root, {}).setdefault(group, [])
+    if index == len(entries):
+        entries.append({"properties": {}, **({"selector": {"id": "default"}} if visual.get("visualType") == "cardVisual"
+                                             and root == "objects" else {})})
+
+
+def _properties(visual: dict[str, Any], group: str) -> list[dict[str, Any]]:
+    """The property sets of one object group, an empty one for each wrongly shaped entry."""
+    objects = visual.get("objects")
+    entries = objects.get(group) if isinstance(objects, dict) else None
+    return [props if isinstance(entry, dict) and isinstance(props := entry.get("properties"), dict) else {}
+            for entry in entries] if isinstance(entries, list) else []
+
+
+def _funnel_label(doc: dict[str, Any], theme: dict[str, Any]) -> str | None:
+    """The colour a funnel's own settings give its numbers, else None."""
+    return colours.resolve((_properties(doc["visual"], "labels") or [{}])[0].get("color"), theme)
+
+
+def _is_text(path: tuple) -> bool:
+    """A colour of words or numbers, such as fontColor, labelColor, or the plain color of data labels."""
+    names = [step for step in path if isinstance(step, str)]
+    if "properties" not in names[1:-1]:
+        return False
+    group, prop = names[(at := names.index("properties")) - 1], names[at + 1].casefold()
+    return "fontcolor" in prop or prop.endswith(("labelcolor", "titlecolor", "textcolor")) or (
+        prop == "color" and (group.casefold().endswith("labels") or group in ("cardTitle", "text", "calloutValue")))
+
+
+def _is_panel(doc: dict[str, Any], path: tuple) -> bool:
+    """A colour that fills an area others sit on: a background, or a shape or button. Thin strips and markers
+    are accents, which stay bright."""
+    names = [step for step in path if isinstance(step, str)]
+    if "properties" not in names[1:-1] or "dataPoint" in names or "FillRule" in names:
+        return False
+    at = names.index("properties")
+    group, prop = names[at - 1], names[at + 1]
+    box = doc["position"] if isinstance(doc.get("position"), dict) else doc  # a page carries its size itself
+    width, height = (v if isinstance(v := box.get(k), (int, float)) else 0 for k in ("width", "height"))
+    if (group in ("background", "outspace", "fillCustom") or prop.startswith("backColor")
+            or (prop == "background" and group in ("items", "header", "visualTooltip"))):  # slicer parts, tooltips
+        return min(width, height) >= _MARKER or not (width and height)
+    visual = doc.get("visual")
+    return group == "fill" and isinstance(visual, dict) and visual.get("visualType") in (
+        "shape", "basicShape", "actionButton") and min(width, height) >= _MARKER
 
 
 def _at(node: Any, path: tuple) -> Any:
@@ -479,7 +614,7 @@ def compare_validation(source: dict[str, Any], copy: dict[str, Any]) -> dict[str
     return {"state": "new_errors" if new["error"] else "new_warnings" if new["warning"] else "ok",
             "new_errors": new["error"], "new_warnings": new["warning"],
             "original_errors": source.get("errorCount", 0), "copy_errors": copy.get("errorCount", 0), "reason": None,
-            "unpublished_schemas": copy.get("missingSchemas") or []}
+            "unpublished_schemas": copy.get("missingSchemas") or [], "themeUnchecked": mscli.theme_unchecked(copy)}
 
 
 def _discount_own_theme(report_dir: Path, copy: dict[str, Any], check: dict[str, Any], validate) -> None:
@@ -589,15 +724,17 @@ def restyle(report: str | Path, palette: dict[str, Any], mode: str, out: Path,
     manifest = apply_theme(report_dir, mode, palette, out)
     cand_report = Path(out) / manifest["candidateReport"]
     text_edits, warnings = _keep_meaning(cand_report, manifest["changes"], palette, mode)
-    seamless = _keep_seamless(report_dir, cand_report, palette)
-    repaired = _keep_readable(report_dir, cand_report, palette, mode)
+    _keep_seamless(report_dir, cand_report, palette)
     flipped = (colours.lightness(colours.tokens(report_dir)["background"]) > 0.5) != (mode == "light")
+    pictures = _fade_pictures(cand_report, mode) if flipped else []
+    warnings += pictures
+    repaired = _keep_readable(report_dir, cand_report, palette, mode)
     fixed = _colours_in_formulas(report_dir, cand_report, palette, flipped)
     if flipped:
         warnings += [f"{text}. VQS never changes formulas: adapt them to {mode} mode yourself" for text in fixed]
     else:
         notes = [*(notes or []), *(f"{text}. They keep the old look: VQS never changes formulas" for text in fixed)]
-    if text_edits or repaired or seamless:  # deliberate re-seal: the audit still checks this digest against the final copy
+    if source_digest(cand_report) != manifest["candidateDigest"]:  # whichever step above changed it; deliberate re-seal: the audit still checks this digest against the final copy
         manifest.update(candidateDigest=source_digest(cand_report), statusTextEdits=text_edits)
         (Path(out) / "theme-manifest.json").write_text(
             json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -672,6 +809,8 @@ def render_text(result: dict[str, Any]) -> str:
     if check.get("own_theme_problems"):
         lines.append(f"Note: the copy shows {check['own_theme_problems']} problems from the report's own theme, which "
                      "Microsoft's validator did not check in the original; VQS did not add them")
+    if check.get("themeUnchecked"):
+        lines.append(mscli.THEME_NOTE)
     if check.get("unpublished_schemas"):
         lines.append(mscli.SCHEMA_NOTE)
     if result["integrity"] != "pass":
@@ -718,7 +857,15 @@ def request(report: str | Path, *, palette: str | None = None, brand: str | None
     colours, mode, label, adjusted, notes = resolve_palette(palette, brand, mode, style)
     out = Path(out) if out is not None else default_out()
     if not is_pbix(report):
-        return restyle(report, colours, mode, out, label, adjusted=adjusted, notes=notes)
+        there, ours = out.exists(), not out.exists() or not any(out.iterdir())
+        try:
+            return restyle(report, colours, mode, out, label, adjusted=adjusted, notes=notes)
+        except Exception:
+            if ours:
+                shutil.rmtree(out, ignore_errors=True)  # a half-finished copy looks like a good one
+                if there:
+                    out.mkdir(exist_ok=True)  # the empty folder was the user's
+            raise
     kind = Path(report).suffix.lower()
     if is_pbix(out) and out.suffix.lower() != kind:
         raise ThemeError(f"the new file must end in {kind}, like the original")

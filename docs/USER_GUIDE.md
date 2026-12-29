@@ -32,17 +32,17 @@ The page runs VQS inside the browser. Your report is not uploaded, and the origi
 ## Start with the published release
 
 1. Install Python 3.11 or newer and Node.js.
-2. Download the wheel and `SHA256SUMS` from the [latest release](https://github.com/analienx/visual-quality-system/releases/latest) into one folder.
-3. In that folder, check the download, then install it and Microsoft's report validator:
+2. Install VQS from PyPI, and Microsoft's report validator:
 
 ```bash
-python -c "import hashlib; from pathlib import Path; print(hashlib.sha256(Path('visual_quality_system-0.14.0-py3-none-any.whl').read_bytes()).hexdigest())"
-python -m pip install ./visual_quality_system-0.14.0-py3-none-any.whl
+python -m pip install visual-quality-system
 npm install --global @microsoft/powerbi-report-authoring-cli@0.5.0
 vqs doctor
 ```
 
-The first line must print the value that `SHA256SUMS` lists for the wheel. If not, delete the file and download it again. `vqs doctor` shows what is missing. Only `vqs look` needs Power BI Desktop; everything else runs without it, also on a Mac or in CI.
+No access to PyPI? The [latest release](https://github.com/analienx/visual-quality-system/releases/latest) has the same files. Compare their SHA-256 with `SHA256SUMS`, then `python -m pip install ./visual_quality_system-0.15.0-py3-none-any.whl`.
+
+`vqs doctor` shows what is missing. Only `vqs look` needs Power BI Desktop; everything else runs without it, also on a Mac or in CI.
 
 ## Pick a job
 
@@ -73,7 +73,7 @@ vqs check "Sales.pbix"
 
 The worst findings come first, each with the places and the fix in Power BI. For example: a page shows only 2014 and nobody is told, a title says "by Product Category" but the chart shows continents, a big number adds up customer IDs. VQS reads how the report is set up, not its numbers, so it cannot say whether the figures are right.
 
-**Rules find only part of it.** `vqs check "Sales.pbix" --ask` prints a question for any AI assistant, together with a short description of what every page shows and hides. Paste it into the assistant you use, or let your agent answer it. It holds page texts, field names, filter values and, where readable, formulas; it holds no data tables. Check that you may share those with that assistant.
+**Rules find only part of it.** `vqs check "Sales.pbix" --ask` prints a question for any AI assistant, together with a short description of what every page shows and hides. Paste it into the assistant you use, or let your agent answer it. An agent that can open the files should also read the formulas and data queries itself: in our tests agents that relied on VQS alone missed real mistakes there. It holds page texts, field names, filter values and, where readable, formulas; it holds no data tables. Check that you may share those with that assistant.
 
 **Where does this number come from?** `vqs check "Sales.pbip" --about "Net sales"` lists every filter that reaches it, the complete formulas and the tables behind them. Works with a number, a visual's title or a page name. A `.pbix` hides its formulas, so save it as a project (`.pbip`) or template (`.pbit`) first.
 
@@ -100,14 +100,40 @@ vqs look "changed/Sales.pbip" --baseline "original/Sales.pbip"
 
 `gate` compares files: it fails on new inconsistencies, lost or unreadable warning colours, colours that contradict the page's text and, with `--style-only`, on changed fields, filters, sorting or model. `look` (Windows, Power BI Desktop) makes pictures of the changed pages, before and after, plus a `look.html` that shows them side by side. **Use both:** the gate cannot see how a page renders.
 
-### 5. Restyle many reports
+### 5. Give all your reports the new company colours
 
-```bash
-vqs learn "Best.pbip" --out house-style.json       # once; review it and keep it in Git
-vqs fleet "C:/Reports" --style house-style.json --out "C:/Work/restyled"
-```
+New logo, new colours, and dozens of reports to change. VQS makes a checked copy of every report in a folder. You look at the ones it lists, and at a few of the others.
 
-`fleet` makes one checked copy per report and lists only those that need a person. `fleet.json` in the output folder has all of them.
+1. **Put copies of the reports in one folder**, for example `C:/Reports`. `.pbix`, `.pbit` and Power BI projects can be mixed, also in subfolders.
+2. **Try the colours on one report** and look at every page:
+
+   ```bash
+   vqs restyle "C:/Reports/Sales.pbix" --brand "#0B5FFF,#FF7A00" --out "C:/Work/try"
+   ```
+
+   The first colour leads. `--mode dark` makes it dark, and `--gallery` shows ready-made palettes. Do you have one report that already looks right? Use `--style "Best.pbip"` instead of `--brand`.
+3. **Do the whole folder** with the same options:
+
+   ```bash
+   vqs fleet "C:/Reports" --brand "#0B5FFF,#FF7A00" --out "C:/Work/new-brand"
+   ```
+
+   The originals are not changed. The answer counts the reports that are done and names every other one with the reason; `fleet.json` in the output folder has all of them.
+4. **Read the reasons:**
+
+   | It says | What to do |
+   |---|---|
+   | `custom colours left unchanged` | Open that page. The colour comes from a rule, a formula or an add-on visual, so change it there if it is an old brand colour |
+   | `CHECK in Desktop` | Open that page. A colour may no longer match what the text says |
+   | `refused` | The report cannot be read, for example an old format or an incomplete project. It was not copied |
+   | `failed` | Do not use that copy |
+5. **Look at real pages.** Open each listed copy, and a few that are done, in Power BI Desktop. On Windows, `vqs look COPY --baseline ORIGINAL` puts the pages before and after next to each other.
+6. **Prove that only the look changed:** `vqs gate COPY --baseline ORIGINAL --style-only`. It fails if a field, filter, sorting or the data model changed.
+7. **Publish the copies yourself**, and keep the originals until people have used the new ones.
+
+**What VQS does not change:** logos and other pictures, colours written inside formulas (DAX), and the colours of some add-on visuals. Replace the logo by hand.
+
+**The same look next month:** save it once with `vqs learn "Best.pbip" --out house-style.json`, keep the file in Git and pass it as `--style house-style.json`. In pull requests, `vqs gate` with the same `--style` names colours that are not yours.
 
 ### 6. Guard pull requests
 

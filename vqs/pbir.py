@@ -233,6 +233,17 @@ def resolve_visual_canvas_geometry(
 
 
 
+def _objects_problem(objects: Any, name: str) -> str | None:
+    """Formatting is {group: [{"properties": {...}}]}; anything else would be passed on unread."""
+    if not isinstance(objects, dict):
+        return f"{name} must be a JSON object"
+    for group, entries in objects.items():
+        if not isinstance(entries, list) or any(
+                not isinstance(e, dict) or not isinstance(e.get("properties", {}), dict) for e in entries):
+            return f"{name}.{group} must be a list of objects with properties"
+    return None
+
+
 def _visual_shape_problems(visual: dict) -> tuple[str | None, list[str]]:
     """Structural PBIR visual problems: (fatal detail, incomplete fields).
 
@@ -273,6 +284,8 @@ def _visual_shape_problems(visual: dict) -> tuple[str | None, list[str]]:
     for key in ("query", "objects", "visualContainerObjects"):
         if key in node and not isinstance(node[key], dict):
             return f"visual.{key} must be a JSON object", []
+        if key in node and key != "query" and (problem := _objects_problem(node[key], f"visual.{key}")):
+            return problem, []
     query = node.get("query")
     if not isinstance(query, dict) or "queryState" not in query:
         return None, []
@@ -545,6 +558,9 @@ def read_report_files(report_dir: str | Path) -> dict[str, Any]:
         page, error = read_document(page_path)
         if error is not None:
             issues.append({"rule": "page_doc_unreadable", "page": page_id, "detail": error})
+            continue
+        if "objects" in page and (problem := _objects_problem(page["objects"], "objects")):
+            issues.append({"rule": "page_doc_unreadable", "page": page_id, "detail": problem})
             continue
         if not isinstance(page.get("displayName"), str):
             issues.append({"rule": "page_metadata_incomplete", "page": page_id,

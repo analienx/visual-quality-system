@@ -393,3 +393,14 @@ def test_precision_compares_only_cards_shown_in_the_same_units():
     # Negative control: same kind, same units, different decimals is still flagged.
     assert precision_flags([card("cost", 20, "F.Cost", 1e6, 2), card("margin", 240, "F.Margin", 1e6, 2),
                             card("rev", 460, "F.Rev", 1e6, 0)]) == ["rev"]
+
+
+@pytest.mark.parametrize("right", [1280.08, 1300])
+def test_margins_are_not_measured_from_the_wrong_visual(right):
+    """1280.08 on a 1280 px page is rounding; at 1300 the real right edge is unknown. Neither is a lopsided page."""
+    page = {"page": "p", "width": 1280, "height": 720, "visuals": [
+        _visual("title", "textbox", 0, 0, 851, 40), _visual("chart", "lineChart", 0, 300, 851, 300),
+        _visual("wide", "lineChart", right - 400, 300, 400, 300)]}
+    assert "page_margin_asymmetry" not in {f["subtype"] for f in audit_spacing([page])["findings"]}
+    page["visuals"].pop()
+    assert "page_margin_asymmetry" in {f["subtype"] for f in audit_spacing([page])["findings"]}

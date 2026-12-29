@@ -32,6 +32,8 @@ def _one(report: Path, root: Path, out: Path, restyle: Callable[..., dict[str, A
         why.append(f"Microsoft validation: {check['state'].replace('_', ' ')} in the copy")
     elif check["state"] != "ok":
         why.append(f"not validated: {check['reason']}")
+    if check.get("themeUnchecked"):
+        why.append("theme not checked against Microsoft's schema: its download failed")
     broken = result["integrity"] != "pass" or not result["originalUnmodified"]
     if broken:
         why.append("integrity check failed, discard this copy")

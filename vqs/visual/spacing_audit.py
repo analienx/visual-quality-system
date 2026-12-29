@@ -131,9 +131,10 @@ def _parse_rect(pos: Any, canvas_w: float, canvas_h: float) -> dict[str, Fractio
         if val < 0 or (key in ("width", "height") and val <= 0):
             return None
         vals[key] = val
-    if vals["x"] + vals["width"] > _frac(canvas_w) + Fraction(1, 100):
+    # Desktop saves edges such as 1280.08 on a 1280 px page: under a pixel is rounding, not off the page.
+    if vals["x"] + vals["width"] > _frac(canvas_w) + 1:
         return None
-    if vals["y"] + vals["height"] > _frac(canvas_h) + Fraction(1, 100):
+    if vals["y"] + vals["height"] > _frac(canvas_h) + 1:
         return None
     vals["right"] = vals["x"] + vals["width"]
     vals["bottom"] = vals["y"] + vals["height"]
@@ -199,7 +200,9 @@ def _check_outer_layout(
     canvas_h: float,
     items: list[dict[str, Any]],
     rules: dict[str, Any],
+    complete: bool = True,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """``complete`` is False when a visual could not be placed: the content's real edges are then unknown."""
     findings: list[dict[str, Any]] = []
     content = [it for it in items if it["role"] != "decorative"]
     if not content:
@@ -243,7 +246,7 @@ def _check_outer_layout(
     lr_skew = abs(float(min_left - min_right))
     if "max_page_margin_skew" in rules:
         limit = rules["max_page_margin_skew"]
-        if lr_skew > limit + 1e-6:
+        if complete and lr_skew > limit + 1e-6:
             findings.append(_finding(
                 page_id=page_id,
                 visual_id=None,
@@ -260,7 +263,7 @@ def _check_outer_layout(
                 },
                 remediation_hint="Balance left and right outer page margins on a disposable candidate.",
             ))
-    elif len(content) >= 2 and span_x >= 0.65 and lr_skew > 24.0:
+    elif complete and len(content) >= 2 and span_x >= 0.65 and lr_skew > 24.0:
         findings.append(_finding(
             page_id=page_id,
             visual_id=None,
@@ -977,6 +980,7 @@ def audit_spacing(
 
         outer_findings, outer_metrics = _check_outer_layout(
             page_id, float(width), float(height), parsed_items, rules,
+            complete=not invalid_geometry and not page.get("edges_unknown"),
         )
         pad_findings = _check_internal_padding(page_id, parsed_items, rules)
         drift_findings = _check_design_system_drift(page_id, parsed_items, rules, measure_formats)

@@ -1,6 +1,6 @@
 # VQS documentation
 
-The **latest release (v0.14.0)** restyles, checks and guards Power BI reports of any size, in the browser or on the command line. [Release notes](RELEASE_NOTES_v0.14.0.md) · [Release history](RELEASES.md) · [Download](https://github.com/analienx/visual-quality-system/releases/tag/v0.14.0) · [SHA-256 checksums](https://github.com/analienx/visual-quality-system/releases/download/v0.14.0/SHA256SUMS)
+The **latest release (v0.15.0)** restyles, checks and guards Power BI reports of any size, in the browser or on the command line. [Release notes](RELEASE_NOTES_v0.15.0.md) · [Release history](RELEASES.md) · [Download](https://github.com/analienx/visual-quality-system/releases/tag/v0.15.0) · [SHA-256 checksums](https://github.com/analienx/visual-quality-system/releases/download/v0.15.0/SHA256SUMS)
 
 <a id="start-here"></a>
 <a id="the-everyday-loop"></a>
@@ -16,6 +16,7 @@ The **latest release (v0.14.0)** restyles, checks and guards Power BI reports of
 | Check pull requests | [Pull-request gate](OWNER_DECISIONS_AND_PR_GATE.md#pull-request-gate-vqs-gate) |
 | Look up a command or option | [Command reference](CLI.md) |
 | Choose a palette | [Theme gallery](REAL_THEME_SHOWCASE.md) |
+| See where it was tested, and where it helps | [Test results on 260 public reports](TEST_RESULTS.md) |
 | Know what it can and cannot do | [Capabilities and limits](CAPABILITIES.md) |
 
 Static checks do not certify how a report renders in Power BI Desktop or its live data. Missing evidence blocks; it never passes silently.

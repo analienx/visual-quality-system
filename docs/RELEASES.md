@@ -6,7 +6,13 @@
 
 ## Published versions
 
-### v0.14.0 — latest
+### v0.15.0 — latest
+
+**Published 29 December 2026.** Company colours and dark mode for many reports stay readable on panels, cards, buttons and page pictures. `vqs gate` fails when a change adds something readers would misunderstand, and agents know when to use VQS. Tested on 260 public reports and 100 unseen ones.
+
+[Download v0.15.0](https://github.com/analienx/visual-quality-system/releases/tag/v0.15.0) · [SHA-256 checksums](https://github.com/analienx/visual-quality-system/releases/download/v0.15.0/SHA256SUMS) · [Release notes and limits](RELEASE_NOTES_v0.15.0.md)
+
+### v0.14.0
 
 **Published 26 December 2026.** `vqs check --about` shows where a number comes from, `vqs gate` names changed formulas and `vqs look` pictures only the pages a change can reach. Reviewed independently; the version and notes change after that review was not.
 
@@ -134,7 +140,7 @@ Initial supported source-only CLI/MCP distribution.
 
 [Download v0.1.0 and assets](https://github.com/analienx/visual-quality-system/releases/tag/v0.1.0) · [Distribution scope and limitations](PRODUCTION_DISTRIBUTION_v0.1.0.md)
 
-**Version integrity:** download a wheel or source archive from the release matching the version you intend to run, and verify it against the checksums attached to that release. These are GitHub Release artifacts; a PyPI deployment is not implied.
+**Version integrity:** download a wheel or source archive from the release matching the version you intend to run, and verify it against the checksums attached to that release. From v0.15.0, PyPI has the same files, uploaded unchanged from the release.
 
 ## Engineering history versus published releases
 

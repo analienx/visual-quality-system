@@ -120,7 +120,7 @@ def _preset_override(preset: str, mode: str) -> dict[str, Any]:
 
 
 SUPPORTED_TYPES = frozenset({
-    "slicer", "filterSlicer", "card",
+    "slicer", "filterSlicer", "card", "cardVisual",
     "multiRowCard", "kpi", "textbox", "shape",
     "basicShape", "tableEx", "pivotTable", "barChart", "columnChart",
     "lineChart", "areaChart", "comboChart", "donutChart", "pieChart",
@@ -580,6 +580,8 @@ def role_for(path: list[Any], visual_type: str, file_kind: str) -> str | None:
             return "surface"
         return "foreground"
     if vtype in CARD_TYPES:
+        if group_l == "fillcustom":
+            return "surface"
         if group_l in ("labels", "value", "values", "calloutvalue"):
             return "foreground"
         if group_l in ("categorylabels", "label", "categorylabel"):
@@ -599,6 +601,8 @@ def role_for(path: list[Any], visual_type: str, file_kind: str) -> str | None:
         if "line" in prop or "border" in prop:
             return "outline"
         return "foreground"
+    if vtype in ("button", "actionButton") and group_l == "fill":
+        return "accent"  # else "fillColor" ends in the text rule below: a white button on a dark page
     # charts and generic visuals
     if group_l == "grid" and "color" in prop:
         return "gridline"
@@ -1599,6 +1603,11 @@ def compile_theme(palette: dict[str, Any], mode: str, theme_name: str, source: d
             "canvasColor": c("surface"), "fontColor": c("foreground"), "primaryColor": c("accent"),
             "primaryFontColor": c("accentForeground")}]}},
     }
+    own_page: Any = (source or {}).get("visualStyles")
+    for key in ("page", "*"):
+        own_page = own_page.get(key) if isinstance(own_page, dict) else None
+    if mode == "dark" and not (isinstance(own_page, dict) and "outspace" in own_page):
+        styles["page"] = {"*": {"outspace": [{"color": c("canvas"), "transparency": 0}]}}  # else white around it
     named = {"background": "surface", "foreground": "foreground", "foregroundNeutralSecondary": "mutedForeground",
              "foregroundNeutralTertiary": "subtleText", "foregroundNeutralLight": "subtleText",
              "backgroundLight": "gridline", "backgroundNeutral": "gridline", "backgroundDark": "canvas",
@@ -1634,6 +1643,39 @@ def _fluent_buttons(p: dict[str, Any]) -> dict[str, Any]:
             "advancedSlicerVisual": {"*": slicer("accent", "accentForeground"), "Tab": slicer("surface", "foreground")}}
 
 
+_THEME_TEXT = (("title", "fontColor", "background"), ("subTitle", "fontColor", None), ("legend", "labelColor", None),
+               ("categoryAxis", "labelColor", None), ("valueAxis", "labelColor", None), ("header", "fontColor", "background"),
+               ("items", "fontColor", "background"), ("calloutValue", "color", None), ("value", "fontColor", None),
+               ("label", "fontColor", None))
+
+
+def _readable_styles(theme: dict[str, Any], palette: dict[str, Any], mode: str) -> None:
+    """What a report's own theme sets for one type of visual beats the general settings of the new theme: its panels
+    follow the mode, as those of single visuals do, and its text stays readable on them. Changes `theme`."""
+    ground, canvas, panels = str(palette["surface"]), str(palette["canvas"]), {}
+
+    def hexed(value: Any) -> str | None:
+        return colours.resolve(value, {**palette, "background": ground})
+
+    for group, prop in (("background", "color"), ("fillCustom", "fillColor"), *((g, b) for g, _, b in _THEME_TEXT if b)):
+        for kind, entries in colours.theme_groups(theme, group):
+            for entry in entries:
+                colour = hexed(entry.get(prop))
+                if colour and (colours.lightness(colour) > 0.65 if mode == "dark" else colours.lightness(colour) < 0.5):
+                    entry[prop] = _solid(colour := colours.mix(colour, ground, 0.75))
+                if colour and kind != "*" and prop != "background" and entry.get("$id") in (None, "default"):  # the new theme sets the general one itself
+                    panels[kind] = colour
+    for group, text, back in _THEME_TEXT:
+        for kind, entries in colours.theme_groups(theme, group):
+            for entry in entries:
+                colour = hexed(entry.get(text))
+                behind = [own] if back and (own := hexed(entry.get(back))) else [panels[kind]] if kind in panels else [
+                    ground, canvas]
+                if colour and min(contrast_ratio(colour, b) for b in behind) < 4.5:
+                    entry[text] = _solid(colours.readable_on(
+                        colour, behind, "light" if colours.lightness(behind[0]) > 0.5 else "dark", 4.5))
+
+
 def _report_theme(report_dir: Path, palette: dict[str, Any], mode: str, theme_name: str) -> dict[str, Any]:
     """This report's theme in the new colours; its fonts, sizes and switches are kept."""
     grounds = [str(palette["surface"]), str(palette["canvas"])]
@@ -1653,10 +1695,17 @@ def _report_theme(report_dir: Path, palette: dict[str, Any], mode: str, theme_na
                     style.pop(group, None)
                 for entry in style.get(group, []):
                     entry.pop(prop, None)
-    source = colours.recolour_theme(
-        own,
-        colours.neutral_map(before, palette), dict(zip(reversed(before["dataColors"][:len(series)]), reversed(
-            series[:len(before["dataColors"])]))), readable)
+    new = (colours.neutral_map(before, palette), dict(zip(reversed(before["dataColors"][:len(series)]), reversed(
+        series[:len(before["dataColors"])]))), readable)
+    source = colours.recolour_theme(own, *new)
+    base, below = colours.base_theme(report_dir), {}
+    for group, *props in (("background", "color"), ("fillCustom", "fillColor"), *_THEME_TEXT):  # only colours: Power BI keeps applying the rest
+        for kind, entries in colours.theme_groups(base, group):
+            if kind != "*" and (found := [{p: e[p] for p in props if p and p in e} for e in entries]) and any(found):
+                below.setdefault(kind, {"*": {}})["*"][group] = [e for e in found if e][:1]
+    if below:
+        source = colours.merge_styles(colours.recolour_theme({"visualStyles": below}, *new), source)
+    _readable_styles(source, palette, mode)
     if before["fluent"]:
         source = colours.merge_styles(source, {"visualStyles": _fluent_buttons(palette)})
     # The theme's own scale also colours data bars and table cells, so text must stay readable on it.
@@ -2037,7 +2086,7 @@ def _selector_fingerprint(node: Any) -> Any:
 
     def walk(value: Any) -> None:
         if isinstance(value, dict):
-            if "selector" in value:
+            if "selector" in value and value["selector"] != {"id": "default"}:  # a colour of its own for a new card: no data
                 found.append(value["selector"])
             for child in value.values():
                 walk(child)

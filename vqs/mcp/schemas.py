@@ -47,7 +47,7 @@ TOOL_SPECS: tuple[dict[str, Any], ...] = (
     {"name": "vqs_gate", "tool": "vqs.gate",
      "description": (
          "Did a change make the report worse? Read-only comparison of report_dir with the original (baseline). "
-         "Fails on new consistency problems, lost or unreadable red/amber/green signals and colour scales that "
+         "Fails on what readers would newly misunderstand (such as a chart that repeats one number in every bar), new consistency problems, lost or unreadable red/amber/green signals and colour scales that "
          "contradict the page text; meaning.notes lists changed words, fields, filters, sorting, visuals and model, "
          "meaning.formulas every changed formula with the visuals that show it. "
          "style_only=true fails on those too. style = a report or `vqs learn` file whose colours are allowed."),
@@ -59,7 +59,8 @@ TOOL_SPECS: tuple[dict[str, Any], ...] = (
          "What would readers of this report misunderstand? Read-only. `findings` are certain rule hits (hidden filters, "
          "titles that name another field, cut bar axes, ...). `judge` is a short sheet of what every page shows, how it is "
          "made and what it hides: answer the question at its top yourself, because rules miss most misunderstandings. "
-         "Use it instead of reading the report's JSON. Reads the set-up, not the numbers. about=[names of numbers, visuals or "
+         "It is a start, not the whole review: also read the formulas, data queries and relationships "
+         "(.tmdl) yourself. about=[names of numbers, visuals or "
          "pages] answers instead where a number comes from and how it is calculated: every page, visual, filter and slicer "
          "it depends on, the complete formulas step by step, tables, relationships and security roles."),
      "inputSchema": {"type": "object", "additionalProperties": False, "required": ["report_dir"],

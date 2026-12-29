@@ -1,6 +1,6 @@
 # VQS command reference
 
-Install the [v0.14.0 release wheel](https://github.com/analienx/visual-quality-system/releases/tag/v0.14.0) with `pip install <wheel-file>` (use `pip install -e .` only for development). `vqs --version` prints the version; `python -m vqs` works too.
+Install with `pip install visual-quality-system`, or the [v0.15.0 release wheel](https://github.com/analienx/visual-quality-system/releases/tag/v0.15.0) with `pip install <wheel-file>` (use `pip install -e .` only for development). `vqs --version` prints the version; `python -m vqs` works too.
 
 | Command | What it does | Changes files |
 |---|---|---|
@@ -60,6 +60,7 @@ Read-only. Prints the five worst kinds of findings with places and the fix, and 
 
 | Finding | When it is reported |
 |---|---|
+| A chart repeats the same number in every row or bar | None of its numbers depends on the field that splits it: no relationship in use carries a filter from that field's table to their data, and no formula reads the table. Charts, maps, tables and matrices. Needs a project (`.pbip`) or a template (`.pbit`). Says nothing about add-on visuals, models with calculation groups, or a chart in which another number does change |
 | Readers see only part of the data and are not told | A page or the whole report is filtered, the filter is hidden from readers (or set in a slicer nobody can see), and no text on the page mentions its value. Switches (true, false, small numbers, "not blank") and settings that leave no data out, such as a target, are ignored |
 | A visual adds up IDs, years or codes | The field's name says so and it is summed |
 | A title promises something the chart does not show | The title says "by X", the report has a field X, and nothing like it is in the chart. English titles only |
@@ -76,7 +77,7 @@ Read-only. Prints the five worst kinds of findings with places and the fix, and 
 
 **`--ask`** prints a question and, for every page readers can reach: page texts, filters (and whether readers can see them), and for each visual its title, fields, how they are added up, labels that differ from the field's name, axis starts, log scales, sorting, top-N limits, what drives the colours, and the measures that write titles and texts. For projects and templates the DAX of the measures follows; a very long formula shows its start and its end. A `.pbix` shows formulas only when someone left a model script (TMDL view) in it, and the sheet says that they may be out of date. Queries and data sources are never included. Exit `0`, or `2` when the report cannot be read. The MCP tool `vqs_check` returns the same text as `judge`, cut at 60,000 characters with a note.
 
-**`--about NAME`** follows one number back to its data: a number, a field, a visual's title or a page, in any case, and repeatable. It prints every page and visual that shows it, also inside another formula such as a difference or a sentence, on hidden, drill-through and tooltip pages too; the filters and slicers there, and which slicers cannot change it; the complete formulas step by step, the functions and calculation groups they use, where each table is loaded from, the rows its query leaves out, relationships with the tables in between and switched-off ones, and security roles, also those on connected tables when a relationship carries the rule. `NO RELATIONSHIP` or `NO FILTER` warns when a chart splits a number by a table that is not connected to it, or only by a relationship that is switched off or filters the other way: every row may then show the same number. Data sources are named by kind only, never by server, address or path; formulas and the conditions of row filters are printed. An answer over 60,000 characters is cut, the list of pages first, and says so. It shows how the number is made, not whether the figure is right. An unknown name is refused with close matches (exit `2`). In `vqs_check` pass `about`, a list. A `.pbix` hides its formulas, so there only filters and fields appear.
+**`--about NAME`** follows one number back to its data: a number, a field, a visual's title or a page, in any case, and repeatable. It prints every page and visual that shows it, also inside another formula such as a difference or a sentence, on hidden, drill-through and tooltip pages too; the filters and slicers there, and which slicers cannot change it; the complete formulas step by step, the functions and calculation groups they use, where each table is loaded from, the rows its query leaves out, relationships with the tables in between and switched-off ones, and security roles, also those on connected tables when a relationship carries the rule. `NO RELATIONSHIP` or `NO FILTER` warns when a chart splits a number by a table that is not connected to it, or only by a relationship that is switched off or filters the other way: every row may then show the same number. Plain `vqs check` reports only the certain cases of this. Data sources are named by kind only, never by server, address or path; formulas and the conditions of row filters are printed. An answer over 60,000 characters is cut, the list of pages first, and says so. It shows how the number is made, not whether the figure is right. An unknown name is refused with close matches (exit `2`). In `vqs_check` pass `about`, a list. A `.pbix` hides its formulas, so there only filters and fields appear.
 
 Hidden visuals are skipped, and so are hidden pages unless a button leads there. VQS reads the set-up, not the numbers. We read samples of every rule's hits in 241 public reports and removed the rules that were often wrong, so silence is not proof that a report is clear. Exit `0` nothing found, `1` findings, `2` could not be read. Up to v0.10.0 another command had this name.
 
@@ -93,7 +94,9 @@ copies, waits until a page stops changing, crops the picture to the page, closes
 deletes the copies. About 12 seconds per picture. A `.pbix` brings its own data. A restyled project copy has none, so it borrows the
 original's when the model is identical; without any loaded data the command is `blocked` instead of showing blank
 pages. **The pictures show your report's data:** they stay in a local folder until you share them. Hidden pages
-are not rendered. VQS does not judge the pictures.
+are not rendered. VQS does not judge the pictures, with one exception: a chart, table or card that showed data before and
+**shows almost nothing now** is named, and the command ends with exit code `1`. It compares how much is drawn, not what: a wrong
+number, or an error message inside the visual, is for you to see.
 
 With `--baseline`, only pages the change can reach are shown. When only formulas changed, those are the pages that show
 them, directly or through another formula. Any other change of the model (a column, a relationship, a query, a role), or a formula
@@ -174,9 +177,12 @@ head-bound `accept` answer must name to excuse it deliberately.
 ```console
 vqs gate head/Sales.pbip --baseline base/Sales.pbip --sarif vqs.sarif --github
 vqs gate copy/Sales.pbip --baseline Sales.pbip --style-only  # styling work: data must be unchanged
+vqs gate Sales.pbip --baseline original/Sales.pbip --format text   # a few lines instead of JSON
 vqs gate Sales.pbip --emit-baseline vqs-baseline.json      # store a baseline
 vqs gate Sales.pbip --baseline vqs-baseline.json --decisions answers.json
 ```
+
+With a baseline report, the gate also fails when a change adds something from the list of `vqs check`, such as a chart that repeats one number in every bar. It names the visual and the fix (`meaning.readers...`). Problems the baseline already had do not count.
 
 **Meaning checks.** Against a baseline *report* the gate also asks whether the change made the report say
 something else. These fail like any new finding and can be excused with the same `accept` answer:
@@ -233,10 +239,10 @@ The runner image and package index remain external inputs; a locked mirror or
 verified release wheel is needed if your environment requires stronger supply
 chain reproducibility.
 
-The gate and composite GitHub Action ship in v0.3.0 and continue in v0.14.0. VQS is not currently published
-as a PyPI distribution. Select and review the source commit yourself, or use a
-[published release artifact](https://github.com/analienx/visual-quality-system/releases/tag/v0.14.0)
-after verifying its [SHA-256 digest](https://github.com/analienx/visual-quality-system/releases/download/v0.14.0/SHA256SUMS)
+The gate and composite GitHub Action ship in v0.3.0 and continue in v0.15.0. From v0.15.0, VQS is
+also on PyPI as `visual-quality-system`. Select and review the source commit yourself, or use a
+[published release artifact](https://github.com/analienx/visual-quality-system/releases/tag/v0.15.0)
+after verifying its [SHA-256 digest](https://github.com/analienx/visual-quality-system/releases/download/v0.15.0/SHA256SUMS)
 and supported capabilities.
 
 The job deliberately uses `pull_request`, read-only repository permissions,

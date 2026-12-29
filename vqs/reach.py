@@ -13,6 +13,7 @@ from typing import Any
 from vqs import check as sheets
 from vqs.data.tmdl import _split_declaration, _unquote
 from vqs.meaning import _leaves, _model_digest, _visuals
+from vqs.pbir import _resolve_model_dir
 from vqs.theme import _read_json
 
 _NOISE = re.compile(r"(?:lineageTag|sourceLineageTag|displayFolder|changedProperty|annotation|description)\b")
@@ -169,6 +170,9 @@ def reach(base: str | Path, base_model: str | Path | None, head: str | Path, hea
 
     `visuals` is only complete when `every` is None. Over-inclusion costs a picture; leaving a page out would be a false pass.
     """
+    if bool(base_model) != bool(head_model) and all(
+            _resolve_model_dir(Path(r))[1] == "model_reference_remote" for r in (base, head)):
+        base_model = head_model = None  # both show an online model; the one lying next to one of them is not theirs
     files = [Path(r) / "definition" / "reportExtensions.json" for r in (base, head)]
     own = [f.read_bytes().replace(b"\r\n", b"\n") if f.is_file() else b"" for f in files]
     if own[0] == own[1] and _model_digest(base_model) == _model_digest(head_model):

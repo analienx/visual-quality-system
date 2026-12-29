@@ -179,5 +179,5 @@ def test_mcp_main_path(pair, tmp_path, monkeypatch):
     checked = _dispatch("vqs_gate", {"report_dir": copy, "baseline": str(base), "style_only": True})
     assert not [i for i in checked["new"] if i["check"].startswith("meaning.")], checked["new"]
     assert checked["meaning"]["status"] == "checked"
-    for tool in ("vqs_xray", "vqs_set", "vqs_restyle", "vqs_gate"):
+    for tool in ("vqs_check", "vqs_xray", "vqs_set", "vqs_restyle", "vqs_gate"):
         assert tool in INSTRUCTIONS

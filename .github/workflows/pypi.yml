@@ -1,0 +1,56 @@
+name: Publish a release to PyPI
+# Started by hand only. Uploads the files of a published GitHub release, unchanged; nothing is built here.
+# Needs a trusted publisher on PyPI: this repository, workflow pypi.yml, environment pypi.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published release, for example v0.15.0
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: pypi
+  cancel-in-progress: false
+jobs:
+  files:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download the release and check its checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not a release tag"; exit 1; }
+          [ "$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease --jq '.isDraft or .isPrerelease')" = false ]
+          mkdir release dist
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir release
+          cd release
+          sha256sum --check --strict SHA256SUMS
+          for file in "visual_quality_system-${TAG#v}-py3-none-any.whl" "visual_quality_system-${TAG#v}.tar.gz"; do
+            grep -qF "  $file" SHA256SUMS
+            cp "$file" ../dist/
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist
+          if-no-files-found: error
+  publish:
+    needs: files
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: pypi
+      url: https://pypi.org/p/visual-quality-system
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
