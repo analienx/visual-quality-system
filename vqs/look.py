@@ -34,6 +34,14 @@ _EMPTIED = 0.25  # a chart that shows less than this part of what it drew before
 _VISIBLE, _PIXELS = 24, 12  # a pixel differs by more than this (of 255), and at least so many of them, before a visual counts as changed
 _UIA_TIMEOUT = 45
 
+
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
+def _uia_timeout(pages: dict[str, Any]) -> int:
+    return max(_UIA_TIMEOUT, 20 + 8 * len(pages))
+
 # Strictly read-only page-tab selection (SelectionItemPattern) + visual error inspection,
 # scoped to the exact Desktop PID launched by VQS. Never clicks pixels or touches other windows.
 _UIA_SCRIPT = r'''
@@ -128,6 +136,8 @@ foreach ($pageName in @($req.pages)) {
                     $kids = $vc.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
                     $hasErr = ($vname -match "(?i)visual error:")
                     $title = ""
+                    $errSpanEls = @()
+                    $errBoxEls = @()
                     $texts = @()
                     for ($k = 0; $k -lt $kids.Count; $k++) {
                         $kd = $kids.Item($k)
@@ -136,11 +146,17 @@ foreach ($pageName in @($req.pages)) {
                             $kct  = [string]$kd.Current.ControlType.ProgrammaticName
                             $knm  = ([string]$kd.Current.Name).Trim()
                             $khlp = ([string]$kd.Current.HelpText).Trim()
-                            if ($kcls -match "(?i)\b(?:errorSpan|errorSeeMore|errorContainer|visualError)\b") { $hasErr = $true }
+                            if ($kcls -match "(?i)\b(?:errorSpan|visualError)\b") {
+                                $hasErr = $true
+                                $errSpanEls += $kd
+                            } elseif ($kcls -match "(?i)\b(?:errorSeeMore|errorContainer)\b") {
+                                $hasErr = $true
+                                $errBoxEls += $kd
+                            }
                             if (-not $title -and $kcls -like "*visualTitle*") {
                                 if ($khlp) { $title = $khlp } elseif ($knm) { $title = $knm }
                             }
-                            if ($kct -eq "ControlType.Text" -and $knm) {
+                            if ($kct -eq "ControlType.Text" -and $knm -and $kcls -notmatch "(?i)(?:visualTitle|subTitle)") {
                                 if ($knm -notmatch "^[\uE000-\uF8FF]+$" -and $knm -ne "Visuals are loading...") {
                                     $texts += $knm
                                 }
@@ -151,14 +167,42 @@ foreach ($pageName in @($req.pages)) {
                         if (-not $title -and $vname -match "^(.*?)\s*\.?\s*(?i:visual error:)") {
                             $title = $Matches[1].Trim()
                         }
-                        $msg = ""
-                        foreach ($t in $texts) {
-                            if ($t -ne $title -and $t -notin @("See details", "Fix this", "Fix References")) {
-                                $msg = $t; break
-                            }
+                        $skipTexts = @("See details", "Fix this", "Fix References", "Visuals are loading...")
+                        $errEls = @($errSpanEls) + @($errBoxEls)
+                        $errTexts = @()
+                        foreach ($ee in $errEls) {
+                            try {
+                                $ecls = [string]$ee.Current.ClassName
+                                $ect  = [string]$ee.Current.ControlType.ProgrammaticName
+                                $enm  = ([string]$ee.Current.Name).Trim()
+                                if ($ect -eq "ControlType.Text" -and $enm -and $ecls -notmatch "(?i)(?:visualTitle|subTitle)" -and $enm -ne $title -and $enm -notin $skipTexts -and $enm -notmatch "^[\uE000-\uF8FF]+$") {
+                                    $errTexts += $enm
+                                }
+                                $eKids = $ee.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+                                for ($m = 0; $m -lt $eKids.Count; $m++) {
+                                    $ek = $eKids.Item($m)
+                                    try {
+                                        $ekcls = [string]$ek.Current.ClassName
+                                        $ekct  = [string]$ek.Current.ControlType.ProgrammaticName
+                                        $ekn   = ([string]$ek.Current.Name).Trim()
+                                        if ($ekct -eq "ControlType.Text" -and $ekn -and $ekcls -notmatch "(?i)(?:visualTitle|subTitle)" -and $ekn -ne $title -and $ekn -notin $skipTexts -and $ekn -notmatch "^[\uE000-\uF8FF]+$") {
+                                            $errTexts += $ekn
+                                        }
+                                    } catch {}
+                                }
+                            } catch {}
                         }
+                        $msg = ""
+                        foreach ($t in $errTexts) { $msg = $t; break }
                         if (-not $msg -and $vname -match "(?i)visual error:\s*(.+)$") {
                             $msg = $Matches[1].Trim()
+                        }
+                        if (-not $msg) {
+                            foreach ($t in $texts) {
+                                if ($t -ne $title -and $t -notin $skipTexts) {
+                                    $msg = $t; break
+                                }
+                            }
                         }
                         if (-not $msg) { $msg = "visual error reported by Power BI Desktop" }
                         $errors += [pscustomobject]@{ visual = $title; message = $msg }
@@ -420,10 +464,11 @@ def _parse_uia_errors(raw: Any, pages: dict[str, dict[str, Any]]) -> tuple[dict[
     return found, notes
 
 
-def _uia_visual_errors(pid: int, pages: dict[str, dict[str, Any]], timeout: int = _UIA_TIMEOUT) -> tuple[dict[str, list[str]], list[str]]:
+def _uia_visual_errors(pid: int, pages: dict[str, dict[str, Any]], timeout: int | None = None) -> tuple[dict[str, list[str]], list[str]]:
     """Inspect `pages` on Desktop `pid` via built-in Windows UI Automation (read-only, zero third-party deps)."""
-    if os.name != "nt" or not pages:
+    if not _is_windows() or not pages:
         return {}, []
+    timeout = _uia_timeout(pages) if timeout is None else timeout
     with tempfile.TemporaryDirectory(prefix="vqs-uia-", ignore_cleanup_errors=True) as tmp:
         req = Path(tmp) / "req.json"
         req.write_text(json.dumps({"pid": pid, "pages": [str(info["name"]) for info in pages.values()]},
@@ -448,7 +493,7 @@ def _uia_visual_errors(pid: int, pages: dict[str, dict[str, Any]], timeout: int 
 
 
 def _capture(port: LocalBridgePort, pbip: Path, pages: dict[str, dict[str, Any]], out: Path,
-             errors: dict[str, list[str]] | None = None) -> list[str]:
+             errors: dict[str, list[str]] | None = None, uia_notes: list[str] | None = None) -> list[str]:
     """Capture `pages` into out/<n>.png; returns notes. Closes the window it opened, and no other."""
     notes, pid = [], _open(port, pbip)
     try:
@@ -482,12 +527,14 @@ def _capture(port: LocalBridgePort, pbip: Path, pages: dict[str, dict[str, Any]]
         if errors is not None:
             if hasattr(port, "visual_errors"):
                 found, err_notes = _parse_uia_errors(port.visual_errors(pid, pages), pages)
-            elif isinstance(port, LocalBridgePort) and os.name == "nt":
+            elif isinstance(port, LocalBridgePort) and _is_windows():
                 found, err_notes = _uia_visual_errors(pid, pages)
             else:
                 found, err_notes = {}, []
             errors.update(found)
             notes += err_notes
+            if uia_notes is not None:
+                uia_notes += err_notes
     finally:
         _close(pid)
     return notes
@@ -516,7 +563,7 @@ def _write_html(out: Path, title: str, rows: list[dict[str, Any]]) -> Path:
 def look(report: str | Path, baseline: str | Path | None = None, out: Path | None = None,
          pages: list[str] | None = None, port: LocalBridgePort | None = None) -> dict[str, Any]:
     """Render `report` (and `baseline`); with a baseline only changed pages, unless `pages` names them."""
-    if port is None and os.name != "nt":
+    if port is None and not _is_windows():
         raise ValueError("look needs Windows with Power BI Desktop")
     files = {**({"before": baseline} if baseline is not None else {}), "after": report}
     if any(str(path).casefold().endswith(".pbit") for path in files.values()):
@@ -567,6 +614,7 @@ def _look(files: dict[str, str | Path], sides: dict[str, tuple[str, str | None]]
     if out.exists() and any(out.iterdir()):
         raise ValueError(f"--out is not empty: {out}")
     rows = {p: {"page": p, "name": i["name"]} for p, i in wanted.items()}
+    uia_failed: list[str] = []
     with tempfile.TemporaryDirectory(prefix="vqs-look-", ignore_cleanup_errors=True) as tmp:
         for side, (_, model) in sides.items():
             shown = {p: listed[side][p] for p in wanted if p in listed[side]}
@@ -575,7 +623,9 @@ def _look(files: dict[str, str | Path], sides: dict[str, tuple[str, str | None]]
             (out / side).mkdir(parents=True, exist_ok=True)
             pbip = _stage(files[side], reports[side], model, caches.get(side), Path(tmp).resolve() / side)
             side_errors: dict[str, list[str]] = {}
-            notes += [f"{side}: {n}" for n in _capture(port, pbip, shown, out / side, errors=side_errors)]
+            side_uia_notes: list[str] = []
+            notes += [f"{side}: {n}" for n in _capture(port, pbip, shown, out / side, errors=side_errors, uia_notes=side_uia_notes)]
+            uia_failed += [f"{side}: {n}" for n in side_uia_notes]
             for n, page in enumerate(shown, 1):
                 rows[page][side] = str(out / side / f"{n:02d}.png")
                 if page in side_errors:
@@ -595,9 +645,10 @@ def _look(files: dict[str, str | Path], sides: dict[str, tuple[str, str | None]]
     empty = any("nearly_empty_now" in row for row in done)
     reasons = [
         *(["Power BI Desktop reported visual errors on rendered pages: see visual_errors"] if broken else []),
+        *(["Power BI Desktop visual error check could not verify all rendered pages: see notes"] if uia_failed else []),
         *(["a visual that showed data before shows almost nothing now: see nearly_empty_now"] if empty else []),
     ]
-    return {"tool": "vqs.look", "verdict": "needs_review" if (broken or empty) else "pass",
+    return {"tool": "vqs.look", "verdict": "needs_review" if (broken or empty or uia_failed) else "pass",
             **({"reason": "; ".join(reasons)} if reasons else {}),
             "html": str(_write_html(out, reports["after"].stem, done)),
             "pages": done, "notes": notes,

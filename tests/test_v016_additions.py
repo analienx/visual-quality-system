@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -109,15 +110,18 @@ def test_parse_uia_errors_formats_untitled_and_ignores_junk_entries():
 
 
 def test_uia_visual_errors_handles_timeout_failure_and_bad_json(monkeypatch):
-    pages = {"p1": {"name": "Overview"}}
-    monkeypatch.setattr(look.os, "name", "nt")
+    pages = {f"p{i}": {"name": f"Page {i}"} for i in range(1, 7)}
+    seen = {}
+    monkeypatch.setattr(look, "_is_windows", lambda: True)
 
     def boom_timeout(*a, **k):
+        seen["timeout"] = k.get("timeout")
         raise subprocess.TimeoutExpired(cmd="powershell.exe", timeout=5)
 
     monkeypatch.setattr(look.subprocess, "run", boom_timeout)
     found, notes = look._uia_visual_errors(1234, pages)
     assert found == {} and any("timed out" in n for n in notes)
+    assert seen["timeout"] >= 20 + 8 * len(pages)
 
     monkeypatch.setattr(look.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a[0], 1, "", "denied"))
     found, notes = look._uia_visual_errors(1234, pages)
@@ -126,6 +130,27 @@ def test_uia_visual_errors_handles_timeout_failure_and_bad_json(monkeypatch):
     monkeypatch.setattr(look.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a[0], 0, "{not json", ""))
     found, notes = look._uia_visual_errors(1234, pages)
     assert found == {} and any("invalid JSON" in n for n in notes)
+
+
+def test_look_fails_closed_when_uia_check_cannot_verify_pages(project, tmp_path, closed):  # noqa: F811
+    for payload, fragment in (
+        ({"ok": False, "reason": "no canvas"}, "no canvas"),
+        ({"ok": True, "pages": [{"name": "Executive overview", "checked": False, "reason": "tab not found"}]}, "tab not found"),
+    ):
+        port = UIAFakeDesktop([payload])
+        res = look.look(project, None, tmp_path / fragment.replace(" ", "_"), ["Executive overview"], port=port)
+        assert res["verdict"] == "needs_review"
+        assert "visual error check" in (res.get("reason") or "")
+        assert any(fragment in n for n in res["notes"]), res["notes"]
+
+
+def test_uia_script_prefers_error_overlay_and_ignores_subtitles():
+    script = look._UIA_SCRIPT
+    assert "visualTitle|subTitle" in script
+    extract_block = script.split("if ($hasErr)", 1)[1]
+    assert "$errEls" in extract_block
+    assert extract_block.index("foreach ($t in $errTexts)") < extract_block.index(r"visual error:\s*(.+)$")
+    assert extract_block.index(r"visual error:\s*(.+)$") < extract_block.index("foreach ($t in $texts)")
 
 
 # ---------------------------------------------------------------- Pillar 2: dark-mode surfaces, panels, and inherited bar labels
@@ -281,3 +306,72 @@ def test_sheet_malformed_interactions_never_crash(report):  # noqa: F811
     pdoc["visualInteractions"] = [None, "bad", {"source": 5, "target": [], "type": "NoFilter"}]
     page_file.write_text(json.dumps(pdoc), encoding="utf-8")
     assert "PAGE " in sheet(report)
+
+
+def test_question_clean_report_omits_dangling_static_findings_step_and_keeps_formulas_when_cut(project, report):  # noqa: F811
+    clean_q = question(project)
+    assert "Every item under CONFIRMED STATIC FINDINGS below" not in clean_q
+    add(report, "\n\tcolumn UsedInFilter = Sales[Amount] + 1\n", "tables/Sales.tmdl")
+    # Put many long visuals onto a page so sheet exceeds limit while formulas + calc cols still exist
+    show(report, "Orders", *(visual("card", [number("Orders")], title="Verbose sales title " * 15) for _ in range(30)))
+    page_file = next(p for p in (report / "definition" / "pages").glob("*/page.json")
+                     if json.loads(p.read_text(encoding="utf-8")).get("displayName") == "Orders")
+    pdoc = json.loads(page_file.read_text(encoding="utf-8"))
+    pdoc["filterConfig"] = {"filters": [{"filter": {"Version": 2, "Where": []}, "field": {
+        "Column": {"Expression": {"SourceRef": {"Entity": "Sales"}}, "Property": "UsedInFilter"}}}]}
+    page_file.write_text(json.dumps(pdoc), encoding="utf-8")
+
+    full = sheet(report)
+    assert len(full) > 5000
+    assert "Sales[UsedInFilter] = Sales[Amount] + 1" in full
+    cut = question(report, limit=3000)
+    assert "CUT HERE" in cut and len(cut) < 3000 + len(QUESTION) + 200
+    assert "FORMULAS" in cut and "Orders = COUNTROWS(Sales)" in cut
+    assert "CALCULATED COLUMNS" in cut and "UsedInFilter" in cut
+
+
+def test_pbix_script_and_report_extension_formats_and_calc_table_redaction(tmp_path, report):  # noqa: F811
+    # 1. Extension measure with formatString
+    ext_file = report / "definition" / "reportExtensions.json"
+    ext_file.write_text(json.dumps({"entities": [{"name": "Sales", "measures": [
+        {"name": "Ext Rate", "expression": "DIVIDE(1, 2)", "formatString": "0.00%"}]}]}), encoding="utf-8")
+    show(report, "Orders", visual("card", [number("Ext Rate")], title="Rate Card"))
+    # 2. Calculated table containing a Windows path
+    dates_file = report.parent / "R.SemanticModel" / "definition" / "tables" / "Dates.tmdl"
+    dates_file.write_text(
+        'table Dates\n\tcolumn Day\n\n\tpartition Dates = calculated\n\t\tsource = DATATABLE("P", STRING, {{"C:\\\\secret\\\\x.csv"}})\n',
+        encoding="utf-8")
+    text = sheet(report)
+    assert "Ext Rate = DIVIDE(1, 2)  [format: 0.00%]" in text
+    assert "secret" not in text
+
+    # 3. .pbix saved script measure formatString
+    pbix_path = tmp_path / "scripted.pbix"
+    types = ('\ufeff<?xml version="1.0" encoding="utf-8"?><Types><Default Extension="json" ContentType=""/>'
+             '<Override PartName="/DataModel" ContentType=""/></Types>')
+    with zipfile.ZipFile(pbix_path, "w") as z:
+        z.writestr("Version", "1.32".encode("utf-16-le"))
+        z.writestr("[Content_Types].xml", types.encode())
+        z.writestr("DataModel", b"0" * 100)
+        z.writestr("TMDLScripts/0.tmdl", "createOrReplace\n\tmodel\n\t\ttable Sales\n\t\t\tmeasure Orders = 99\n\t\t\t\tformatString: $#,##0\n")
+        for f in sorted(report.rglob("*")):
+            if f.is_file() and f.name not in ("definition.pbir", ".platform"):
+                z.write(f, "Report/" + f.relative_to(report).as_posix())
+    assert "Orders = 99  [format: $#,##0]" in sheet(pbix_path)
+
+
+def test_action_button_unset_title_repaired_and_line_basic_shape_not_surface(tmp_path, monkeypatch):
+    btn = {"visual": {
+        "objects": {"fill": [{"properties": {"show": _lit("true")}}, {"properties": {"fillColor": _fill("#5D4093")}, "selector": {"id": "default"}}]},
+        "visualContainerObjects": {"title": [{"properties": {"show": _lit("true"), "text": _lit("'Continue with'")}}]},
+    }}
+    line_basic = {"visual": {"objects": {"general": [{"properties": {"shapeType": _lit("'line'")}}],
+                                         "line": [{"properties": {"lineColor": _fill("#DF0071")}}]}}}
+    rect_basic = {"visual": {"objects": {"general": [{"properties": {"shapeType": _lit("'rectangle'")}}]}}}
+    built = _page(tmp_path / "a", {}, ("btn", "actionButton", 0, btn), ("lineb", "basicShape", 1, line_basic), ("rectb", "basicShape", 2, rect_basic))
+    theme = colours.tokens(built)
+    assert colours._surface(_doc(built, "lineb"), theme) == (False, None)
+    assert colours._surface(_doc(built, "rectb"), theme) == (True, theme["dataColors"][0])
+    copy = _restyle(built, tmp_path / "out", monkeypatch, "--brand", "#B3141D,#14121F", mode="light")
+    title_rows = [both for (_, name, path), both in colours.report_text(copy, unset=True).items() if name == "btn" and "title" in path]
+    assert title_rows and all(contrast_ratio(*both) >= 4.5 for both in title_rows), title_rows

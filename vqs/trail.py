@@ -611,10 +611,13 @@ _UNUSUAL = ((r"Value\.NativeQuery|\[\s*Query\s*=", "a handwritten database query
             (r"Table\.RemoveRowsWithErrors\b", "drops rows with errors"))
 
 
-def behind_pages(view: Any, model_dir: str | Path | None, project: Path, most: int = 40) -> list[str]:
+def behind_pages(view: Any, model_dir: str | Path | None, project: Path, most: int = 40,
+                 *, cache: dict[str, Any] | None = None) -> list[str]:
     """What the data queries leave out, the relationships and what else changes the numbers readers see, in a few lines."""
     try:
-        model = _model(model_dir, project)
+        model = cache["model"] if cache is not None and "model" in cache else _model(model_dir, project)
+        if cache is not None:
+            cache["model"] = model
     except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
         return ["DATA QUERIES", "  the data model is damaged and could not be read: say so"]
     if not model["tables"]:
@@ -639,7 +642,7 @@ def behind_pages(view: Any, model_dir: str | Path | None, project: Path, most: i
             if choices:
                 facts = ["choice of fields: " + ", ".join(f"{label} → {field}" for label, field in choices[:12])]
             elif entry["text"]:
-                facts = [f"calculated table: {sheets._one_line(entry['text'])[:260]}"]
+                facts = [f"calculated table: {_private(sheets._one_line(entry['text']))}"]
             else:
                 facts = []
         elif not queries or entry["how"] in ("entity", "directLake"):
@@ -675,10 +678,13 @@ def behind_pages(view: Any, model_dir: str | Path | None, project: Path, most: i
     return lines
 
 
-def used_calculated_columns(view: Any, model_dir: str | Path | None, project: Path, most: int = 30) -> list[str]:
+def used_calculated_columns(view: Any, model_dir: str | Path | None, project: Path, most: int = 30,
+                            *, cache: dict[str, Any] | None = None) -> list[str]:
     """DAX of calculated columns shown on pages, used in filters, or referenced by used measures."""
     try:
-        model = _model(model_dir, project)
+        model = cache["model"] if cache is not None and "model" in cache else _model(model_dir, project)
+        if cache is not None:
+            cache["model"] = model
     except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
         return []
     if not model["tables"]:
@@ -687,10 +693,24 @@ def used_calculated_columns(view: Any, model_dir: str | Path | None, project: Pa
     visuals = [v for rows in view.rows.values() for v in rows]
     names = [n for v in visuals for n in view.measures(v)]
     direct: set[str] = set()
+
+    def add_col(table_name: Any, col_name: Any) -> None:
+        if isinstance(table_name, str) and isinstance(col_name, str) and (
+                t := graph.tables.get(table_name.casefold())) and model["tables"][t]["columns"].get(col_name):
+            direct.add(f"{t}\0{col_name}")
+
     for v in visuals:
-        for f in v["fields"]:
-            if f["kind"] == "Column" and (t := graph.tables.get(f["table"].casefold())) and model["tables"][t]["columns"].get(f["name"]):
-                direct.add(f"{t}\0{f['name']}")
+        for f in v.get("fields") or ():
+            if f.get("kind") == "Column":
+                add_col(f.get("table"), f.get("name"))
+        for table_name, col_name in v.get("kept_cols") or ():
+            add_col(table_name, col_name)
+    root = getattr(view, "root", None)
+    pages = getattr(view, "pages", None)
+    for holder in ([root, *(pages.values() if isinstance(pages, dict) else ())] if isinstance(root, dict) or isinstance(pages, dict) else ()):
+        if isinstance(holder, dict) and holder.get("filterConfig"):
+            for table_name, col_name in sheets._column_refs(holder.get("filterConfig")):
+                add_col(table_name, col_name)
     all_cols = list(dict.fromkeys([*sorted(direct), *graph.below(names)["column"]]))
     out = []
     for item in all_cols[:most]:

@@ -371,6 +371,25 @@ def _find(folder: Path, model: Path | None = None) -> tuple[dict[str, list[str]]
     return {rule: list(dict.fromkeys(places)) for rule, places in found.items()}, len(pages), placed
 
 
+def _column_refs(node: Any) -> list[tuple[str, str]]:
+    """(table, column) references inside filter/slicer nodes."""
+    out: list[tuple[str, str]] = []
+    # Walk dicts directly so sibling Expression.SourceRef.Entity and Property stay paired.
+    todo = [node]
+    while todo:
+        cur = todo.pop()
+        if isinstance(cur, dict):
+            col = cur.get("Column")
+            if isinstance(col, dict) and isinstance(prop := col.get("Property"), str):
+                src = (col.get("Expression") or {}).get("SourceRef") if isinstance(col.get("Expression"), dict) else None
+                if isinstance(src, dict) and isinstance(ent := src.get("Entity"), str):
+                    out.append((ent, prop))
+            todo.extend(cur.values())
+        elif isinstance(cur, list):
+            todo.extend(cur)
+    return out
+
+
 def _facts(doc: dict[str, Any]) -> dict[str, Any]:
     visual = doc.get("visual") if isinstance(doc.get("visual"), dict) else {}
     kind, container = str(visual.get("visualType") or ""), visual.get("visualContainerObjects")
@@ -388,7 +407,8 @@ def _facts(doc: dict[str, Any]) -> dict[str, Any]:
             "fields": fields, "box": _box(doc), "text": f"{text if fields and not off or _literal(title.get('show')) == 'true' else ''} {below} {body}", "label": label[:70],
             "below": below, "writes": list(dict.fromkeys(writes)),
             "objects": visual.get("objects"), "sort": _sort(visual), "filters": [f.strip() for f in _filter_lines(doc, False)],
-            "kept_by": list(dict.fromkeys(measures_in(doc.get("filterConfig")))), "kept_tables": _kept_tables(doc)}
+            "kept_by": list(dict.fromkeys(measures_in(doc.get("filterConfig")))), "kept_tables": _kept_tables(doc),
+            "kept_cols": list(dict.fromkeys(_column_refs(doc.get("filterConfig"))))}
 
 
 def _kept_tables(doc: Any) -> set[str]:
@@ -561,8 +581,9 @@ def sheet(report: str | Path) -> str:
 
     source, model = resolve_project_input(str(report))
     view = View(Path(source), model)
+    cache: dict[str, Any] = {}
     # First, so that a long report cut short never loses it.
-    lines = behind_pages(view, model, Path(source).parent)
+    lines = behind_pages(view, model, Path(source).parent, cache=cache)
     lines += ["", "All pages", *view.everywhere] if view.everywhere else []
     kept_measures: set[str] = set(measures_in(view.root.get("filterConfig")))
     for page, doc in view.pages.items():
@@ -584,7 +605,7 @@ def sheet(report: str | Path) -> str:
                 lines.append(_line(v, view.fixed) + (f"; IGNORES SLICER: {', '.join(deaf)}" if deaf else ""))
     if used := ({n for rows in view.rows.values() for v in rows for n in view.measures(v)} | kept_measures):
         lines += ["", "FORMULAS", *_formulas(view.dax, view.note, used, formats=view.formats)]
-    if calc_cols := used_calculated_columns(view, model, Path(source).parent):
+    if calc_cols := used_calculated_columns(view, model, Path(source).parent, cache=cache):
         lines += ["", "CALCULATED COLUMNS", *calc_cols]
     return "\n".join(lines).strip()
 
@@ -603,19 +624,27 @@ def _one_line(dax: str) -> str:
     return re.sub(r"(?: changedProperty = \w+| isHidden)+$", "", " ".join(text.split()))
 
 
-def _extension(folder: Path) -> dict[str, str]:
-    """Measures written in the report itself, on top of a shared model."""
+def _extension_info(folder: Path) -> tuple[dict[str, str], dict[str, str]]:
+    """Expressions and formatStrings written in the report itself, on top of a shared model."""
     file = folder / "definition" / "reportExtensions.json"
     try:
         doc = _read_json(file) if file.is_file() else None
     except (OSError, ValueError, RecursionError):
-        return {}
-    out = {}
+        return {}, {}
+    exprs, fmts = {}, {}
     for table in doc.get("entities") if isinstance(doc, dict) and isinstance(doc.get("entities"), list) else []:
         for row in table.get("measures") if isinstance(table, dict) and isinstance(table.get("measures"), list) else []:
-            if isinstance(row, dict) and isinstance(row.get("name"), str) and isinstance(row.get("expression"), str):
-                out[row["name"]] = row["expression"]
-    return out
+            if isinstance(row, dict) and isinstance(name := row.get("name"), str):
+                if isinstance(row.get("expression"), str):
+                    exprs[name] = row["expression"]
+                if isinstance(fmt := row.get("formatString"), str) and fmt.strip():
+                    fmts[name] = fmt.strip()
+    return exprs, fmts
+
+
+def _extension(folder: Path) -> dict[str, str]:
+    """Measures written in the report itself, on top of a shared model."""
+    return _extension_info(folder)[0]
 
 
 def _model(model: str | Path | None, folder: Path) -> tuple[dict[str, str], set[str], set[str], list[str]]:
@@ -675,7 +704,7 @@ def _schema(file: Path) -> tuple[dict[str, Any], set[str]]:
 
 
 def _measure_formats(model: str | Path | None, folder: Path) -> dict[str, str]:
-    """{measure: formatString} when declared in TMDL or model.bim; empty on unreadable models."""
+    """{measure: formatString} when declared in TMDL, model.bim, saved .pbix scripts or reportExtensions.json."""
     from vqs.data.tmdl import inventory_model
 
     project, tables = folder.parent, {}
@@ -684,13 +713,16 @@ def _measure_formats(model: str | Path | None, folder: Path) -> dict[str, str]:
             tables = inventory_model(Path(model)).get("tables", {})
         elif len(models := list(project.glob("*.SemanticModel"))) == 1:
             tables = _schema(models[0] / "model.bim")[0]
+        if not tables and (project / SCRIPTS).is_dir():
+            tables = inventory_model(project / SCRIPTS).get("tables", {})
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
-        return {}
+        tables = {}
     out: dict[str, str] = {}
     for table in tables.values():
         for name, props in (table.get("measure_props") or {}).items():
             if isinstance(props, dict) and isinstance(fmt := props.get("formatString"), str) and fmt.strip():
                 out[name] = fmt.strip()
+    out.update(_extension_info(folder)[1])
     return out
 
 
@@ -753,20 +785,56 @@ guess unseen data values. Put what needs the numbers or the author's answer in a
 If you can open the report's files, also read full .tmdl queries and definitions for any truncated or suspicious logic."""
 
 
+def _fit_limit(text: str, limit: int) -> str:
+    """Keep confirmed findings, model queries/relationships and formulas when trimming a large sheet to `limit`."""
+    tail_idx = next((idx for marker in ("\n\nFORMULAS\n", "\n\nCALCULATED COLUMNS\n") if (idx := text.find(marker)) >= 0), -1)
+    page_idx = text.find("\n\nPAGE ")
+    if tail_idx < 0 or page_idx < 0 or page_idx > tail_idx or limit < 400:
+        return text[:limit].rsplit("\n", 1)[0] + "\n(CUT HERE: the report is larger. All of it: vqs check REPORT --ask. Say which pages you did not see.)"
+    head, pages_chunk, tail = text[:page_idx], text[page_idx:tail_idx], text[tail_idx:]
+    if len(head) > int(limit * 0.55):
+        head = head[:int(limit * 0.55)].rsplit("\n", 1)[0]
+    tail_budget = max(0, min(len(tail), limit - len(head)))
+    # Preserve formulas/calculated columns alongside at least some page context when possible.
+    if len(head) + len(pages_chunk) + len(tail) > limit and len(tail) > max(int(limit * 0.4), limit - len(head) - min(len(pages_chunk), int(limit * 0.25))):
+        tail_budget = min(len(tail), max(int(limit * 0.35), limit - len(head) - min(len(pages_chunk), int(limit * 0.2))))
+    kept_tail = tail if tail_budget >= len(tail) else tail[:tail_budget].rsplit("\n", 1)[0]
+    pages_budget = max(0, limit - len(head) - len(kept_tail))
+    kept_pages = pages_chunk if pages_budget >= len(pages_chunk) else pages_chunk[:pages_budget].rsplit("\n", 1)[0]
+    dropped_pages = [ln[5:].strip() for ln in pages_chunk[len(kept_pages):].splitlines() if ln.startswith("PAGE ")]
+    notes = []
+    if dropped_pages:
+        sample = ", ".join(dropped_pages[:4]) + (f" (+{len(dropped_pages) - 4} more)" if len(dropped_pages) > 4 else "")
+        notes.append(f"pages omitted: {sample}")
+    if len(kept_tail) < len(tail):
+        notes.append("some formulas omitted")
+    detail = "; ".join(notes) if notes else "truncated"
+    marker = f"\n(CUT HERE: {detail}. All of it: vqs check REPORT --ask. Say which parts you did not see.)"
+    if len(marker) > 190:
+        marker = marker[:185] + "...)"
+    return f"{head}{kept_pages}{kept_tail}{marker}"
+
+
 def question(report: str | Path, limit: int | None = None, findings: list[dict[str, Any]] | None = None) -> str:
     text = sheet(report)
     if findings is None:
         checked = check(report)
         findings = checked.get("findings") if checked.get("verdict") == "needs_review" else []
+    prompt = QUESTION
     if findings:
         confirmed = ["CONFIRMED STATIC FINDINGS (already verified by VQS rules — include unless page text explains them)"]
         for item in findings:
             places = "; ".join(item["where"]) + (f" (+{item['count'] - len(item['where'])} more)" if item["count"] > len(item["where"]) else "")
             confirmed.append(f"  - {item['problem']}: {places}")
         text = "\n".join(confirmed) + "\n\n" + text
+    else:
+        prompt = prompt.replace(
+            "1. Every item under CONFIRMED STATIC FINDINGS below (include them unless text on that page already explains them).",
+            "1. CONFIRMED STATIC FINDINGS: none reported by static rules; inspect all model, filter and visual details below.",
+        )
     if limit and len(text) > limit:
-        text = text[:limit].rsplit("\n", 1)[0] + "\n(CUT HERE: the report is larger. All of it: vqs check REPORT --ask. Say which pages you did not see.)"
-    return f"{QUESTION}\n\n{text}"
+        text = _fit_limit(text, limit)
+    return f"{prompt}\n\n{text}"
 
 
 def _filter_lines(doc: Any, pane_hidden: bool) -> list[str]:

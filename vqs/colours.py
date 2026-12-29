@@ -514,7 +514,8 @@ def _surface(doc: dict[str, Any], theme: dict[str, Any]) -> tuple[bool, str | No
         if kind == "actionButton":
             if theme_fill is not None and _covers(fill, True, "transparency"):
                 return True, theme_fill
-        elif _literal(_entry(visual.get("objects"), "shape"), "tileShape") != "'line'":
+        elif _literal(_entry(visual.get("objects"), "shape"), "tileShape") != "'line'" and (
+                kind != "basicShape" or _literal(_entry(visual.get("objects"), "general"), "shapeType") != "'line'"):
             default_on = (theme_fill is not None) if has_theme_fill else True
             if _covers(fill, default_on, "transparency"):
                 colour = theme_fill or (theme["dataColors"][0] if theme.get("dataColors") else None)
@@ -733,6 +734,10 @@ def page_text(page: dict[str, Any], docs: dict[str, dict[str, Any]], theme: dict
                      for r in pairs(chrome, "visualContainerObjects", "visualTooltip", n, "background")]
         if unset:
             rows += [r for g, text, back in _unset(kind) for r in inherited(kind, g, text, back)]
+            title_props = _entry(chrome, "title")
+            if ("title", "fontColor", "background") not in _unset(kind) and _literal(title_props, "show") == "true" and (
+                    visual.get("query") or "text" in title_props):
+                rows += inherited(kind, "title", "fontColor", "background")
         yield from rows
         if kind == "textbox" and (behind or pictured):
             general = objects.get("general") if isinstance(objects, dict) else None
