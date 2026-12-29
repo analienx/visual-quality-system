@@ -1,0 +1,283 @@
+"""v0.16.0 additions: Desktop UIA visual error detection, dark-mode surface/label/panel fixes, and enriched check --ask."""
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from tests.test_check import column, visual
+from tests.test_reach import number, of, report  # noqa: F401 - fixtures
+from tests.test_review_findings import _fill, _lit, _page, _restyle, _slot
+from tests.test_trail import add, show
+from tests.test_v09_features import FakeDesktop, closed, fake_microsoft, project  # noqa: F401 - fixtures
+from vqs import colours, look
+from vqs.check import QUESTION, question, sheet
+from vqs.theme import contrast_ratio
+
+
+def _doc(folder: Path, name: str) -> dict:
+    return json.loads(next(f for f in folder.rglob("visual.json") if f.parent.name == name).read_text(encoding="utf-8"))
+
+
+# ---------------------------------------------------------------- Pillar 1: vqs look UIA visual error detection
+
+class UIAFakeDesktop(FakeDesktop):
+    """Fake Desktop bridge with injectable Windows UI Automation error payload."""
+
+    def __init__(self, payloads: list[dict], **kwargs):
+        super().__init__(**kwargs)
+        self._payloads = list(payloads)
+
+    def visual_errors(self, pid: int, pages: dict) -> dict:
+        assert pid == 100 + len(self.opened)
+        return self._payloads.pop(0) if self._payloads else {"ok": True, "pages": []}
+
+
+def test_look_reports_desktop_visual_errors_and_passes_clean_pages(project, tmp_path, closed):  # noqa: F811
+    broken_port = UIAFakeDesktop([{
+        "ok": True,
+        "pages": [
+            {"name": "Executive overview", "checked": True, "errors": [
+                {"visual": "Sales", "message": "Something's wrong with one or more fields."},
+                {"visual": "Sales", "message": "Something's wrong with one or more fields."},  # duplicate deduped
+            ]},
+            {"name": "Products & brands", "checked": True, "errors": []},
+        ],
+    }])
+    res = look.look(project, None, tmp_path / "broken", ["Executive overview", "Products & brands"], port=broken_port)
+    assert res["verdict"] == "needs_review" and "visual_errors" in res["reason"]
+    by_name = {p["name"]: p for p in res["pages"]}
+    assert by_name["Executive overview"]["visual_errors"] == ["“Sales”: Something's wrong with one or more fields."]
+    assert "visual_errors" not in by_name["Products & brands"]
+    html = Path(res["html"]).read_text(encoding="utf-8")
+    assert "Visual errors in Power BI Desktop" in html and "Something&#x27;s wrong" in html
+
+    # Negative control: clean UIA report passes with zero errors and zero notes
+    clean_port = UIAFakeDesktop([{
+        "ok": True,
+        "pages": [
+            {"name": "Executive overview", "checked": True, "errors": []},
+            {"name": "Products & brands", "checked": True, "errors": []},
+        ],
+    }])
+    ok = look.look(project, None, tmp_path / "clean", ["Executive overview", "Products & brands"], port=clean_port)
+    assert ok["verdict"] == "pass" and ok["notes"] == []
+    assert all("visual_errors" not in p for p in ok["pages"])
+
+
+def test_look_baseline_keeps_before_and_after_visual_errors(project, tmp_path, closed):  # noqa: F811
+    head = tmp_path / "head"
+    shutil.copytree(project, head, ignore=shutil.ignore_patterns(".pbi"))
+    port = UIAFakeDesktop([
+        {"ok": True, "pages": [{"name": "Executive overview", "checked": True, "errors": [
+            {"visual": "Old card", "message": "Pre-existing error"}]}]},
+        {"ok": True, "pages": [{"name": "Executive overview", "checked": True, "errors": [
+            {"visual": "New card", "message": "Can't display this visual"}]}]},
+    ])
+    res = look.look(head, project, tmp_path / "out", ["Executive overview"], port=port)
+    assert res["verdict"] == "needs_review"
+    row = res["pages"][0]
+    assert row["visual_errors_before"] == ["“Old card”: Pre-existing error"]
+    assert row["visual_errors"] == ["“New card”: Can't display this visual"]
+
+
+@pytest.mark.parametrize("raw, expect_note", [
+    (None, "malformed data"),
+    ([], "malformed data"),
+    (7, "malformed data"),
+    ({"ok": False, "reason": "no canvas"}, "did not run: no canvas"),
+    ({"ok": True, "pages": "bad"}, "malformed page list"),
+    ({"ok": True, "pages": []}, "did not return a result"),
+    ({"ok": True, "pages": [{"name": "Overview", "checked": False, "reason": "tab not found"}]}, "tab not found"),
+    ({"ok": True, "pages": [{"name": "Overview", "checked": True, "errors": "bad"}]}, "malformed error list"),
+])
+def test_parse_uia_errors_malformed_and_unchecked_inputs(raw, expect_note):
+    found, notes = look._parse_uia_errors(raw, {"p1": {"name": "Overview"}})
+    assert found == {} and any(expect_note in n for n in notes), notes
+
+
+def test_parse_uia_errors_formats_untitled_and_ignores_junk_entries():
+    raw = {"ok": True, "pages": [{"name": "Overview", "checked": True, "errors": [
+        123, {"visual": "", "message": ""}, {"visual": "", "message": "Can't display this visual"},
+        {"visual": "KPI", "message": ""},
+    ]}]}
+    found, notes = look._parse_uia_errors(raw, {"p1": {"name": "Overview"}})
+    assert notes == [] and found == {"p1": ["Can't display this visual", "“KPI”: visual error"]}
+
+
+def test_uia_visual_errors_handles_timeout_failure_and_bad_json(monkeypatch):
+    pages = {"p1": {"name": "Overview"}}
+    monkeypatch.setattr(look.os, "name", "nt")
+
+    def boom_timeout(*a, **k):
+        raise subprocess.TimeoutExpired(cmd="powershell.exe", timeout=5)
+
+    monkeypatch.setattr(look.subprocess, "run", boom_timeout)
+    found, notes = look._uia_visual_errors(1234, pages)
+    assert found == {} and any("timed out" in n for n in notes)
+
+    monkeypatch.setattr(look.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a[0], 1, "", "denied"))
+    found, notes = look._uia_visual_errors(1234, pages)
+    assert found == {} and any("failed" in n for n in notes)
+
+    monkeypatch.setattr(look.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a[0], 0, "{not json", ""))
+    found, notes = look._uia_visual_errors(1234, pages)
+    assert found == {} and any("invalid JSON" in n for n in notes)
+
+
+# ---------------------------------------------------------------- Pillar 2: dark-mode surfaces, panels, and inherited bar labels
+
+def test_fluent_action_button_title_stays_readable_on_theme_fill(tmp_path, monkeypatch):
+    btn = {"visual": {
+        "objects": {"icon": [{"properties": {"shapeType": _lit("'blank'")}, "selector": {"id": "default"}}]},
+        "visualContainerObjects": {"title": [{"properties": {
+            "show": _lit("true"), "text": _lit("'PIE'"), "fontColor": _slot(6)}}]},
+    }}
+    built = _page(tmp_path / "a", {}, ("btn", "actionButton", 1, btn))
+    rjson = built / "definition" / "report.json"
+    doc = json.loads(rjson.read_text(encoding="utf-8"))
+    doc["themeCollection"]["baseTheme"] = {**(doc["themeCollection"].get("baseTheme") or {}), "name": "Fluent2-CY26SU10"}
+    rjson.write_text(json.dumps(doc), encoding="utf-8")
+    copy = _restyle(built, tmp_path / "out", monkeypatch, "--brand", "#0B5FFF,#FF7A00", mode="dark")
+    theme = colours.tokens(copy)
+    assert theme["fills"].get("actionButton") == "#0B5FFF"
+    assert colours._surface(_doc(copy, "btn"), theme) == (True, "#0B5FFF")
+    rows = [both for (_, name, _), both in colours.report_text(copy).items() if name == "btn"]
+    assert rows and all(contrast_ratio(*both) >= 4.5 for both in rows), rows
+
+
+def test_default_filled_shape_is_surface_and_line_or_off_shape_is_not(tmp_path):
+    filled = {"visual": {"objects": {"shape": [{"properties": {"tileShape": _lit("'rectangle'")}}]}}}
+    line = {"visual": {"objects": {"shape": [{"properties": {"tileShape": _lit("'line'")}}]}}}
+    off = {"visual": {"objects": {"fill": [{"properties": {"show": _lit("false")}}]}}}
+    built = _page(tmp_path / "a", {}, ("filled", "shape", 0, filled), ("line", "shape", 1, line), ("off", "shape", 2, off))
+    theme = colours.tokens(built)
+    assert colours._surface(_doc(built, "filled"), theme) == (True, theme["dataColors"][0])
+    assert colours._surface(_doc(built, "line"), theme) == (False, None)
+    assert colours._surface(_doc(built, "off"), theme) == (False, None)
+
+
+def test_inherited_inside_bar_label_repaired_against_bar_colour(tmp_path, monkeypatch):
+    bar = {"visual": {
+        "query": {"queryState": {"Y": {"projections": [{}]}}},
+        "objects": {"labels": [{"properties": {"show": _lit("true"), "labelPosition": _lit("'InsideEnd'")}}]},
+    }}
+    auto = {"visual": {
+        "query": {"queryState": {"Y": {"projections": [{}]}}},
+        "objects": {"labels": [{"properties": {"show": _lit("true"), "labelPosition": _lit("'Auto'")}}]},
+    }}
+    built = _page(tmp_path / "a", {}, ("inside", "clusteredColumnChart", 0, bar), ("auto", "clusteredColumnChart", 1, auto))
+    copy = _restyle(built, tmp_path / "out", monkeypatch, "--brand", "#0B5FFF,#FF7A00", mode="dark")
+    inside_rows = [both for (_, name, path), both in colours.report_text(copy, unset=True).items()
+                   if name == "inside" and "labels" in path]
+    auto_rows = [both for (_, name, path), both in colours.report_text(copy, unset=True).items()
+                 if name == "auto" and "labels" in path]
+    assert inside_rows and all(contrast_ratio(*both) >= 4.5 for both in inside_rows), inside_rows
+    assert auto_rows == []
+
+
+def test_already_dark_report_darkens_glaring_white_panels_in_dark_mode(tmp_path, monkeypatch):
+    white_shape = {"visual": {"objects": {"fill": [{"properties": {"fillColor": _fill("#F8F8F8")}, "selector": {"id": "default"}}]},
+                              "visualContainerObjects": {"background": [{"properties": {"show": _lit("false")}}]}}}
+    white_card = {"visual": {
+        "objects": {
+            "value": [{"properties": {"fontColor": _slot(1)}, "selector": {"id": "default"}}],
+            "fillCustom": [{"properties": {"fillColor": _slot(0, -0.2)}, "selector": {"id": "default"}}],
+        },
+        "visualContainerObjects": {"background": [{"properties": {"show": _lit("false")}}]}}}
+    white_table = {"visual": {"visualContainerObjects": {"background": [{"properties": {"show": _lit("true"), "color": _slot(0)}}]}}}
+    built = _page(tmp_path / "a", {}, ("shp", "shape", 0, white_shape), ("crd", "cardVisual", 1, white_card), ("tbl", "tableEx", 2, white_table))
+    theme_file = next(f for f in (built / "StaticResources").rglob("*.json") if "dataColors" in f.read_text(encoding="utf-8"))
+    theme_file.write_text(json.dumps({**json.loads(theme_file.read_text(encoding="utf-8")), "background": "#162A45", "foreground": "#D4D4D4"}), encoding="utf-8")
+    copy = _restyle(built, tmp_path / "out", monkeypatch, "--brand", "#0B5FFF,#FF7A00", mode="dark")
+    tok = colours.tokens(copy)
+    for name, path in (
+        ("shp", ("objects", "fill", 0, "properties", "fillColor")),
+        ("crd", ("objects", "fillCustom", 0, "properties", "fillColor")),
+        ("tbl", ("visualContainerObjects", "background", 0, "properties", "color")),
+    ):
+        node = _doc(copy, name)["visual"]
+        for step in path:
+            node = node[step]
+        hex_val = colours.resolve(node, tok)
+        assert hex_val and colours.lightness(hex_val) <= 0.45, (name, hex_val)
+    crd_text = [both for (_, name, _), both in colours.report_text(copy, unset=True).items() if name == "crd"]
+    assert crd_text and all(contrast_ratio(*both) >= 4.5 for both in crd_text), crd_text
+
+
+def test_wide_dark_divider_bar_stays_dark_while_thin_line_turns_light(tmp_path, monkeypatch):
+    bar = {"position": {"x": 16, "y": 272, "z": 1, "width": 1048, "height": 16},
+           "visual": {"objects": {"fill": [{"properties": {"fillColor": _slot(1, 0.1)}, "selector": {"id": "default"}}]}}}
+    line = {"position": {"x": 16, "y": 300, "z": 2, "width": 400, "height": 3},
+            "visual": {"objects": {"fill": [{"properties": {"fillColor": _slot(1, 0.1)}, "selector": {"id": "default"}}]}}}
+    built = _page(tmp_path / "a", {}, ("bar", "shape", 1, bar), ("line", "shape", 2, line))
+    copy = _restyle(built, tmp_path / "out", monkeypatch, "--brand", "#0B5FFF,#FF7A00", mode="dark")
+    tok = colours.tokens(copy)
+    bar_fill = colours.resolve(_doc(copy, "bar")["visual"]["objects"]["fill"][0]["properties"]["fillColor"], tok)
+    line_fill = colours.resolve(_doc(copy, "line")["visual"]["objects"]["fill"][0]["properties"]["fillColor"], tok)
+    assert colours.lightness(bar_fill) <= 0.35 and colours.lightness(line_fill) > 0.5, (bar_fill, line_fill)
+
+
+# ---------------------------------------------------------------- Pillar 3: upgraded check --ask & sheet
+
+def test_question_includes_confirmed_static_findings_and_respects_limit(project, report):  # noqa: F811
+    # Clean report (negative control): no CONFIRMED STATIC FINDINGS section in the body
+    clean_q = question(project)
+    assert "CONFIRMED STATIC FINDINGS (" not in clean_q
+    # Report with built-in same_in_every_row + added adds_up_ids surfaces both at the top
+    show(report, "Orders", visual("card", [column("Customer ID", 0)], title="Bad ID Sum"))
+    flagged_q = question(report)
+    assert "CONFIRMED STATIC FINDINGS (" in flagged_q
+    assert "same Net Sales for every Kind" in flagged_q and "adds up Customer ID" in flagged_q
+    # Limit is still strictly honored
+    cut = question(report, limit=900)
+    assert "CUT HERE" in cut and len(cut) < 900 + len(QUESTION) + 200
+
+
+def test_sheet_exposes_calculated_tables_columns_formats_roles_calc_groups_and_ignored_slicers(report):  # noqa: F811
+    model = report.parent / "R.SemanticModel" / "definition"
+    # Add formatString on Net Sales + used calculated column + unused calculated column
+    add(report, "\n\tcolumn DoubleAmt = Sales[Amount] * 2\n\n\tcolumn UnusedCalc = 99\n", "tables/Sales.tmdl")
+    sales_file = model / "tables" / "Sales.tmdl"
+    sales_file.write_text(sales_file.read_text(encoding="utf-8").replace(
+        "measure 'Net Sales' =", "measure 'Net Sales' =").replace(
+        "measure Orders = COUNTROWS(Sales)", "measure Orders = COUNTROWS(Sales)\n\t\tformatString: #,0"), encoding="utf-8")
+    # Make Dates a calculated table with hardcoded date cutoff
+    (model / "tables" / "Dates.tmdl").write_text(
+        "table Dates\n\tcolumn Day\n\t\tdataType: dateTime\n\n\tpartition Dates = calculated\n\t\tsource = CALENDAR(DATE(2020, 1, 1), DATE(2022, 12, 31))\n",
+        encoding="utf-8")
+    # Add a calculation group with an item
+    (model / "tables" / "TimeCalc.tmdl").write_text(
+        "table TimeCalc\n\tcalculationGroup\n\t\tcalculationItem YTD = TOTALYTD(SELECTEDMEASURE(), Dates[Day])\n\tcolumn Name\n",
+        encoding="utf-8")
+    # Add a secret path in role North to verify _private redaction still holds
+    add(report, '\n\ttablePermission Sales\n\t\t= [Path] = "C:\\\\secret\\\\file.csv"\n', "roles/North.tmdl")
+    # Add slicer + chart with visualInteractions NoFilter + visual using DoubleAmt
+    show(report, "Orders",
+         visual("slicer", [of("Dates", "Day")], title="Pick Day", x=10),
+         visual("barChart", [of("Sales", "DoubleAmt"), number("Orders")], title="Doubled", x=300))
+    page_file = next(p for p in (report / "definition" / "pages").glob("*/page.json")
+                     if json.loads(p.read_text(encoding="utf-8")).get("displayName") == "Orders")
+    pdoc = json.loads(page_file.read_text(encoding="utf-8"))
+    pdoc["visualInteractions"] = [{"source": "more0", "target": "more1", "type": "NoFilter"}]
+    page_file.write_text(json.dumps(pdoc), encoding="utf-8")
+
+    text = sheet(report)
+    assert "calculated table: CALENDAR(DATE(2020, 1, 1), DATE(2022, 12, 31))" in text
+    assert "TimeCalc: YTD = TOTALYTD(SELECTEDMEASURE(), Dates[Day])" in text
+    assert "role North:" in text and "secret" not in text
+    assert "IGNORES SLICER: Pick Day" in text
+    assert "[format: #,0]" in text
+    assert "CALCULATED COLUMNS" in text and "Sales[DoubleAmt] = Sales[Amount] * 2" in text
+    assert "UnusedCalc" not in text
+
+
+def test_sheet_malformed_interactions_never_crash(report):  # noqa: F811
+    page_file = next((report / "definition" / "pages").glob("*/page.json"))
+    pdoc = json.loads(page_file.read_text(encoding="utf-8"))
+    pdoc["visualInteractions"] = [None, "bad", {"source": 5, "target": [], "type": "NoFilter"}]
+    page_file.write_text(json.dumps(pdoc), encoding="utf-8")
+    assert "PAGE " in sheet(report)

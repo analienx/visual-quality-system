@@ -35,7 +35,7 @@ _UNSET = {"slicer": (("header", "fontColor", "background"), ("items", "fontColor
           "card": (("labels", "color", None), ("categoryLabels", "color", None)),
           "cardVisual": (("value", "fontColor", None), ("label", "fontColor", None)),
           "chart": (("title", "fontColor", "background"), *_AXES), "round": (("title", "fontColor", "background"), _AXES[2])}
-_INHERITED = tuple(dict.fromkeys((g, p) for rows in _UNSET.values() for g, text, back in rows for p in (text, back) if p))
+_INHERITED = tuple(dict.fromkeys([*((g, p) for rows in _UNSET.values() for g, text, back in rows for p in (text, back) if p), ("labels", "color")]))
 _QUIET = {"labelColor", "categoryLabels"}  # drawn in the theme's secondary text colour
 _TABLE_GROUPS = {"columnHeaders": ("fontColor", "backColor"), "rowHeaders": ("fontColor", "backColor"),
                  "total": ("fontColor", "backColor"), "rowTotal": ("fontColor", "backColor"),
@@ -164,7 +164,7 @@ def tokens(report: str | Path) -> dict[str, Any]:
         "foregroundNeutralTertiary": "#B3B0AD", "secondaryBackground": "#F5F5F5", "shapeStroke": "#D1D1D1",
         **dict(zip(("minimum", "center", "maximum"), _DEFAULT_SCALE["Fluent2" if fluent else ""])),
         "background": "#FFFFFF", "foreground": "#252423", "foregroundNeutralSecondary": "#605E5C",
-        "dataColors": list(_DEFAULT_SERIES), "styles": {}, "margin": "#FFFFFF",
+        "dataColors": list(_DEFAULT_SERIES), "styles": {}, "fills": {}, "margin": "#FFFFFF",
         # Microsoft's classic themes since 2019 draw the background of a text box, the newer ones do not.
         "panels": {} if classic and name[2:4] >= "19" else {"textbox": None},
         # How see-through a page colour is when the page does not say so: Microsoft's classic theme does not show it.
@@ -188,6 +188,14 @@ def tokens(report: str | Path) -> dict[str, Any]:
                 out["panels"][kind] = colour
             elif any(e.get("show") is True for e in entries) and out["panels"].get(kind, "") is None:
                 del out["panels"][kind]  # switched on again above the base theme, in the general colour
+        for kind, entries in theme_groups(doc, "fill"):
+            defaults = [e for e in entries if e.get("$id") in (None, "default")]
+            if any(e.get("show") is False or _number(e.get("transparency")) >= 50 for e in defaults):
+                out["fills"][kind] = None  # fill switched off or transparent
+            elif colour := next((c for e in defaults if (c := resolve(e.get("fillColor"), out))), None):
+                out["fills"][kind] = colour
+            elif any(e.get("show") is True for e in defaults) and out["fills"].get(kind, "") is None:
+                del out["fills"][kind]
         for group, prop in _INHERITED:
             for kind, entries in theme_groups(doc, group):
                 if colour := next((c for e in entries if e.get("$id") in (None, "default") and (c := resolve(e.get(prop), out))), None):
@@ -500,6 +508,18 @@ def _surface(doc: dict[str, Any], theme: dict[str, Any]) -> tuple[bool, str | No
         fill = _entry(visual.get("objects"), "fill")
         if "fillColor" in fill and _covers(fill, True, "transparency"):
             return True, resolve(fill["fillColor"], theme)
+        fills = theme.get("fills", {})
+        has_theme_fill = kind in fills or "*" in fills
+        theme_fill = fills[kind] if kind in fills else fills.get("*")
+        if kind == "actionButton":
+            if theme_fill is not None and _covers(fill, True, "transparency"):
+                return True, theme_fill
+        elif _literal(_entry(visual.get("objects"), "shape"), "tileShape") != "'line'":
+            default_on = (theme_fill is not None) if has_theme_fill else True
+            if _covers(fill, default_on, "transparency"):
+                colour = theme_fill or (theme["dataColors"][0] if theme.get("dataColors") else None)
+                if colour:
+                    return True, colour
     chrome, panels = _entry(visual.get("visualContainerObjects"), "background"), theme.get("panels", {})
     panel = panels[kind] if kind in panels else panels.get("*", theme["background"])
     if not _covers(chrome, kind not in _SEE_THROUGH and panel is not None, "transparency"):
@@ -666,7 +686,7 @@ def page_text(page: dict[str, Any], docs: dict[str, dict[str, Any]], theme: dict
                 e.get("properties"), dict) and e.get("selector") in ([{"id": "default"}] if kind == "cardVisual" and root == "objects"
                                                                      else (None, {"id": "default"}))]  # a new card ignores the others
             ink = styles.get((kind, group, text)) or styles.get(("*", group, text)) or theme[
-                "foregroundNeutralSecondary" if _QUIET & {group, text} else "foreground"]
+                "foregroundNeutralSecondary" if (_QUIET & {group, text} or (group == "labels" and kind != "card")) else "foreground"]
             ground = (resolve(own[back], theme) if back in own else styles.get((kind, group, back))
                       or styles.get(("*", group, back))) if back else None
             if kind == "cardVisual" and root == "objects" and _covers(fill := _entry(holder, "fillCustom"), True, "transparency"):
@@ -694,8 +714,14 @@ def page_text(page: dict[str, Any], docs: dict[str, dict[str, Any]], theme: dict
                 place = (_literal(_entry(objects, "labels"), "labelPosition") or "").strip("'")
                 if place.startswith("Outside"):
                     rows += pairs(objects, "objects", "labels", "color")
-                elif place.startswith("Inside") and (bar := _bar_colour(visual, theme)):
+                    if unset and _literal(_entry(objects, "labels"), "show") == "true":
+                        rows += inherited(kind, "labels", "color", None)
+                elif (place.startswith("Inside")
+                      or (not place and kind.casefold().startswith(("stacked", "hundredpercentstacked")))) and (
+                        bar := _bar_colour(visual, theme)):
                     rows += pairs(objects, "objects", "labels", "color", behind=bar, pictured=False)
+                    if unset and _literal(_entry(objects, "labels"), "show") == "true":
+                        rows += inherited(kind, "labels", "color", None, behind=bar, pictured=False)
             if kind == "gauge":
                 rows += [r for g in ("labels", "calloutValue", "target") for r in pairs(objects, "objects", g, "color")]
             if "card" in kind.casefold():

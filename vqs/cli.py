@@ -395,7 +395,7 @@ def _main(argv: list[str] | None = None) -> int:
             return 0
         result = check(args.report)
         if args.ask and result["verdict"] != "blocked":
-            print(question(args.report))
+            print(question(args.report, findings=result.get("findings") or []))
             return 0
         print(json.dumps(result, indent=2, ensure_ascii=False) if args.format == "json" else check_text(result))
         return {"pass": 0, "needs_review": 1, "blocked": 2}[result["verdict"]]

@@ -632,8 +632,16 @@ def behind_pages(view: Any, model_dir: str | Path | None, project: Path, most: i
         entry = model["tables"][table]
         queries = [_with_queries(model, part) for part in entry["parts"]]
         text = "\n".join(queries)
-        if entry["how"] == "calculated" or entry["items"]:
+        if entry["items"]:
             facts = []
+        elif entry["how"] == "calculated":
+            choices = re.findall(r"""\(\s*"((?:[^"]|"")*)"\s*,\s*(?i:NAMEOF)\s*\(\s*(.+?)\s*\)\s*,""", entry["text"])
+            if choices:
+                facts = ["choice of fields: " + ", ".join(f"{label} → {field}" for label, field in choices[:12])]
+            elif entry["text"]:
+                facts = [f"calculated table: {sheets._one_line(entry['text'])[:260]}"]
+            else:
+                facts = []
         elif not queries or entry["how"] in ("entity", "directLake"):
             unread.append(table)
             continue
@@ -652,9 +660,46 @@ def behind_pages(view: Any, model_dir: str | Path | None, project: Path, most: i
     lines += [*links[:most + 1], *([f"  and {len(links) - most - 1} more"] if len(links) > most + 1 else [])]
     if groups := sorted(t for t, e in model["tables"].items() if e["items"]):
         lines.append(f"CALCULATION GROUPS (each can change every formula): {', '.join(groups[:10])}")
+        for t in groups[:6]:
+            items = [f"{n} = {sheets._one_line(d)[:180]}" for n, d in list(model["tables"][t]["items"].items())[:8]]
+            if items:
+                lines.append(f"  {t}: {'; '.join(items)}")
     if roles := sorted(model["roles"].keys() | model["unseen"].keys()):
         lines.append(f"SECURITY ROLES (their readers see less): {', '.join(roles[:10])}")
+        for role in roles[:8]:
+            parts = [f"{t} where {_private(rule)}" for t, rule in model["roles"].get(role, {}).items()]
+            if unseen := model["unseen"].get(role):
+                parts.append("cannot see " + ", ".join(unseen[:6]))
+            if parts:
+                lines.append(f"  role {role}: {'; '.join(parts[:6])}")
     return lines
+
+
+def used_calculated_columns(view: Any, model_dir: str | Path | None, project: Path, most: int = 30) -> list[str]:
+    """DAX of calculated columns shown on pages, used in filters, or referenced by used measures."""
+    try:
+        model = _model(model_dir, project)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        return []
+    if not model["tables"]:
+        return []
+    graph = _Graph({**model["kpis"], **view.dax}, model)
+    visuals = [v for rows in view.rows.values() for v in rows]
+    names = [n for v in visuals for n in view.measures(v)]
+    direct: set[str] = set()
+    for v in visuals:
+        for f in v["fields"]:
+            if f["kind"] == "Column" and (t := graph.tables.get(f["table"].casefold())) and model["tables"][t]["columns"].get(f["name"]):
+                direct.add(f"{t}\0{f['name']}")
+    all_cols = list(dict.fromkeys([*sorted(direct), *graph.below(names)["column"]]))
+    out = []
+    for item in all_cols[:most]:
+        table, col = item.split("\0", 1)
+        if dax := model["tables"].get(table, {}).get("columns", {}).get(col):
+            out.append(f"  {table}[{col}] = {sheets._one_line(dax)[:500]}")
+    if len(all_cols) > most:
+        out.append(f"  and {len(all_cols) - most} more calculated columns")
+    return out
 
 
 def _told(model: dict[str, Any], table: str, columns: set[str]) -> str:

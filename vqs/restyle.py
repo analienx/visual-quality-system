@@ -369,6 +369,9 @@ def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any],
                     colours.is_neutral(colours.shade(colours.slot_colour(slot, now), percent))):
                 put(copy, path, move(was))  # a barely tinted background stays one, whatever the new chart colour is
                 continue
+            if mode != "light" and not flipped and slot == 0 and _is_panel(doc, path) and colours.lightness(shown) > _LIGHT_PANEL:
+                put(copy, path, colours.mix(ground, ink, min(abs(percent) if isinstance(percent, (int, float)) else 0.0, 0.35)))
+                continue
             if not flipped:
                 if percent and contrast_ratio(shown, ground) < need - 0.05:
                     put(copy, path, _readable_on(shown, [ground], mode, need))
@@ -391,6 +394,11 @@ def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any],
             for path, was in _leaf_colours(doc):
                 if path[-2:] == ("Literal", "Value") and colours.lightness(was) <= 0.35 and colours.is_neutral(was) and _is_panel(doc, path):
                     put(copy, path[:-2], was)  # so does a nearly black panel; a blue one takes the brand colour
+        elif mode != "light":
+            current = docs.get(copy) or _read_json(copy)
+            for path, val in _leaf_colours(current):
+                if path[-2:] == ("Literal", "Value") and colours.lightness(val) > _LIGHT_PANEL and colours.is_neutral(val) and _is_panel(doc, path):
+                    put(copy, path[:-2], ground)
         visual, bar = doc.get("visual"), now["dataColors"][0]
         objects = visual.get("objects", {}) if isinstance(visual, dict) and visual.get("visualType") == "funnel" else None
         if isinstance(objects, dict) and "dataPoint" not in objects and "'color'" not in str(objects.get("labels")) and (
@@ -513,7 +521,9 @@ def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any],
     docs.clear()
     before = colours.report_text(report_dir, unset=True)
     for key, (text, behind) in colours.report_text(cand_report, unset=True).items():
-        if (ratio := contrast_ratio(text, behind)) >= 4.5 or (key in before and contrast_ratio(*before[key]) <= ratio):
+        if (ratio := contrast_ratio(text, behind)) >= 4.5 or (
+                key in before and contrast_ratio(*before[key]) <= ratio
+                and (contrast_ratio(*before[key]) >= 3.0 or (text, behind) == before[key])):
             continue
         hue = [] if colours.is_neutral(text) else [_readable_on(text, [behind], m, 4.5) for m in (mode, against_text)]
         new = next(c for c in (*hue, ink, ground, _PAPER, _BLACK) if contrast_ratio(c, behind) >= 4.5)
@@ -564,12 +574,13 @@ def _is_panel(doc: dict[str, Any], path: tuple) -> bool:
     group, prop = names[at - 1], names[at + 1]
     box = doc["position"] if isinstance(doc.get("position"), dict) else doc  # a page carries its size itself
     width, height = (v if isinstance(v := box.get(k), (int, float)) else 0 for k in ("width", "height"))
+    panel_size = min(width, height) >= _MARKER or (min(width, height) >= 12 and width * height >= 4000)
     if (group in ("background", "outspace", "fillCustom") or prop.startswith("backColor")
             or (prop == "background" and group in ("items", "header", "visualTooltip"))):  # slicer parts, tooltips
-        return min(width, height) >= _MARKER or not (width and height)
+        return panel_size or not (width and height)
     visual = doc.get("visual")
     return group == "fill" and isinstance(visual, dict) and visual.get("visualType") in (
-        "shape", "basicShape", "actionButton") and min(width, height) >= _MARKER
+        "shape", "basicShape", "actionButton") and panel_size
 
 
 def _at(node: Any, path: tuple) -> Any:
