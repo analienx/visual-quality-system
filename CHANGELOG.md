@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.15.0 - 2026-12-28 - company colours and dark mode that stay readable, tested on 260 public reports
+## v0.15.0 - 2026-12-29 - company colours and dark mode that stay readable, tested on 260 public reports
 
 - **Guide: give all your reports the new company colours**, step by step, and a README that starts with it.
 - **`vqs restyle` repairs text whose colour comes from the theme** (slicer headings, cards, axes, titles, text boxes on photos), and numbers in or beside bars where the report fixes their place. Nearly black panels stay dark in dark mode; a coloured banner takes the brand colour.
