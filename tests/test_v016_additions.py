@@ -249,7 +249,7 @@ def test_uia_canvas_inspection_tracks_failures_and_expected_visuals(project):  #
         "$out = @()\n"
         "foreach ($cs in $cases) {\n"
         "  $pageName = 'Overview'; $checked = $true; $reason = ''; $errors = @(); $mainWin = 'w'\n"
-        "  $req = [pscustomobject]@{ expected_visuals = [pscustomobject]@{ Overview = $cs.expected } }\n"
+        "  $req = [pscustomobject]@{ expected_visuals = [pscustomobject]@{ Overview = $cs.expected }; retry_ms = 0 }\n"
         "  $script:curCanvas = $cs.canvas\n"
         f"  if ($checked){block}\n"
         "  $out += [pscustomobject]@{ case=$cs.name; checked=$checked; reason=$reason; errors=@($errors) }\n"
@@ -324,7 +324,7 @@ def test_uia_partial_accessibility_tree_and_dotnet_property_getter_failures(proj
         "$out = @()\n"
         "foreach ($cs in $cases) {\n"
         "  $pageName = 'Overview'; $checked = $true; $reason = ''; $errors = @(); $mainWin = 'w'\n"
-        "  $req = [pscustomobject]@{ expected_visuals = [pscustomobject]@{ Overview = $cs.expected } }\n"
+        "  $req = [pscustomobject]@{ expected_visuals = [pscustomobject]@{ Overview = $cs.expected }; retry_ms = 0 }\n"
         "  $script:curCanvas = $cs.canvas\n"
         f"  if ($checked){block}\n"
         "  $out += [pscustomobject]@{ case=$cs.name; checked=$checked; reason=$reason; errors=@($errors) }\n"
@@ -358,6 +358,92 @@ def test_malformed_visual_metadata_blocks_instead_of_blank_page(project, tmp_pat
         look._pages(rep)
     mcp_res = _dispatch("vqs_look", {"report_dir": str(rep)})
     assert mcp_res["verdict"] == "blocked" and any("malformed visual.json" in r for r in mcp_res["blocked_reasons"])
+
+
+def test_uia_loading_visual_retries_and_fails_closed_if_still_loading():
+    if look.os.name != "nt":
+        return
+    block = look._UIA_SCRIPT.split("if ($checked)", 1)[1].split("$results +=", 1)[0]
+    ps = (
+        "Add-Type -AssemblyName UIAutomationClient\n"
+        "Add-Type -AssemblyName UIAutomationTypes\n"
+        "function Make-List($items) {\n"
+        "  $obj = New-Object PSObject\n"
+        "  $obj | Add-Member NoteProperty _items @($items)\n"
+        "  $obj | Add-Member ScriptProperty Count { $this._items.Count }\n"
+        "  $obj | Add-Member ScriptMethod Item { param($idx) $this._items[$idx] }\n"
+        "  return $obj\n"
+        "}\n"
+        "function Make-El($cls, $ct, $name, $hlp, $kids) {\n"
+        "  $cur = [pscustomobject]@{ ClassName=$cls; ControlType=[pscustomobject]@{ ProgrammaticName=$ct }; Name=$name; HelpText=$hlp }\n"
+        "  $el = New-Object PSObject\n"
+        "  $el | Add-Member NoteProperty Current $cur\n"
+        "  $el | Add-Member NoteProperty _kids $kids\n"
+        "  $el | Add-Member ScriptMethod FindAll { param($s, $c) Make-List $this._kids }\n"
+        "  return $el\n"
+        "}\n"
+        "$okKid = Make-El 'visualTitle' 'ControlType.Text' 'Sales' '' @()\n"
+        "$okVc = Make-El 'visualContainer' 'ControlType.Group' 'Sales' '' @($okKid)\n"
+        "$offLoadKid = Make-El '' 'ControlType.Group' '' 'Visuals are loading...' @()\n"
+        "$offLoadKid.Current | Add-Member NoteProperty IsOffscreen $true\n"
+        "$offLoadVc = Make-El 'visualContainer' 'ControlType.Group' 'Sales' '' @($okKid, $offLoadKid)\n"
+        "$loadKid = Make-El 'loadingText' 'ControlType.Text' 'Visuals are loading...' '' @()\n"
+        "$loadVc = Make-El 'visualContainer' 'ControlType.Group' 'Margin' '' @($loadKid)\n"
+        "$errKid = Make-El 'errorSpan' 'ControlType.Text' 'Broken field' '' @()\n"
+        "$errVc = Make-El 'visualContainer' 'ControlType.Group' 'Profit. Visual error: Broken field' '' @($errKid)\n"
+        "$script:seq = @(); $script:calls = 0\n"
+        "function Find-Canvas($w) {\n"
+        "  $idx = [Math]::Min($script:calls, $script:seq.Count - 1)\n"
+        "  $script:calls += 1\n"
+        "  return $script:seq[$idx]\n"
+        "}\n"
+        "$cLoad = Make-El 'displayAreaContainer' 'ControlType.Pane' '' '' @($okVc, $loadVc)\n"
+        "$cReady = Make-El 'displayAreaContainer' 'ControlType.Pane' '' '' @($okVc, $offLoadVc)\n"
+        "$cErrLoad = Make-El 'displayAreaContainer' 'ControlType.Pane' '' '' @($errVc, $loadVc)\n"
+        "$cases = @(\n"
+        "  @{ name='offscreen_placeholder'; seq=@($cReady); expected=2 },\n"
+        "  @{ name='stuck_loading'; seq=@($cLoad); expected=2 },\n"
+        "  @{ name='transient_loading'; seq=@($cLoad, $cReady); expected=2 },\n"
+        "  @{ name='broken_and_loading'; seq=@($cErrLoad); expected=2 }\n"
+        ")\n"
+        "$out = @()\n"
+        "foreach ($cs in $cases) {\n"
+        "  $pageName = 'Overview'; $checked = $true; $reason = ''; $errors = @(); $mainWin = 'w'\n"
+        "  $req = [pscustomobject]@{ expected_visuals = [pscustomobject]@{ Overview = $cs.expected }; retry_ms = 0 }\n"
+        "  $script:seq = $cs.seq; $script:calls = 0\n"
+        f"  if ($checked){block}\n"
+        "  $out += [pscustomobject]@{ case=$cs.name; checked=$checked; reason=$reason; calls=$script:calls; errors=@($errors) }\n"
+        "}\n"
+        "$out | ConvertTo-Json -Depth 6 -Compress\n"
+    )
+    proc = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps],
+                          capture_output=True, text=True, encoding="utf-8", check=True, timeout=15)
+    by_case = {r["case"]: r for r in json.loads(proc.stdout)}
+    assert by_case["offscreen_placeholder"]["checked"] is True and by_case["offscreen_placeholder"]["calls"] == 1
+    assert by_case["stuck_loading"]["checked"] is False and "still loading" in by_case["stuck_loading"]["reason"]
+    assert by_case["stuck_loading"]["calls"] == 4
+    assert by_case["transient_loading"]["checked"] is True and by_case["transient_loading"]["calls"] == 2
+    assert by_case["broken_and_loading"]["checked"] is False and len(by_case["broken_and_loading"]["errors"]) == 1
+
+
+def test_duplicate_visual_ids_block_instead_of_overwriting_coverage(project, tmp_path, monkeypatch):  # noqa: F811
+    from vqs.mcp.server import _dispatch
+
+    monkeypatch.setattr(look, "_is_windows", lambda: True)
+    copy = tmp_path / "dup_proj"
+    shutil.copytree(project, copy)
+    rep = copy / "Contoso Retail.Report"
+    first_page = next((rep / "definition" / "pages").glob("*/page.json")).parent
+    for vf in (first_page / "visuals").glob("*/visual.json"):
+        vf.unlink()
+    for folder, hidden in (("v1", False), ("v2", True)):
+        d = first_page / "visuals" / folder
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "visual.json").write_text(json.dumps({"name": "same_id", "visual": {"visualType": "card"}, "isHidden": hidden}), encoding="utf-8")
+    with pytest.raises(ValueError, match="duplicate visual id"):
+        look._pages(rep)
+    mcp_res = _dispatch("vqs_look", {"report_dir": str(rep)})
+    assert mcp_res["verdict"] == "blocked" and any("duplicate visual id" in r for r in mcp_res["blocked_reasons"])
 
 
 # ---------------------------------------------------------------- Pillar 2: dark-mode surfaces, panels, and inherited bar labels

@@ -150,13 +150,28 @@ foreach ($pageName in @($req.pages)) {
                 return $mp.Value
             }
         }
-        $c = Find-Canvas $mainWin
-        if ($null -eq $c) {
-            $checked = $false
-            $reason = "report canvas disappeared after switching page"
-        } else {
+        $expectCount = 1
+        if ($null -ne $req.expected_visuals -and $req.expected_visuals.PSObject.Properties.Name -contains $pageName) {
+            $expectCount = [int]$req.expected_visuals.$pageName
+        }
+        $retryMs = 1500
+        if ($null -ne $req -and $req.PSObject.Properties.Name -contains "retry_ms" -and $null -ne $req.retry_ms) {
+            $retryMs = [int]$req.retry_ms
+        }
+        $inspectedVisuals = 0
+        $inspectFailures = 0
+        $loadingVisuals = 0
+        for ($attempt = 0; $attempt -lt 4; $attempt++) {
+            $c = Find-Canvas $mainWin
+            if ($null -eq $c) {
+                $checked = $false
+                $reason = "report canvas disappeared after switching page"
+                break
+            }
             $inspectedVisuals = 0
             $inspectFailures = 0
+            $loadingVisuals = 0
+            $errors = @()
             $desc = $null
             try {
                 $desc = $c.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
@@ -184,6 +199,7 @@ foreach ($pageName in @($req.pages)) {
                         if (-not $vct) { throw "empty ControlType.ProgrammaticName on visualContainer" }
                         $kids = $vc.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
                         $hasErr = ($vname -match "(?i)visual error:")
+                        $vcLoading = ($vname -match "(?i)visuals?\s+(?:are|is)\s+loading")
                         $title = ""
                         $errSpanEls = @()
                         $errBoxEls = @()
@@ -197,6 +213,16 @@ foreach ($pageName in @($req.pages)) {
                                 if (-not $kct) { throw "empty ControlType.ProgrammaticName" }
                                 $knm  = ([string](Read-UiaProp $kcur "Name")).Trim()
                                 $khlp = ([string](Read-UiaProp $kcur "HelpText")).Trim()
+                                if ($knm -match "(?i)^visuals?\s+(?:are|is)\s+loading\.{0,3}$" -or $khlp -match "(?i)^visuals?\s+(?:are|is)\s+loading\.{0,3}$") {
+                                    $isOff = $false
+                                    $offPi = $kcur.GetType().GetProperty("IsOffscreen", [System.Reflection.BindingFlags]'Public,Instance')
+                                    if ($null -ne $offPi) {
+                                        $isOff = [bool]$offPi.GetValue($kcur, $null)
+                                    } elseif ($null -ne $kcur.PSObject.Properties["IsOffscreen"]) {
+                                        $isOff = [bool](Read-UiaProp $kcur "IsOffscreen")
+                                    }
+                                    if (-not $isOff) { $vcLoading = $true }
+                                }
                                 if ($kcls -match "(?i)\b(?:errorSpan|visualError)\b") {
                                     $hasErr = $true
                                     $errSpanEls += $kd
@@ -208,7 +234,7 @@ foreach ($pageName in @($req.pages)) {
                                     if ($khlp) { $title = $khlp } elseif ($knm) { $title = $knm }
                                 }
                                 if ($kct -eq "ControlType.Text" -and $knm -and $kcls -notmatch "(?i)(?:visualTitle|subTitle)") {
-                                    if ($knm -notmatch "^[\uE000-\uF8FF]+$" -and $knm -ne "Visuals are loading...") {
+                                    if ($knm -notmatch "^[\uE000-\uF8FF]+$" -and $knm -notmatch "(?i)^visuals?\s+(?:are|is)\s+loading\.{0,3}$") {
                                         $texts += $knm
                                     }
                                 }
@@ -216,6 +242,7 @@ foreach ($pageName in @($req.pages)) {
                                 $inspectFailures += 1
                             }
                         }
+                        if ($vcLoading) { $loadingVisuals += 1 }
                         if ($hasErr) {
                             if (-not $title -and $vname -match "^(.*?)\s*\.?\s*(?i:visual error:)") {
                                 $title = $Matches[1].Trim()
@@ -273,13 +300,17 @@ foreach ($pageName in @($req.pages)) {
                     }
                 }
             }
-            $expectCount = 1
-            if ($null -ne $req.expected_visuals -and $req.expected_visuals.PSObject.Properties.Name -contains $pageName) {
-                $expectCount = [int]$req.expected_visuals.$pageName
-            }
+            $needMore = ($loadingVisuals -gt 0) -or ($expectCount -gt 0 -and $inspectedVisuals -lt $expectCount)
+            if ($inspectFailures -gt 0 -or -not $needMore) { break }
+            if ($attempt -lt 3 -and $retryMs -gt 0) { Start-Sleep -Milliseconds $retryMs }
+        }
+        if ($checked) {
             if ($inspectFailures -gt 0) {
                 $checked = $false
                 $reason = "visual inspection failed on $inspectFailures element(s)"
+            } elseif ($loadingVisuals -gt 0) {
+                $checked = $false
+                $reason = "$loadingVisuals visual(s) were still loading during UI Automation inspection"
             } elseif ($expectCount -gt 0 -and $inspectedVisuals -lt $expectCount) {
                 $checked = $false
                 if ($inspectedVisuals -eq 0) {
@@ -320,7 +351,12 @@ def _visible_visual_count(page_dir: Path) -> int:
             raise ValueError(f"malformed visual.json: {page_dir.name}/{vf.parent.name}")
         if "parentGroupName" in doc and doc["parentGroupName"] is not None and not isinstance(doc["parentGroupName"], str):
             raise ValueError(f"malformed visual.json: {page_dir.name}/{vf.parent.name}")
-        docs[str(doc.get("name") or vf.parent.name)] = doc
+        if "name" in doc and (not isinstance(doc["name"], str) or not doc["name"].strip()):
+            raise ValueError(f"malformed visual.json: {page_dir.name}/{vf.parent.name}")
+        vid = doc.get("name", vf.parent.name)
+        if vid in docs:
+            raise ValueError(f"malformed visual.json: duplicate visual id {vid!r} on {page_dir.name}")
+        docs[vid] = doc
 
     def hidden(doc: dict[str, Any]) -> bool:
         cur: dict[str, Any] | None = doc
