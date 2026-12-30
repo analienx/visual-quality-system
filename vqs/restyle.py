@@ -345,6 +345,24 @@ def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any],
             holder[path[-1]] = value
             count += 1
 
+    page_layers: dict[Path, tuple[dict[str, Any], dict[str, dict[str, Any]], dict[str, Any], set[str]]] = {}
+
+    def _visual_surface(vfile: Path, vdoc: dict[str, Any]) -> str | None:
+        if vfile.name != "visual.json" or vfile.parent.parent.name != "visuals":
+            return colours._surface(vdoc, theme)[1]
+        pdir = vfile.parent.parent.parent
+        if pdir not in page_layers:
+            pjson = pdir / "page.json"
+            pdoc = _read_json(pjson) if pjson.is_file() else {}
+            pdocs = {f.parent.name: _read_json(f) for f in sorted(pdir.glob("visuals/*/visual.json"))}
+            pboxes = {n: colours._box(d, pdocs) for n, d in pdocs.items()}
+            phidden = {n for n, d in pdocs.items() if colours._hidden(d, pdocs)}
+            page_layers[pdir] = (pdoc, pdocs, pboxes, phidden)
+        pdoc, pdocs, pboxes, phidden = page_layers[pdir]
+        if vfile.parent.name not in pdocs:
+            return colours._surface(vdoc, theme)[1]
+        return colours.surface_under(pdoc, pdocs, vfile.parent.name, theme, boxes=pboxes, hidden=phidden)[1]
+
     for file, doc in colours.documents(report_dir):
         copy = cand_report / file.relative_to(report_dir)
         for path, slot, percent in colours.walk_references(doc):
@@ -382,7 +400,7 @@ def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any],
             # Power BI tints towards white and shades towards black: keep the direction, towards the background or
             # the text. Its first two colours are fixed white and black: one was the background, the other the text.
             if (percent or slot < 2) and isinstance(percent, (int, float)) and "FillRule" not in path:
-                own = colours._surface(doc, theme)[1] if "dataPoint" in path else None
+                own = _visual_surface(file, doc) if "dataPoint" in path else None
                 was_ground = (slot == 0) == was_light and not (  # white text was never on a white page, nor a white
                     abs(percent) <= 0.2 and (_is_text(path)      # bar that stood out on its visual's own colour
                                              or bool(own) and contrast_ratio(was, own) >= _DATA_CONTRAST))
@@ -461,6 +479,24 @@ def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any],
     _save(docs)
     docs.clear()
     shades: dict[Path, bool] = {}
+    page_layers: dict[Path, tuple[dict[str, Any], dict[str, dict[str, Any]], dict[str, Any], set[str]]] = {}
+
+    def _visual_surface(vfile: Path, vdoc: dict[str, Any]) -> str | None:
+        if vfile.name != "visual.json" or vfile.parent.parent.name != "visuals":
+            return colours._surface(vdoc, theme)[1]
+        pdir = vfile.parent.parent.parent
+        if pdir not in page_layers:
+            pjson = pdir / "page.json"
+            pdoc = _read_json(pjson) if pjson.is_file() else {}
+            pdocs = {f.parent.name: _read_json(f) for f in sorted(pdir.glob("visuals/*/visual.json"))}
+            pboxes = {n: colours._box(d, pdocs) for n, d in pdocs.items()}
+            phidden = {n for n, d in pdocs.items() if colours._hidden(d, pdocs)}
+            page_layers[pdir] = (pdoc, pdocs, pboxes, phidden)
+        pdoc, pdocs, pboxes, phidden = page_layers[pdir]
+        if vfile.parent.name not in pdocs:
+            return colours._surface(vdoc, theme)[1]
+        return colours.surface_under(pdoc, pdocs, vfile.parent.name, theme, boxes=pboxes, hidden=phidden)[1]
+
     for file, doc in colours.documents(report_dir):
         copy = cand_report / file.relative_to(report_dir)
         changed = colours.scales(_read_json(copy), now)
@@ -501,6 +537,24 @@ def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any],
                 put(copy, (*path, stop, "color"), ends[stop])
     _save(docs)
     docs.clear()
+    page_layers: dict[Path, tuple[dict[str, Any], dict[str, dict[str, Any]], dict[str, Any], set[str]]] = {}
+
+    def _visual_surface(vfile: Path, vdoc: dict[str, Any]) -> str | None:
+        if vfile.name != "visual.json" or vfile.parent.parent.name != "visuals":
+            return colours._surface(vdoc, theme)[1]
+        pdir = vfile.parent.parent.parent
+        if pdir not in page_layers:
+            pjson = pdir / "page.json"
+            pdoc = _read_json(pjson) if pjson.is_file() else {}
+            pdocs = {f.parent.name: _read_json(f) for f in sorted(pdir.glob("visuals/*/visual.json"))}
+            pboxes = {n: colours._box(d, pdocs) for n, d in pdocs.items()}
+            phidden = {n for n, d in pdocs.items() if colours._hidden(d, pdocs)}
+            page_layers[pdir] = (pdoc, pdocs, pboxes, phidden)
+        pdoc, pdocs, pboxes, phidden = page_layers[pdir]
+        if vfile.parent.name not in pdocs:
+            return colours._surface(vdoc, theme)[1]
+        return colours.surface_under(pdoc, pdocs, vfile.parent.name, theme, boxes=pboxes, hidden=phidden)[1]
+
     for file, doc in colours.documents(report_dir):
         for paths in _same_fills(doc).values():
             # Bars that shared a colour belong together. Some are named by a value and keep it, so the others do too.

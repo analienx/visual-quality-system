@@ -563,7 +563,7 @@ def _origins(view: Any, graph: _Graph, used: list[str], tables: set[str], throug
         all_ = graph.below(used, shown | near)
 
     def formula(name: str, long: int) -> str:
-        dax = view.dax[name]
+        dax = _private(view.dax[name], None)
         return f"  {name} = {dax if len(dax) <= long else f'{dax[:long - 300]} ... {dax[-250:]}'}"  # what it returns is at its end
 
     if used and not view.dax:
@@ -597,8 +597,8 @@ def _origins(view: Any, graph: _Graph, used: list[str], tables: set[str], throug
         way = graph.path(table, base, off_too=False, role=True)  # a rule on a connected table takes rows away here too
         if way is not None or table in behind:
             note = " (through a relationship)" if way else " (no relationship takes this rule to the number)" if way is None and base else ""
-            rules.append(f"  readers in role {role} see only {table} where {_private(rule)}{note}")
-    rules += [f"  readers in role {role} cannot see {', '.join(hidden[:6])}" for role, names in model["unseen"].items()
+            rules.append(f"  readers in role {_private_value(role)} see only {table} where {_private(rule)}{note}")
+    rules += [f"  readers in role {_private_value(role)} cannot see {', '.join(hidden[:6])}" for role, names in model["unseen"].items()
               if (hidden := [n for n in names if n.split("[")[0] in behind])]
     if rules:
         lines += ["", "SECURITY ROLES", *rules[:8], *([f"  and {len(rules) - 8} more rules"] if len(rules) > 8 else [])]
@@ -669,13 +669,13 @@ def behind_pages(view: Any, model_dir: str | Path | None, project: Path, most: i
             if items:
                 lines.append(f"  {t}: {'; '.join(items)}")
     if roles := sorted(model["roles"].keys() | model["unseen"].keys()):
-        lines.append(f"SECURITY ROLES (their readers see less): {', '.join(roles[:10])}")
+        lines.append(f"SECURITY ROLES (their readers see less): {', '.join(_private_value(r) for r in roles[:10])}")
         for role in roles[:8]:
             parts = [f"{t} where {_private(rule)}" for t, rule in model["roles"].get(role, {}).items()]
             if unseen := model["unseen"].get(role):
                 parts.append("cannot see " + ", ".join(unseen[:6]))
             if parts:
-                lines.append(f"  role {role}: {'; '.join(parts[:6])}")
+                lines.append(f"  role {_private_value(role)}: {'; '.join(parts[:6])}")
     return lines
 
 
@@ -696,9 +696,11 @@ def used_calculated_columns(view: Any, model_dir: str | Path | None, project: Pa
     direct: set[str] = set()
 
     def add_col(table_name: Any, col_name: Any) -> None:
-        if isinstance(table_name, str) and isinstance(col_name, str) and (
-                t := graph.tables.get(table_name.casefold())) and model["tables"][t]["columns"].get(col_name):
-            direct.add(f"{t}\0{col_name}")
+        if isinstance(table_name, str) and isinstance(col_name, str) and (t := graph.tables.get(table_name.casefold())):
+            cols = model["tables"][t]["columns"]
+            match = col_name if col_name in cols else next((c for c in cols if c.casefold() == col_name.casefold()), None)
+            if match and cols.get(match):
+                direct.add(f"{t}\0{match}")
 
     for v in visuals:
         for f in v.get("fields") or ():
@@ -791,9 +793,25 @@ def _kept_rows(query: str) -> list[str]:
     return list(dict.fromkeys(out))
 
 
+_PRIVATE_QUOTED = re.compile(
+    r'\\|@|//|"/|/.*/|[A-Za-z]:/|\blocalhost(?::\d+)?\b|(?:^|["\s])\.{1,2}/|'
+    r'(?i:\b(?:secrets?|creds?|credentials?|tokens?|passwd|passwords?|private|internal|keys?|config|etc|home|users?|var|tmp|mnt|opt|srv|uploads?)/)|'
+    r'\w\.[A-Za-z]{2,}|\d\.\d+\.\d'
+)
+_PRIVATE_BARE = re.compile(
+    r'(?:https?://\S+|//\S+|[A-Za-z]:[\\/]\S*|\b[^\s"\']+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b|\blocalhost(?::\d+)?\b|'
+    r'(?i:\b(?:secrets?|creds?|credentials?|tokens?|passwd|passwords?|private|internal|keys?|config)/\S*))'
+)
+
+
+def _private_value(text: str) -> str:
+    """Redact bare unquoted paths, URLs, emails and localhost references from labels such as role names or filter values."""
+    return _PRIVATE_BARE.sub("...", text)
+
+
 def _private(text: str, limit: int | None = 200) -> str:
     """Without texts that look like an address, a path or a person's e-mail; a long one is cut."""
-    text = re.sub(r'"(?:[^"]|"")*"', lambda m: '"..."' if re.search(r'\\|@|//|"/|/.*/|\w\.[A-Za-z]{2,}|\d\.\d+\.\d', m[0]) else m[0], text)
+    text = re.sub(r'"(?:[^"]|"")*"', lambda m: '"..."' if _PRIVATE_QUOTED.search(m[0]) else m[0], text)
     return text if limit is None or len(text) <= limit else text[:limit] + " ..."
 
 

@@ -825,6 +825,172 @@ def test_three_layer_semitransparent_stack_and_hidden_and_shape_container(tmp_pa
         True, colours.mix("#0B5FFF", "#000000", 0.3))
 
 
+def test_semitransparent_over_unknown_picture_or_unresolvable_bg_is_unknown(tmp_path, monkeypatch):
+    # 1. 40%-transparent textbox over an image visual: background is unknown, NOT unblended #0B5FFF
+    img = {"visual": {"visualType": "image"}}
+    tb = {"visual": {
+        "visualType": "textbox",
+        "objects": {"general": [{"properties": {"paragraphs": [{"textRuns": [
+            {"value": "Over photo", "textStyle": {"color": "#FFFFFF"}}]}]}}]},
+        "visualContainerObjects": {"background": [{"properties": {
+            "show": _lit("true"), "color": _slot(2), "transparency": _lit("40D")}}]},
+    }}
+    built = _page(tmp_path / "img", {"background": [{"properties": {"color": _fill("#FFFFFF"), "transparency": _lit("0D")}}]},
+                  ("pic", "image", 0, img), ("tb", "textbox", 1, tb))
+    theme_file = next(f for f in (built / "StaticResources").rglob("*.json") if "dataColors" in f.read_text(encoding="utf-8"))
+    theme_file.write_text(json.dumps({**json.loads(theme_file.read_text(encoding="utf-8")),
+                                      "background": "#FFFFFF", "foreground": "#252423",
+                                      "dataColors": ["#0B5FFF", "#FF7A00"]}), encoding="utf-8")
+    assert [both for (_, name, _), both in colours.report_text(built, unset=True).items() if name == "tb"] == []
+    assert any(name == "tb" for (_, name, _) in colours.text_on_pictures(built, unset=True))
+    # Restyle must NOT rewrite white text on a semi-transparent box over an image even when slot(2) turns light
+    copy = _restyle(built, tmp_path / "out", monkeypatch, "--brand", "#99BBFF,#FF7A00", mode="light")
+    runs = _doc(copy, "tb")["visual"]["objects"]["general"][0]["properties"]["paragraphs"][0]["textRuns"]
+    assert runs[0]["textStyle"]["color"].upper() == "#FFFFFF"
+
+    # 2. Unresolvable container background (measure expr) + 30%-transparent fill -> (True, None)
+    unres_bg = {"visual": {
+        "objects": {"fill": [{"properties": {"show": _lit("true"), "fillColor": _fill("#0B5FFF"), "transparency": _lit("30D")}}]},
+        "visualContainerObjects": {"background": [{"properties": {
+            "show": _lit("true"),
+            "color": {"solid": {"color": {"expr": {
+                "Measure": {"Expression": {"SourceRef": {"Entity": "T"}}, "Property": "Bg"},
+            }}}},
+        }}]},
+    }}
+    built_unres = _page(tmp_path / "unres", {"background": [{"properties": {"color": _fill("#FFFFFF"), "transparency": _lit("0D")}}]},
+                        ("shp", "shape", 0, unres_bg))
+    assert colours._surface(_doc(built_unres, "shp"), colours.tokens(built_unres), under="#FFFFFF") == (True, None)
+
+    # 3. Malformed parentGroupName list and zero-sized visual must not crash or absorb lower layers
+    zero = {"visual": {"visualType": "textbox", "objects": {"general": [{"properties": {"paragraphs": [{"textRuns": [
+        {"value": "Zero", "textStyle": {"color": "#FFFFFF"}}]}]}}]}},
+        "position": {"x": 10, "y": 10, "z": 500, "width": 0, "height": 0}}
+    dark_bg = {"visual": {"objects": {"fill": [{"properties": {"show": _lit("true"), "fillColor": _fill("#000000"), "transparency": _lit("0D")}}]}}}
+    built_zero = _page(tmp_path / "zero", {"background": [{"properties": {"color": _fill("#FFFFFF"), "transparency": _lit("0D")}}]},
+                       ("bg", "shape", 0, dark_bg), ("zero", "textbox", 1, zero))
+    zdoc = _doc(built_zero, "zero")
+    zdoc["position"]["width"] = zdoc["position"]["height"] = 0
+    zfile = next((built_zero / "definition" / "pages").rglob("zero/visual.json"))
+    zfile.write_text(json.dumps(zdoc), encoding="utf-8")
+    assert [both for (_, name, _), both in colours.report_text(built_zero, unset=True).items() if name == "zero"] == [("#FFFFFF", "#FFFFFF")]
+    assert colours._box({"position": {"x": 0, "y": 0, "z": 0, "width": 10, "height": 10}, "parentGroupName": []}, {}) == (0.0, 0.0, 10.0, 10.0, (0.0,))
+
+
+def test_restyle_datapoint_surface_uses_page_under_colour(tmp_path):
+    # A 49%-transparent dark shape over white blends to #A6A6A6 (contrast with #FFFFFF = 2.43, < 3.0)
+    bar = {"visual": {
+        "objects": {
+            "fill": [{"properties": {"show": _lit("true"), "fillColor": _fill("#505050"), "transparency": _lit("49D")}}],
+            "dataPoint": [{"properties": {"fill": _slot(0, 0.0)}}],
+        },
+        "visualContainerObjects": {"background": [{"properties": {"show": _lit("false")}}]},
+    }}
+    built = _page(tmp_path / "dp", {"background": [{"properties": {"color": _fill("#FFFFFF"), "transparency": _lit("0D")}}]},
+                  ("bar", "shape", 0, bar))
+    page = json.loads(next((built / "definition" / "pages").glob("*/page.json")).read_text(encoding="utf-8"))
+    docs = {"bar": _doc(built, "bar")}
+    drawn, blended, _ = colours.surface_under(page, docs, "bar", colours.tokens(built))
+    assert drawn is True and blended == colours.mix("#505050", "#FFFFFF", 0.49)
+
+
+def test_uia_find_canvas_throws_and_ps51_script_property_and_duplicate_checks(project, tmp_path, monkeypatch):  # noqa: F811
+    if look.os.name == "nt":
+        # 1. Read-UiaProp on PSScriptProperty must work in Windows PowerShell 5.1 (powershell.exe)
+        block = look._UIA_SCRIPT.split("if ($checked)", 1)[1].split("$results +=", 1)[0]
+        ps = (
+            "Add-Type -AssemblyName UIAutomationClient\n"
+            "Add-Type -AssemblyName UIAutomationTypes\n"
+            "function Make-List($items) {\n"
+            "  $obj = New-Object PSObject\n"
+            "  $obj | Add-Member NoteProperty _items @($items)\n"
+            "  $obj | Add-Member ScriptProperty Count { $this._items.Count }\n"
+            "  $obj | Add-Member ScriptMethod Item { param($idx) $this._items[$idx] }\n"
+            "  return $obj\n"
+            "}\n"
+            "function Make-El($cls, $ct, $name, $hlp, $kids) {\n"
+            "  $cur = [pscustomobject]@{ ClassName=$cls; ControlType=[pscustomobject]@{ ProgrammaticName=$ct }; Name=$name; HelpText=$hlp }\n"
+            "  $el = New-Object PSObject\n"
+            "  $el | Add-Member NoteProperty Current $cur\n"
+            "  $el | Add-Member NoteProperty _kids $kids\n"
+            "  $el | Add-Member ScriptMethod FindAll { param($s, $c) Make-List $this._kids }\n"
+            "  return $el\n"
+            "}\n"
+            "$okKid = Make-El 'visualTitle' 'ControlType.Text' 'Sales' '' @()\n"
+            "$offKid = Make-El '' 'ControlType.Group' '' 'Visuals are loading...' @()\n"
+            "$offKid.Current | Add-Member ScriptProperty IsOffscreen { $true }\n"
+            "$okVc = Make-El 'visualContainer' 'ControlType.Group' 'Sales' '' @($okKid, $offKid)\n"
+            "$script:mode = 'ok'\n"
+            "function Find-Canvas($w) {\n"
+            "  if ($script:mode -eq 'throw') { throw 'COM ElementNotAvailableException' }\n"
+            "  return Make-El 'displayAreaContainer' 'ControlType.Pane' '' '' @($okVc)\n"
+            "}\n"
+            "$out = @()\n"
+            "foreach ($md in @('ok', 'throw')) {\n"
+            "  $script:mode = $md; $pageName = 'Overview'; $checked = $true; $reason = ''; $errors = @(); $mainWin = 'w'\n"
+            "  $req = [pscustomobject]@{ expected_visuals = [pscustomobject]@{ Overview = 1 }; retry_ms = 'bad' }\n"
+            f"  if ($checked){block}\n"
+            "  $out += [pscustomobject]@{ mode=$md; checked=$checked; reason=$reason }\n"
+            "}\n"
+            "$out | ConvertTo-Json -Compress\n"
+        )
+        proc = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps],
+                              capture_output=True, text=True, encoding="utf-8", check=True, timeout=20)
+        by_mode = {r["mode"]: r for r in json.loads(proc.stdout)}
+        assert by_mode["ok"]["checked"] is True, by_mode
+        assert by_mode["throw"]["checked"] is False and by_mode["throw"]["reason"], by_mode
+
+    # 2. _visible_visual_count rejects both visual+visualGroup and whitespace/case duplicate IDs
+    for idx, files in enumerate((
+        [("v1", {"name": "both", "visual": {}, "visualGroup": {}})],
+        [("v1", {"name": "dup", "visual": {}}), ("v2", {"name": "dup ", "visual": {}})],
+        [("v1", {"name": "Dup", "visual": {}}), ("v2", {"name": "dup", "visual": {}})],
+    )):
+        copy = tmp_path / f"meta_{idx}"
+        shutil.copytree(project, copy)
+        rep = copy / "Contoso Retail.Report"
+        first_page = next((rep / "definition" / "pages").glob("*/page.json")).parent
+        for vf in (first_page / "visuals").glob("*/visual.json"):
+            vf.unlink()
+        for folder, doc in files:
+            d = first_page / "visuals" / folder
+            d.mkdir(parents=True, exist_ok=True)
+            (d / "visual.json").write_text(json.dumps(doc), encoding="utf-8")
+        with pytest.raises(ValueError, match="malformed visual.json"):
+            look._pages(rep)
+
+
+def test_trail_redacts_forward_slash_localhost_formulas_roles_and_casefold_calc_cols(report):  # noqa: F811
+    from vqs.trail import about
+
+    add(report, '\n\tcolumn CalcLow = IF(Sales[Path] = "C:/secret" || Sales[Path] = "secrets/creds" || Sales[Path] = "http://localhost:8080", 1, 0)\n', "tables/Sales.tmdl")
+    add(report, '\n\tmeasure LeakM = IF("C:/secret" <> "measure-leak.corp.com" && "measure@corp.com" <> "localhost:8080", 1, 0)\n', "tables/Sales.tmdl")
+    (report.parent / "R.SemanticModel" / "definition" / "roles" / "admin@corp.com.tmdl").write_text(
+        'role "admin@corp.com"\n\ttablePermission Sales = Sales[Amount] > 0\n', encoding="utf-8")
+    page_file = next(p for p in (report / "definition" / "pages").glob("*/page.json")
+                     if json.loads(p.read_text(encoding="utf-8")).get("displayName") == "Orders")
+    pdoc = json.loads(page_file.read_text(encoding="utf-8"))
+    pdoc["filterConfig"] = {"filters": [
+        {"filter": {"Version": 2, "Where": []}, "field": {
+            "Column": {"Expression": {"SourceRef": {"Entity": "Sales"}}, "Property": "CALCLOW"}}},
+        {"filter": {"Version": 2, "From": [{"Name": "s", "Entity": "Sales"}], "Where": [{"Condition": {
+            "In": {"Expressions": [{"Column": {"Expression": {"SourceRef": {"Source": "s"}}, "Property": "Name"}}],
+                   "Values": [[{"Literal": {"Value": "'filter-val@corp.com'"}}]]}}}]},
+         "field": {"Column": {"Expression": {"SourceRef": {"Entity": "Sales"}}, "Property": "Name"}}},
+    ]}
+    page_file.write_text(json.dumps(pdoc), encoding="utf-8")
+    show(report, "Orders", visual("card", [number("LeakM")], title="Leak Card", x=10))
+
+    sh = sheet(report)
+    q = question(report, limit=60_000)
+    tr = about(report, ["LeakM"])
+    for label, text in (("sheet", sh), ("question", q), ("about", tr)):
+        for secret in ("C:/secret", "secrets/creds", "localhost:8080", "measure-leak.corp.com", "measure@corp.com",
+                       "admin@corp.com", "filter-val@corp.com"):
+            assert secret not in text, (label, secret)
+    assert "Sales[CalcLow] =" in sh
+
+
 def test_parse_uia_errors_keeps_detected_errors_when_checked_false():
     from vqs.look import _parse_uia_errors
 

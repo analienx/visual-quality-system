@@ -9,6 +9,7 @@ import colorsys
 import copy
 import hashlib
 import json
+import math
 import re
 from pathlib import Path
 from typing import Any
@@ -474,8 +475,12 @@ def _box(doc: dict[str, Any], docs: dict[str, dict[str, Any]]) -> tuple[float, f
         while isinstance(here, dict) and seen < 20:
             x, y = x + float(here["position"]["x"]), y + float(here["position"]["y"])
             z = (float(here["position"].get("z", 0)), *z)
-            here, seen = docs.get(here.get("parentGroupName")), seen + 1
-        return x, y, float(own["width"]), float(own["height"]), z
+            parent = here.get("parentGroupName")
+            here, seen = docs.get(parent) if isinstance(parent, str) else None, seen + 1
+        w, h = float(own["width"]), float(own["height"])
+        if not all(math.isfinite(v) for v in (x, y, w, h, *z)):
+            return None
+        return x, y, w, h, z
     except (KeyError, TypeError, ValueError):
         return None
 
@@ -497,9 +502,39 @@ def _shared(a: tuple, b: tuple) -> float:
 
 
 def _blend_under(colour: str | None, props: dict[str, Any], under: str | None) -> str | None:
-    if colour and under and 0 < (tr := _percent(props, "transparency")) < 100:
-        return mix(colour, under, tr / 100)
+    if colour and 0 < (tr := _percent(props, "transparency")) < 100:
+        return mix(colour, under, tr / 100) if under else None
     return colour
+
+
+def _translucent_surface(doc: dict[str, Any], theme: dict[str, Any]) -> bool:
+    """True when the drawn surface itself has 0 < transparency < 100 all the way down to `under`."""
+    visual = doc.get("visual")
+    if not isinstance(visual, dict):
+        return True
+    kind = str(visual.get("visualType", ""))
+    if kind == "image":
+        return False
+    chrome, panels = _entry(visual.get("visualContainerObjects"), "background"), theme.get("panels", {})
+    panel = panels[kind] if kind in panels else panels.get("*", theme["background"])
+    has_bg = _covers(chrome, kind not in _SEE_THROUGH and panel is not None, "transparency")
+    bg_trans = (not has_bg) or (0 < _percent(chrome, "transparency") < 100)
+    if kind in ("shape", "basicShape", "actionButton"):
+        is_line = kind in ("shape", "basicShape") and (
+            _literal(_entry(visual.get("objects"), "shape"), "tileShape") == "'line'"
+            or (kind == "basicShape" and _literal(_entry(visual.get("objects"), "general"), "shapeType") == "'line'"))
+        if not is_line:
+            fill = _entry(visual.get("objects"), "fill")
+            fills = theme.get("fills", {})
+            theme_fill = fills[kind] if kind in fills else fills.get("*")
+            default_on = (theme_fill is not None) if (kind in fills or "*" in fills) else True
+            fill_on = ("fillColor" in fill and _covers(fill, True, "transparency")) or (
+                kind == "actionButton" and theme_fill is not None and _covers(fill, True, "transparency")) or (
+                kind != "actionButton" and _covers(fill, default_on, "transparency") and bool(
+                    theme_fill or theme.get("dataColors")))
+            if fill_on:
+                return 0 < _percent(fill, "transparency") < 100 and bg_trans
+    return bg_trans
 
 
 def _surface(doc: dict[str, Any], theme: dict[str, Any], under: str | None = None) -> tuple[bool, str | None]:
@@ -629,18 +664,17 @@ def _bar_colour(visual: dict[str, Any], theme: dict[str, Any]) -> str | None:
     return resolve(fills[-1], theme) if fills else theme["dataColors"][0]
 
 
-def page_text(page: dict[str, Any], docs: dict[str, dict[str, Any]], theme: dict[str, Any], unknown: bool = False,
-              unset: bool = False):
-    """(visual, path to the colour, text colour, background colour) where both are known and one was chosen by hand.
-    With `unknown` also text on a picture; its background colour is None. With `unset` also text without a colour of
-    its own; its path is where such a colour would go."""
+def surface_under(page: dict[str, Any], docs: dict[str, dict[str, Any]], name: str, theme: dict[str, Any],
+                  unknown: bool = False, boxes: dict[str, Any] | None = None,
+                  hidden: set[str] | None = None) -> tuple[bool, str | None, bool]:
+    """(drawn, composited colour or None when unknown, sits on a picture) for one visual on a page."""
+    doc = docs[name]
     paper = _paper(page, theme)
-    boxes, hidden = {name: _box(doc, docs) for name, doc in docs.items()}, {n for n, d in docs.items() if _hidden(d, docs)}
-    for name, doc in docs.items():
-        visual, box = doc.get("visual"), boxes[name]
-        if not isinstance(visual, dict) or box is None:
-            continue
-        under, under_pic = paper, unknown and _on_picture(page, theme)
+    boxes = boxes if boxes is not None else {n: _box(d, docs) for n, d in docs.items()}
+    hidden = hidden if hidden is not None else {n for n, d in docs.items() if _hidden(d, docs)}
+    box = boxes[name]
+    under, under_pic = paper, unknown and _on_picture(page, theme)
+    if box is not None and box[2] > 0 and box[3] > 0:
         cx, cy = box[0] + box[2] / 2, box[1] + box[3] / 2
         for _, other in sorted((b[4], n) for n, b in boxes.items() if b and n != name and b[4] < box[4]
                                and (n not in hidden or name in hidden)  # what is hidden together is shown together
@@ -648,11 +682,24 @@ def page_text(page: dict[str, Any], docs: dict[str, dict[str, Any]], theme: dict
                                >= box[2] * box[3]):  # a small button under the middle is not the background
             covered, colour = _surface(docs[other], theme, under=under)
             if covered:
-                under, under_pic = colour, unknown and docs[other]["visual"].get("visualType") == "image"
-        drawn, behind = _surface(doc, theme, under=under)
-        pictured = not drawn and under_pic
-        if not drawn:
-            behind = under
+                is_img = docs[other]["visual"].get("visualType") == "image"
+                under, under_pic = colour, unknown and (is_img or (colour is None and under_pic and _translucent_surface(docs[other], theme)))
+    drawn, behind = _surface(doc, theme, under=under)
+    pictured = (not drawn or (behind is None and _translucent_surface(doc, theme))) and under_pic
+    return drawn, (behind if drawn else under), pictured
+
+
+def page_text(page: dict[str, Any], docs: dict[str, dict[str, Any]], theme: dict[str, Any], unknown: bool = False,
+              unset: bool = False):
+    """(visual, path to the colour, text colour, background colour) where both are known and one was chosen by hand.
+    With `unknown` also text on a picture; its background colour is None. With `unset` also text without a colour of
+    its own; its path is where such a colour would go."""
+    boxes, hidden = {name: _box(doc, docs) for name, doc in docs.items()}, {n for n, d in docs.items() if _hidden(d, docs)}
+    for name, doc in docs.items():
+        visual, box = doc.get("visual"), boxes[name]
+        if not isinstance(visual, dict) or box is None:
+            continue
+        _, behind, pictured = surface_under(page, docs, name, theme, unknown=unknown, boxes=boxes, hidden=hidden)
         objects, chrome = visual.get("objects"), visual.get("visualContainerObjects")
 
         def pairs(holder: Any, root: str, group: str, text: str, back: str | None = None,

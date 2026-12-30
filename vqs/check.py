@@ -745,10 +745,12 @@ def _formulas(known: dict[str, str], note: list[str], used: set[str], long: int 
                 f"  {TEMPLATE}"]
     if missing := sorted(used - known.keys()):
         note.append(f"  no formula found for: {', '.join(missing)}")
+    from vqs.trail import _private
+
     fmts = formats or {}
     # What a long formula returns is at its end.
     return note + [
-        f"  {name} = {dax if len(dax := known[name]) <= long else f'{dax[:long - 300]} ... {dax[-250:]}'}"
+        f"  {name} = {dax if len(dax := _private(known[name], None)) <= long else f'{dax[:long - 300]} ... {dax[-250:]}'}"
         + (f"  [format: {fmts[name]}]" if fmts.get(name) else "")
         for name in _with_used(known, used)
     ]
@@ -893,8 +895,11 @@ def _says(row: dict[str, Any]) -> str:
         names = [str(v) for k, v in leaves if k == "Property"]
         return f"shows only the {end} {next((v for k, v in leaves if k == 'Top'), 'few')} of {name}" + (f" by {names[-1]}" if len(names) > 1 else "")
     if found and all(found):
+        from vqs.trail import _private_value
+
         return " and ".join(f"{'leaves out' if operator == '≠' else 'shows only'} {field} {operator.replace('≠', '=')} "
-                            f"{' or '.join(values[:6])}{' ...' if len(values) > 6 else ''}" for field, values, operator in found)
+                            f"{' or '.join(_private_value(v) for v in values[:6])}{' ...' if len(values) > 6 else ''}"
+                            for field, values, operator in found)
     return f"{name}: a condition VQS cannot put in words"
 
 

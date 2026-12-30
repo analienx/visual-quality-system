@@ -61,16 +61,22 @@ function Read-UiaProp($obj, [string]$propName) {
     $mp = $obj.PSObject.Properties[$propName]
     if ($null -eq $mp) { throw "missing property $propName" }
     if ($mp -is [System.Management.Automation.PSScriptProperty]) {
-        return $mp.GetterScript.InvokeWithContext($null, [System.Collections.Generic.List[psvariable]]@([psvariable]::new("this", $obj)), $null)
+        $vars = [System.Collections.Generic.List[psvariable]]::new()
+        $vars.Add([psvariable]::new("this", $obj))
+        return $mp.GetterScript.InvokeWithContext($null, $vars, $null)
     }
     return $mp.Value
 }
 
 function Find-Canvas($win) {
-    $all = $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+    try {
+        $all = $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+    } catch {
+        return $null
+    }
     for ($i = 0; $i -lt $all.Count; $i++) {
-        $el = $all.Item($i)
         try {
+            $el = $all.Item($i)
             $elCur = Read-UiaProp $el "Current"
             if ([string](Read-UiaProp $elCur "ClassName") -like "*displayAreaContainer*") { return $el }
         } catch {}
@@ -93,7 +99,7 @@ if ($null -eq $mainWin -or $null -eq $canvas) {
     exit 0
 }
 
-$tabElements = @{}
+$tabElements = New-Object 'System.Collections.Generic.Dictionary[string, object]'([System.StringComparer]::Ordinal)
 $allWin = $mainWin.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
 for ($i = 0; $i -lt $allWin.Count; $i++) {
     $el = $allWin.Item($i)
@@ -145,24 +151,38 @@ foreach ($pageName in @($req.pages)) {
                 $mp = $obj.PSObject.Properties[$propName]
                 if ($null -eq $mp) { throw "missing property $propName" }
                 if ($mp -is [System.Management.Automation.PSScriptProperty]) {
-                    return $mp.GetterScript.InvokeWithContext($null, [System.Collections.Generic.List[psvariable]]@([psvariable]::new("this", $obj)), $null)
+                    $vars = [System.Collections.Generic.List[psvariable]]::new()
+                    $vars.Add([psvariable]::new("this", $obj))
+                    return $mp.GetterScript.InvokeWithContext($null, $vars, $null)
                 }
                 return $mp.Value
             }
         }
         $expectCount = 1
-        if ($null -ne $req.expected_visuals -and $req.expected_visuals.PSObject.Properties.Name -contains $pageName) {
-            $expectCount = [int]$req.expected_visuals.$pageName
+        if ($null -ne $req.expected_visuals) {
+            foreach ($prop in $req.expected_visuals.PSObject.Properties) {
+                if ($prop.Name -ceq $pageName) { $expectCount = [int]$prop.Value; break }
+            }
         }
         $retryMs = 1500
         if ($null -ne $req -and $req.PSObject.Properties.Name -contains "retry_ms" -and $null -ne $req.retry_ms) {
-            $retryMs = [int]$req.retry_ms
+            $parsedRetry = 0
+            if ([int]::TryParse([string]$req.retry_ms, [ref]$parsedRetry) -and $parsedRetry -ge 0) {
+                $retryMs = $parsedRetry
+            }
         }
         $inspectedVisuals = 0
         $inspectFailures = 0
         $loadingVisuals = 0
         for ($attempt = 0; $attempt -lt 4; $attempt++) {
-            $c = Find-Canvas $mainWin
+            $c = $null
+            try {
+                $c = Find-Canvas $mainWin
+            } catch {
+                $checked = $false
+                $reason = "could not inspect report canvas after switching page"
+                break
+            }
             if ($null -eq $c) {
                 $checked = $false
                 $reason = "report canvas disappeared after switching page"
@@ -335,6 +355,7 @@ def _visible_visual_count(page_dir: Path) -> int:
     if not visuals_root.is_dir():
         raise ValueError(f"malformed visuals directory: {page_dir.name}")
     docs: dict[str, dict[str, Any]] = {}
+    seen_norm: set[str] = set()
     for vf in sorted(visuals_root.glob("*/visual.json")):
         try:
             doc = json.loads(vf.read_text(encoding="utf-8-sig"))
@@ -345,7 +366,7 @@ def _visible_visual_count(page_dir: Path) -> int:
         has_visual = "visual" in doc
         has_group = "visualGroup" in doc
         if (has_visual and not isinstance(doc["visual"], dict)) or (has_group and not isinstance(doc["visualGroup"], dict)) or (
-                not has_visual and not has_group):
+                has_visual == has_group):
             raise ValueError(f"malformed visual.json: {page_dir.name}/{vf.parent.name}")
         if "isHidden" in doc and not isinstance(doc["isHidden"], bool):
             raise ValueError(f"malformed visual.json: {page_dir.name}/{vf.parent.name}")
@@ -354,15 +375,17 @@ def _visible_visual_count(page_dir: Path) -> int:
         if "name" in doc and (not isinstance(doc["name"], str) or not doc["name"].strip()):
             raise ValueError(f"malformed visual.json: {page_dir.name}/{vf.parent.name}")
         vid = doc.get("name", vf.parent.name)
-        if vid in docs:
+        norm_id = vid.strip().casefold()
+        if norm_id in seen_norm:
             raise ValueError(f"malformed visual.json: duplicate visual id {vid!r} on {page_dir.name}")
+        seen_norm.add(norm_id)
         docs[vid] = doc
 
     def hidden(doc: dict[str, Any]) -> bool:
         cur: dict[str, Any] | None = doc
-        for _ in range(20):
-            if not isinstance(cur, dict):
-                return False
+        visited: set[int] = set()
+        while isinstance(cur, dict) and id(cur) not in visited:
+            visited.add(id(cur))
             if cur.get("isHidden") is True:
                 return True
             parent = cur.get("parentGroupName")
