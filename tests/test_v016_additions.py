@@ -265,6 +265,101 @@ def test_uia_canvas_inspection_tracks_failures_and_expected_visuals(project):  #
     assert by_case["empty_blank"]["checked"] is True and by_case["empty_blank"]["errors"] == []
 
 
+def test_uia_partial_accessibility_tree_and_dotnet_property_getter_failures(project):  # noqa: F811
+    if look.os.name != "nt":
+        return
+    block = look._UIA_SCRIPT.split("if ($checked)", 1)[1].split("$results +=", 1)[0]
+    ps = (
+        "Add-Type -AssemblyName UIAutomationClient\n"
+        "Add-Type -AssemblyName UIAutomationTypes\n"
+        "Add-Type @'\n"
+        "using System;\n"
+        "public class VqsCt { public string ProgrammaticName { get; set; } }\n"
+        "public class VqsInfo {\n"
+        "    public string _cls; public string _name; public string _hlp; public VqsCt _ct;\n"
+        "    public bool _boomCls; public bool _boomName; public bool _boomHlp; public bool _boomCt;\n"
+        "    public string ClassName { get { if (_boomCls) throw new InvalidOperationException(\"cls-boom\"); return _cls; } }\n"
+        "    public string Name { get { if (_boomName) throw new InvalidOperationException(\"name-boom\"); return _name; } }\n"
+        "    public string HelpText { get { if (_boomHlp) throw new InvalidOperationException(\"hlp-boom\"); return _hlp; } }\n"
+        "    public VqsCt ControlType { get { if (_boomCt) throw new InvalidOperationException(\"ct-boom\"); return _ct; } }\n"
+        "}\n"
+        "public class VqsList {\n"
+        "    private VqsEl[] _items;\n"
+        "    public VqsList(VqsEl[] items) { _items = items ?? new VqsEl[0]; }\n"
+        "    public int Count { get { return _items.Length; } }\n"
+        "    public VqsEl Item(int i) { return _items[i]; }\n"
+        "}\n"
+        "public class VqsEl {\n"
+        "    public VqsInfo _cur; public VqsEl[] _kids;\n"
+        "    public VqsInfo Current { get { return _cur; } }\n"
+        "    public VqsList FindAll(object s, object c) { return new VqsList(_kids); }\n"
+        "}\n"
+        "'@\n"
+        "function Make-Clr($cls, $ct, $name, $hlp, $kids, $bCls, $bName, $bHlp, $bCt) {\n"
+        "  $info = New-Object VqsInfo\n"
+        "  $info._cls = $cls; $info._name = $name; $info._hlp = $hlp\n"
+        "  $info._ct = if ($null -ne $ct) { $c = New-Object VqsCt; $c.ProgrammaticName = $ct; $c } else { $null }\n"
+        "  $info._boomCls = $bCls; $info._boomName = $bName; $info._boomHlp = $bHlp; $info._boomCt = $bCt\n"
+        "  $el = New-Object VqsEl; $el._cur = $info; $el._kids = [VqsEl[]]@($kids)\n"
+        "  return $el\n"
+        "}\n"
+        "$script:curCanvas = $null\n"
+        "function Find-Canvas($w) { return $script:curCanvas }\n"
+        "$okKid = Make-Clr 'visualTitle' 'ControlType.Text' 'Sales' '' @() $false $false $false $false\n"
+        "$okVc = Make-Clr 'visualContainer' 'ControlType.Group' 'Sales' '' @($okKid) $false $false $false $false\n"
+        "$boomNameVc = Make-Clr 'visualContainer' 'ControlType.Group' '' '' @() $false $true $false $false\n"
+        "$boomClsVc = Make-Clr '' 'ControlType.Group' '' '' @() $true $false $false $false\n"
+        "$boomKidHlp = Make-Clr 'visualTitle' 'ControlType.Text' 'Sales' '' @() $false $false $true $false\n"
+        "$vcWithBoomKid = Make-Clr 'visualContainer' 'ControlType.Group' 'Sales' '' @($boomKidHlp) $false $false $false $false\n"
+        "$nullCtKid = Make-Clr 'visualTitle' $null 'Sales' '' @() $false $false $false $false\n"
+        "$vcWithNullCt = Make-Clr 'visualContainer' 'ControlType.Group' 'Sales' '' @($nullCtKid) $false $false $false $false\n"
+        "$cases = @(\n"
+        "  @{ name='full_ok'; canvas=(Make-Clr 'displayAreaContainer' 'ControlType.Pane' '' '' @($okVc) $false $false $false $false); expected=1 },\n"
+        "  @{ name='partial_tree'; canvas=(Make-Clr 'displayAreaContainer' 'ControlType.Pane' '' '' @($okVc) $false $false $false $false); expected=2 },\n"
+        "  @{ name='dotnet_name_throws'; canvas=(Make-Clr 'displayAreaContainer' 'ControlType.Pane' '' '' @($boomNameVc) $false $false $false $false); expected=1 },\n"
+        "  @{ name='dotnet_cls_throws'; canvas=(Make-Clr 'displayAreaContainer' 'ControlType.Pane' '' '' @($boomClsVc) $false $false $false $false); expected=1 },\n"
+        "  @{ name='dotnet_kid_hlp_throws'; canvas=(Make-Clr 'displayAreaContainer' 'ControlType.Pane' '' '' @($vcWithBoomKid) $false $false $false $false); expected=1 },\n"
+        "  @{ name='null_control_type'; canvas=(Make-Clr 'displayAreaContainer' 'ControlType.Pane' '' '' @($vcWithNullCt) $false $false $false $false); expected=1 }\n"
+        ")\n"
+        "$out = @()\n"
+        "foreach ($cs in $cases) {\n"
+        "  $pageName = 'Overview'; $checked = $true; $reason = ''; $errors = @(); $mainWin = 'w'\n"
+        "  $req = [pscustomobject]@{ expected_visuals = [pscustomobject]@{ Overview = $cs.expected } }\n"
+        "  $script:curCanvas = $cs.canvas\n"
+        f"  if ($checked){block}\n"
+        "  $out += [pscustomobject]@{ case=$cs.name; checked=$checked; reason=$reason; errors=@($errors) }\n"
+        "}\n"
+        "$out | ConvertTo-Json -Depth 6 -Compress\n"
+    )
+    proc = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps],
+                          capture_output=True, text=True, encoding="utf-8", check=True, timeout=20)
+    by_case = {r["case"]: r for r in json.loads(proc.stdout)}
+    assert by_case["full_ok"]["checked"] is True and by_case["full_ok"]["errors"] == []
+    assert by_case["partial_tree"]["checked"] is False and "1 of 2" in by_case["partial_tree"]["reason"]
+    for key in ("dotnet_name_throws", "dotnet_cls_throws", "dotnet_kid_hlp_throws", "null_control_type"):
+        assert by_case[key]["checked"] is False and by_case[key]["reason"], (key, by_case[key])
+
+
+@pytest.mark.parametrize("raw_visual", ["[]", "null", '{"visual": []}', "{}", "{not json", '{"visual": {}, "isHidden": "yes"}'])
+def test_malformed_visual_metadata_blocks_instead_of_blank_page(project, tmp_path, monkeypatch, raw_visual):  # noqa: F811
+    from vqs.mcp.server import _dispatch
+
+    monkeypatch.setattr(look, "_is_windows", lambda: True)
+    copy = tmp_path / "malformed_proj"
+    shutil.copytree(project, copy)
+    rep = copy / "Contoso Retail.Report"
+    first_page = next((rep / "definition" / "pages").glob("*/page.json")).parent
+    for vf in (first_page / "visuals").glob("*/visual.json"):
+        vf.unlink()
+    bad_dir = first_page / "visuals" / "bad1"
+    bad_dir.mkdir(parents=True, exist_ok=True)
+    (bad_dir / "visual.json").write_text(raw_visual, encoding="utf-8")
+    with pytest.raises(ValueError, match="malformed visual.json"):
+        look._pages(rep)
+    mcp_res = _dispatch("vqs_look", {"report_dir": str(rep)})
+    assert mcp_res["verdict"] == "blocked" and any("malformed visual.json" in r for r in mcp_res["blocked_reasons"])
+
+
 # ---------------------------------------------------------------- Pillar 2: dark-mode surfaces, panels, and inherited bar labels
 
 def test_fluent_action_button_title_stays_readable_on_theme_fill(tmp_path, monkeypatch):

@@ -54,12 +54,25 @@ $root = [System.Windows.Automation.AutomationElement]::RootElement
 $pidCond = New-Object System.Windows.Automation.PropertyCondition(
     [System.Windows.Automation.AutomationElement]::ProcessIdProperty, $targetPid)
 
+function Read-UiaProp($obj, [string]$propName) {
+    if ($null -eq $obj) { throw "null object reading $propName" }
+    $pi = $obj.GetType().GetProperty($propName, [System.Reflection.BindingFlags]'Public,Instance')
+    if ($null -ne $pi) { return $pi.GetValue($obj, $null) }
+    $mp = $obj.PSObject.Properties[$propName]
+    if ($null -eq $mp) { throw "missing property $propName" }
+    if ($mp -is [System.Management.Automation.PSScriptProperty]) {
+        return $mp.GetterScript.InvokeWithContext($null, [System.Collections.Generic.List[psvariable]]@([psvariable]::new("this", $obj)), $null)
+    }
+    return $mp.Value
+}
+
 function Find-Canvas($win) {
     $all = $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
     for ($i = 0; $i -lt $all.Count; $i++) {
         $el = $all.Item($i)
         try {
-            if ($el.Current.ClassName -like "*displayAreaContainer*") { return $el }
+            $elCur = Read-UiaProp $el "Current"
+            if ([string](Read-UiaProp $elCur "ClassName") -like "*displayAreaContainer*") { return $el }
         } catch {}
     }
     return $null
@@ -85,8 +98,11 @@ $allWin = $mainWin.FindAll([System.Windows.Automation.TreeScope]::Descendants, [
 for ($i = 0; $i -lt $allWin.Count; $i++) {
     $el = $allWin.Item($i)
     try {
-        if ($el.Current.ControlType.ProgrammaticName -eq "ControlType.TabItem" -and $el.Current.ClassName -like "*thumbnail-container*" -and $el.Current.ClassName -like "*section*") {
-            $tabName = [string]$el.Current.Name
+        $elCur = Read-UiaProp $el "Current"
+        $elCt = [string](Read-UiaProp (Read-UiaProp $elCur "ControlType") "ProgrammaticName")
+        $elCls = [string](Read-UiaProp $elCur "ClassName")
+        if ($elCt -eq "ControlType.TabItem" -and $elCls -like "*thumbnail-container*" -and $elCls -like "*section*") {
+            $tabName = [string](Read-UiaProp $elCur "Name")
             if ($tabName -and -not $tabElements.ContainsKey($tabName)) { $tabElements[$tabName] = $el }
         }
     } catch {}
@@ -101,7 +117,7 @@ foreach ($pageName in @($req.pages)) {
         $tab = $tabElements[$pageName]
         try {
             $sel = $tab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
-            if (-not $sel.Current.IsSelected) {
+            if (-not [bool](Read-UiaProp (Read-UiaProp $sel "Current") "IsSelected")) {
                 try {
                     $scr = $tab.GetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern)
                     $scr.ScrollIntoView()
@@ -109,7 +125,7 @@ foreach ($pageName in @($req.pages)) {
                 $sel.Select()
                 Start-Sleep -Milliseconds 1800
             }
-            $checked = [bool]$sel.Current.IsSelected
+            $checked = [bool](Read-UiaProp (Read-UiaProp $sel "Current") "IsSelected")
             if (-not $checked) { $reason = "page tab did not become active" }
         } catch {
             $reason = "could not select page tab"
@@ -121,6 +137,19 @@ foreach ($pageName in @($req.pages)) {
     }
 
     if ($checked) {
+        if (-not (Get-Command Read-UiaProp -ErrorAction SilentlyContinue)) {
+            function Read-UiaProp($obj, [string]$propName) {
+                if ($null -eq $obj) { throw "null object reading $propName" }
+                $pi = $obj.GetType().GetProperty($propName, [System.Reflection.BindingFlags]'Public,Instance')
+                if ($null -ne $pi) { return $pi.GetValue($obj, $null) }
+                $mp = $obj.PSObject.Properties[$propName]
+                if ($null -eq $mp) { throw "missing property $propName" }
+                if ($mp -is [System.Management.Automation.PSScriptProperty]) {
+                    return $mp.GetterScript.InvokeWithContext($null, [System.Collections.Generic.List[psvariable]]@([psvariable]::new("this", $obj)), $null)
+                }
+                return $mp.Value
+            }
+        }
         $c = Find-Canvas $mainWin
         if ($null -eq $c) {
             $checked = $false
@@ -137,18 +166,22 @@ foreach ($pageName in @($req.pages)) {
             if ($null -ne $desc) {
                 for ($j = 0; $j -lt $desc.Count; $j++) {
                     $vc = $null
+                    $vcur = $null
                     $vcls = ""
                     try {
                         $vc = $desc.Item($j)
-                        $vcls = [string]$vc.Current.ClassName
+                        $vcur = Read-UiaProp $vc "Current"
+                        $vcls = [string](Read-UiaProp $vcur "ClassName")
                     } catch {
                         $inspectFailures += 1
                         continue
                     }
-                    if ($vcls -notlike "*visualContainer*" -or $vcls -like "*visualContainerHost*") { continue }
+                    if ($vcls -notmatch "(?:^|\s)visualContainer(?:\s|$)") { continue }
                     $inspectedVisuals += 1
                     try {
-                        $vname = [string]$vc.Current.Name
+                        $vname = [string](Read-UiaProp $vcur "Name")
+                        $vct = [string](Read-UiaProp (Read-UiaProp $vcur "ControlType") "ProgrammaticName")
+                        if (-not $vct) { throw "empty ControlType.ProgrammaticName on visualContainer" }
                         $kids = $vc.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
                         $hasErr = ($vname -match "(?i)visual error:")
                         $title = ""
@@ -158,10 +191,12 @@ foreach ($pageName in @($req.pages)) {
                         for ($k = 0; $k -lt $kids.Count; $k++) {
                             $kd = $kids.Item($k)
                             try {
-                                $kcls = [string]$kd.Current.ClassName
-                                $kct  = [string]$kd.Current.ControlType.ProgrammaticName
-                                $knm  = ([string]$kd.Current.Name).Trim()
-                                $khlp = ([string]$kd.Current.HelpText).Trim()
+                                $kcur = Read-UiaProp $kd "Current"
+                                $kcls = [string](Read-UiaProp $kcur "ClassName")
+                                $kct  = [string](Read-UiaProp (Read-UiaProp $kcur "ControlType") "ProgrammaticName")
+                                if (-not $kct) { throw "empty ControlType.ProgrammaticName" }
+                                $knm  = ([string](Read-UiaProp $kcur "Name")).Trim()
+                                $khlp = ([string](Read-UiaProp $kcur "HelpText")).Trim()
                                 if ($kcls -match "(?i)\b(?:errorSpan|visualError)\b") {
                                     $hasErr = $true
                                     $errSpanEls += $kd
@@ -190,9 +225,11 @@ foreach ($pageName in @($req.pages)) {
                             $errTexts = @()
                             foreach ($ee in $errEls) {
                                 try {
-                                    $ecls = [string]$ee.Current.ClassName
-                                    $ect  = [string]$ee.Current.ControlType.ProgrammaticName
-                                    $enm  = ([string]$ee.Current.Name).Trim()
+                                    $ecur = Read-UiaProp $ee "Current"
+                                    $ecls = [string](Read-UiaProp $ecur "ClassName")
+                                    $ect  = [string](Read-UiaProp (Read-UiaProp $ecur "ControlType") "ProgrammaticName")
+                                    if (-not $ect) { throw "empty ControlType.ProgrammaticName" }
+                                    $enm  = ([string](Read-UiaProp $ecur "Name")).Trim()
                                     if ($ect -eq "ControlType.Text" -and $enm -and $ecls -notmatch "(?i)(?:visualTitle|subTitle)" -and $enm -ne $title -and $enm -notin $skipTexts -and $enm -notmatch "^[\uE000-\uF8FF]+$") {
                                         $errTexts += $enm
                                     }
@@ -200,9 +237,11 @@ foreach ($pageName in @($req.pages)) {
                                     for ($m = 0; $m -lt $eKids.Count; $m++) {
                                         $ek = $eKids.Item($m)
                                         try {
-                                            $ekcls = [string]$ek.Current.ClassName
-                                            $ekct  = [string]$ek.Current.ControlType.ProgrammaticName
-                                            $ekn   = ([string]$ek.Current.Name).Trim()
+                                            $ekcur = Read-UiaProp $ek "Current"
+                                            $ekcls = [string](Read-UiaProp $ekcur "ClassName")
+                                            $ekct  = [string](Read-UiaProp (Read-UiaProp $ekcur "ControlType") "ProgrammaticName")
+                                            if (-not $ekct) { throw "empty ControlType.ProgrammaticName" }
+                                            $ekn   = ([string](Read-UiaProp $ekcur "Name")).Trim()
                                             if ($ekct -eq "ControlType.Text" -and $ekn -and $ekcls -notmatch "(?i)(?:visualTitle|subTitle)" -and $ekn -ne $title -and $ekn -notin $skipTexts -and $ekn -notmatch "^[\uE000-\uF8FF]+$") {
                                                 $errTexts += $ekn
                                             }
@@ -241,9 +280,13 @@ foreach ($pageName in @($req.pages)) {
             if ($inspectFailures -gt 0) {
                 $checked = $false
                 $reason = "visual inspection failed on $inspectFailures element(s)"
-            } elseif ($expectCount -gt 0 -and $inspectedVisuals -eq 0) {
+            } elseif ($expectCount -gt 0 -and $inspectedVisuals -lt $expectCount) {
                 $checked = $false
-                $reason = "no visuals were exposed to UI Automation on this page"
+                if ($inspectedVisuals -eq 0) {
+                    $reason = "no visuals were exposed to UI Automation on this page"
+                } else {
+                    $reason = "only $inspectedVisuals of $expectCount visual(s) were exposed to UI Automation on this page"
+                }
             }
         }
     }
@@ -254,18 +297,30 @@ foreach ($pageName in @($req.pages)) {
 
 
 def _visible_visual_count(page_dir: Path) -> int:
-    """Count visible non-group visuals on a page so UIA can detect an empty accessibility tree."""
+    """Count visible non-group visuals on a page so UIA can detect missing or partial trees; malformed metadata blocks."""
     visuals_root = page_dir / "visuals"
-    if not visuals_root.is_dir():
+    if not visuals_root.exists():
         return 0
+    if not visuals_root.is_dir():
+        raise ValueError(f"malformed visuals directory: {page_dir.name}")
     docs: dict[str, dict[str, Any]] = {}
-    for vf in visuals_root.glob("*/visual.json"):
+    for vf in sorted(visuals_root.glob("*/visual.json")):
         try:
             doc = json.loads(vf.read_text(encoding="utf-8-sig"))
-        except (OSError, ValueError):
-            return 1
-        if isinstance(doc, dict):
-            docs[str(doc.get("name") or vf.parent.name)] = doc
+        except (OSError, ValueError) as exc:
+            raise ValueError(f"malformed visual.json: {page_dir.name}/{vf.parent.name}") from exc
+        if not isinstance(doc, dict):
+            raise ValueError(f"malformed visual.json: {page_dir.name}/{vf.parent.name}")  # noqa: TRY004
+        has_visual = "visual" in doc
+        has_group = "visualGroup" in doc
+        if (has_visual and not isinstance(doc["visual"], dict)) or (has_group and not isinstance(doc["visualGroup"], dict)) or (
+                not has_visual and not has_group):
+            raise ValueError(f"malformed visual.json: {page_dir.name}/{vf.parent.name}")
+        if "isHidden" in doc and not isinstance(doc["isHidden"], bool):
+            raise ValueError(f"malformed visual.json: {page_dir.name}/{vf.parent.name}")
+        if "parentGroupName" in doc and doc["parentGroupName"] is not None and not isinstance(doc["parentGroupName"], str):
+            raise ValueError(f"malformed visual.json: {page_dir.name}/{vf.parent.name}")
+        docs[str(doc.get("name") or vf.parent.name)] = doc
 
     def hidden(doc: dict[str, Any]) -> bool:
         cur: dict[str, Any] | None = doc
