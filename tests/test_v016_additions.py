@@ -765,6 +765,66 @@ def test_semitransparent_textbox_background_blends_over_page_in_light_restyle(tm
     assert rows and all(contrast_ratio(*both) >= 4.5 for both in rows), rows
 
 
+def test_layered_semitransparent_textbox_blends_over_underlying_shape(tmp_path, monkeypatch):
+    shape = {"visual": {
+        "objects": {"fill": [{"properties": {"show": _lit("true"), "fillColor": _slot(2), "transparency": _lit("0D")}}]},
+    }}
+    banner = {"visual": {
+        "objects": {"general": [{"properties": {"paragraphs": [{"textRuns": [
+            {"value": "Layered Title", "textStyle": {"fontSize": "24pt", "color": "#FFFFFF"}}]}]}}]},
+        "visualContainerObjects": {"background": [{"properties": {
+            "show": _lit("true"), "color": _slot(2), "transparency": _lit("30D")}}]},
+    }}
+    built = _page(tmp_path / "a", {"background": [{"properties": {"color": _fill("#FFFFFF"), "transparency": _lit("0D")}}]},
+                  ("bg", "shape", 0, shape), ("banner", "textbox", 1, banner))
+    theme_file = next(f for f in (built / "StaticResources").rglob("*.json") if "dataColors" in f.read_text(encoding="utf-8"))
+    theme_file.write_text(json.dumps({**json.loads(theme_file.read_text(encoding="utf-8")),
+                                      "background": "#FFFFFF", "foreground": "#252423",
+                                      "dataColors": ["#0B5FFF", "#FF7A00"]}), encoding="utf-8")
+    # Before restyle: 30% #0B5FFF over opaque #0B5FFF shape stays #0B5FFF (5.13:1 for white, not #548FFF at 3.11:1)
+    before_rows = [both for (_, name, _), both in colours.report_text(built, unset=True).items() if name == "banner"]
+    assert before_rows == [("#FFFFFF", "#0B5FFF")], before_rows
+    copy = _restyle(built, tmp_path / "out", monkeypatch, "--brand", "#0B5FFF,#FF7A00", mode="light")
+    after_rows = [both for (_, name, _), both in colours.report_text(copy, unset=True).items() if name == "banner"]
+    assert after_rows == [("#FFFFFF", "#0B5FFF")], after_rows
+    assert contrast_ratio(*after_rows[0]) >= 4.5
+
+
+def test_three_layer_semitransparent_stack_and_hidden_and_shape_container(tmp_path):
+    base = {"visual": {"objects": {"fill": [{"properties": {"show": _lit("true"), "fillColor": _fill("#000000"), "transparency": _lit("0D")}}]}}}
+    mid = {"visual": {"objects": {"fill": [{"properties": {"show": _lit("true"), "fillColor": _fill("#FFFFFF"), "transparency": _lit("40D")}}]}}}
+    top = {"visual": {
+        "objects": {"general": [{"properties": {"paragraphs": [{"textRuns": [
+            {"value": "Stack", "textStyle": {"color": "#FFFFFF"}}]}]}}]},
+        "visualContainerObjects": {"background": [{"properties": {
+            "show": _lit("true"), "color": _fill("#0B5FFF"), "transparency": _lit("30D")}}]},
+    }}
+    built = _page(tmp_path / "stack", {"background": [{"properties": {"color": _fill("#FFFFFF"), "transparency": _lit("0D")}}]},
+                  ("base", "shape", 0, base), ("mid", "shape", 1, mid), ("top", "textbox", 2, top))
+    rows = [both for (_, name, _), both in colours.report_text(built, unset=True).items() if name == "top"]
+    expected_mid = colours.mix("#FFFFFF", "#000000", 0.4)
+    expected_top = colours.mix("#0B5FFF", expected_mid, 0.3)
+    assert rows == [("#FFFFFF", expected_top)], rows
+
+    # Hidden underlying opaque shape must NOT shield the white page behind a visible semi-transparent textbox
+    hid_shape = {**base, "isHidden": True}
+    hid_shape["visual"] = {"objects": {"fill": [{"properties": {"show": _lit("true"), "fillColor": _fill("#0B5FFF"), "transparency": _lit("0D")}}]}}
+    built_hid = _page(tmp_path / "hid", {"background": [{"properties": {"color": _fill("#FFFFFF"), "transparency": _lit("0D")}}]},
+                      ("bg", "shape", 0, hid_shape), ("top", "textbox", 1, top))
+    hid_rows = [both for (_, name, _), both in colours.report_text(built_hid, unset=True).items() if name == "top"]
+    assert hid_rows == [("#FFFFFF", colours.mix("#0B5FFF", "#FFFFFF", 0.3))], hid_rows
+
+    # Shape fill blends over its own visualContainerObjects.background before the page
+    own_bg_shape = {"visual": {
+        "objects": {"fill": [{"properties": {"show": _lit("true"), "fillColor": _fill("#0B5FFF"), "transparency": _lit("30D")}}]},
+        "visualContainerObjects": {"background": [{"properties": {"show": _lit("true"), "color": _fill("#000000"), "transparency": _lit("0D")}}]},
+    }}
+    built_own = _page(tmp_path / "own", {"background": [{"properties": {"color": _fill("#FFFFFF"), "transparency": _lit("0D")}}]},
+                      ("shp", "shape", 0, own_bg_shape))
+    assert colours._surface(_doc(built_own, "shp"), colours.tokens(built_own), under="#FFFFFF") == (
+        True, colours.mix("#0B5FFF", "#000000", 0.3))
+
+
 def test_parse_uia_errors_keeps_detected_errors_when_checked_false():
     from vqs.look import _parse_uia_errors
 

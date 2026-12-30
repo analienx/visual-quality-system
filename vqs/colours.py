@@ -510,6 +510,11 @@ def _surface(doc: dict[str, Any], theme: dict[str, Any], under: str | None = Non
     kind = str(visual.get("visualType", ""))
     if kind == "image":
         return True, None
+    chrome, panels = _entry(visual.get("visualContainerObjects"), "background"), theme.get("panels", {})
+    panel = panels[kind] if kind in panels else panels.get("*", theme["background"])
+    has_bg = _covers(chrome, kind not in _SEE_THROUGH and panel is not None, "transparency")
+    base = _blend_under(resolve(chrome["color"], theme) if "color" in chrome else panel or theme["background"],
+                        chrome, under) if has_bg else under
     if kind in ("shape", "basicShape", "actionButton"):
         is_line = kind in ("shape", "basicShape") and (
             _literal(_entry(visual.get("objects"), "shape"), "tileShape") == "'line'"
@@ -517,25 +522,20 @@ def _surface(doc: dict[str, Any], theme: dict[str, Any], under: str | None = Non
         if not is_line:
             fill = _entry(visual.get("objects"), "fill")
             if "fillColor" in fill and _covers(fill, True, "transparency"):
-                return True, _blend_under(resolve(fill["fillColor"], theme), fill, under)
+                return True, _blend_under(resolve(fill["fillColor"], theme), fill, base)
             fills = theme.get("fills", {})
             has_theme_fill = kind in fills or "*" in fills
             theme_fill = fills[kind] if kind in fills else fills.get("*")
             if kind == "actionButton":
                 if theme_fill is not None and _covers(fill, True, "transparency"):
-                    return True, _blend_under(theme_fill, fill, under)
+                    return True, _blend_under(theme_fill, fill, base)
             else:
                 default_on = (theme_fill is not None) if has_theme_fill else True
                 if _covers(fill, default_on, "transparency"):
                     colour = theme_fill or (theme["dataColors"][0] if theme.get("dataColors") else None)
                     if colour:
-                        return True, _blend_under(colour, fill, under)
-    chrome, panels = _entry(visual.get("visualContainerObjects"), "background"), theme.get("panels", {})
-    panel = panels[kind] if kind in panels else panels.get("*", theme["background"])
-    if not _covers(chrome, kind not in _SEE_THROUGH and panel is not None, "transparency"):
-        return False, None
-    colour = resolve(chrome["color"], theme) if "color" in chrome else panel or theme["background"]
-    return True, _blend_under(colour, chrome, under)
+                        return True, _blend_under(colour, fill, base)
+    return (True, base) if has_bg else (False, None)
 
 
 def page_fill(page: dict[str, Any]) -> Any:
@@ -640,17 +640,19 @@ def page_text(page: dict[str, Any], docs: dict[str, dict[str, Any]], theme: dict
         visual, box = doc.get("visual"), boxes[name]
         if not isinstance(visual, dict) or box is None:
             continue
-        drawn, behind = _surface(doc, theme, under=paper)
-        pictured = not drawn and unknown and _on_picture(page, theme)
+        under, under_pic = paper, unknown and _on_picture(page, theme)
+        cx, cy = box[0] + box[2] / 2, box[1] + box[3] / 2
+        for _, other in sorted((b[4], n) for n, b in boxes.items() if b and n != name and b[4] < box[4]
+                               and (n not in hidden or name in hidden)  # what is hidden together is shown together
+                               and b[0] <= cx <= b[0] + b[2] and b[1] <= cy <= b[1] + b[3] and 2 * _shared(b, box)
+                               >= box[2] * box[3]):  # a small button under the middle is not the background
+            covered, colour = _surface(docs[other], theme, under=under)
+            if covered:
+                under, under_pic = colour, unknown and docs[other]["visual"].get("visualType") == "image"
+        drawn, behind = _surface(doc, theme, under=under)
+        pictured = not drawn and under_pic
         if not drawn:
-            cx, cy, behind = box[0] + box[2] / 2, box[1] + box[3] / 2, paper
-            for _, other in sorted((b[4], n) for n, b in boxes.items() if b and n != name and b[4] < box[4]
-                                   and (n not in hidden or name in hidden)  # what is hidden together is shown together
-                                   and b[0] <= cx <= b[0] + b[2] and b[1] <= cy <= b[1] + b[3] and 2 * _shared(b, box)
-                                   >= box[2] * box[3]):  # a small button under the middle is not the background
-                covered, colour = _surface(docs[other], theme, under=paper)
-                if covered:
-                    behind, pictured = colour, unknown and docs[other]["visual"].get("visualType") == "image"
+            behind = under
         objects, chrome = visual.get("objects"), visual.get("visualContainerObjects")
 
         def pairs(holder: Any, root: str, group: str, text: str, back: str | None = None,
