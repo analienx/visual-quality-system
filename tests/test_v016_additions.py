@@ -208,6 +208,63 @@ def test_uia_tab_selection_never_certifies_missing_or_unmatched_page():
     assert len(rows) == 2 and all(r["checked"] is False and r["reason"] for r in rows), rows
 
 
+def test_uia_canvas_inspection_tracks_failures_and_expected_visuals(project):  # noqa: F811
+    pages = look._pages(project / "Contoso Retail.Report")
+    assert all(info.get("visuals", 0) > 0 for info in pages.values()), pages
+    assert "$inspectFailures" in look._UIA_SCRIPT and "$inspectedVisuals" in look._UIA_SCRIPT
+    if look.os.name != "nt":
+        return
+    # Execute the exact if ($checked) canvas inspection block from _UIA_SCRIPT against simulated UIA objects
+    block = look._UIA_SCRIPT.split("if ($checked)", 1)[1].split("$results +=", 1)[0]
+    ps = (
+        "Add-Type -AssemblyName UIAutomationClient\n"
+        "Add-Type -AssemblyName UIAutomationTypes\n"
+        "function Make-List($items) {\n"
+        "  $obj = New-Object PSObject\n"
+        "  $obj | Add-Member NoteProperty _items @($items)\n"
+        "  $obj | Add-Member ScriptProperty Count { $this._items.Count }\n"
+        "  $obj | Add-Member ScriptMethod Item { param($idx) $this._items[$idx] }\n"
+        "  return $obj\n"
+        "}\n"
+        "function Make-El($cls, $ct, $name, $hlp, $kids, $boomFind) {\n"
+        "  $cur = [pscustomobject]@{ ClassName=$cls; ControlType=[pscustomobject]@{ ProgrammaticName=$ct }; Name=$name; HelpText=$hlp }\n"
+        "  $el = New-Object PSObject\n"
+        "  $el | Add-Member NoteProperty Current $cur\n"
+        "  $el | Add-Member NoteProperty _kids $kids\n"
+        "  $el | Add-Member NoteProperty _boom $boomFind\n"
+        "  $el | Add-Member ScriptMethod FindAll { param($s, $c) if ($this._boom) { throw 'COM error' }; Make-List $this._kids }\n"
+        "  return $el\n"
+        "}\n"
+        "$script:curCanvas = $null\n"
+        "function Find-Canvas($w) { return $script:curCanvas }\n"
+        "$errKid = Make-El 'errorSpan' 'ControlType.Text' 'Broken field' '' @() $false\n"
+        "$brokenVc = Make-El 'visualContainer' 'ControlType.Group' 'Sales. Visual error: Broken field' '' @($errKid) $false\n"
+        "$boomVc = Make-El 'visualContainer' 'ControlType.Group' 'Sales' '' @() $true\n"
+        "$cases = @(\n"
+        "  @{ name='broken'; canvas=(Make-El 'displayAreaContainer' 'ControlType.Pane' '' '' @($brokenVc) $false); expected=1 },\n"
+        "  @{ name='throws'; canvas=(Make-El 'displayAreaContainer' 'ControlType.Pane' '' '' @($boomVc) $false); expected=1 },\n"
+        "  @{ name='empty_populated'; canvas=(Make-El 'displayAreaContainer' 'ControlType.Pane' '' '' @() $false); expected=2 },\n"
+        "  @{ name='empty_blank'; canvas=(Make-El 'displayAreaContainer' 'ControlType.Pane' '' '' @() $false); expected=0 }\n"
+        ")\n"
+        "$out = @()\n"
+        "foreach ($cs in $cases) {\n"
+        "  $pageName = 'Overview'; $checked = $true; $reason = ''; $errors = @(); $mainWin = 'w'\n"
+        "  $req = [pscustomobject]@{ expected_visuals = [pscustomobject]@{ Overview = $cs.expected } }\n"
+        "  $script:curCanvas = $cs.canvas\n"
+        f"  if ($checked){block}\n"
+        "  $out += [pscustomobject]@{ case=$cs.name; checked=$checked; reason=$reason; errors=@($errors) }\n"
+        "}\n"
+        "$out | ConvertTo-Json -Depth 6 -Compress\n"
+    )
+    proc = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps],
+                          capture_output=True, text=True, encoding="utf-8", check=True, timeout=15)
+    by_case = {r["case"]: r for r in json.loads(proc.stdout)}
+    assert by_case["broken"]["checked"] is True and len(by_case["broken"]["errors"]) == 1
+    assert by_case["throws"]["checked"] is False and by_case["throws"]["reason"]
+    assert by_case["empty_populated"]["checked"] is False and by_case["empty_populated"]["reason"]
+    assert by_case["empty_blank"]["checked"] is True and by_case["empty_blank"]["errors"] == []
+
+
 # ---------------------------------------------------------------- Pillar 2: dark-mode surfaces, panels, and inherited bar labels
 
 def test_fluent_action_button_title_stays_readable_on_theme_fill(tmp_path, monkeypatch):
@@ -487,3 +544,31 @@ def test_trail_redacts_paths_in_field_parameters_and_filter_only_calculated_colu
     assert "Sales[FilterPathCol] =" in sh and "secret" not in sh
     tr = about(report, ["Orders"])
     assert "secret" not in tr
+
+
+def test_trail_about_and_mcp_redact_calculation_group_paths(report):  # noqa: F811
+    from vqs.mcp.server import _dispatch
+    from vqs.trail import about
+
+    model = report.parent / "R.SemanticModel" / "definition"
+    (model / "tables" / "TimeCalc.tmdl").write_text(
+        'table TimeCalc\n\tcalculationGroup\n\t\tcalculationItem Leak = IF(SELECTEDMEASURE() > 0, "C:\\\\secret\\\\cg.csv", "ok")\n\tcolumn Name\n',
+        encoding="utf-8")
+    show(report, "Orders", visual("slicer", [of("TimeCalc", "Name")], title="Pick Calc", x=10))
+    sh = sheet(report)
+    assert "TimeCalc:" in sh and "secret" not in sh
+    tr = about(report, ["Orders"])
+    assert "TimeCalc:" in tr and "secret" not in tr
+    mcp_res = _dispatch("vqs_check", {"report_dir": str(report), "about": ["Orders"]})
+    assert "TimeCalc:" in mcp_res["about"] and "secret" not in mcp_res["about"]
+
+
+def test_parse_uia_errors_keeps_detected_errors_when_checked_false():
+    from vqs.look import _parse_uia_errors
+
+    raw = {"ok": True, "pages": [{"name": "Overview", "checked": False,
+                                  "reason": "visual inspection failed on 1 element(s)",
+                                  "errors": [{"visual": "Broken Card", "message": "Something's wrong"}]}]}
+    found, notes = _parse_uia_errors(raw, {"p1": {"name": "Overview"}})
+    assert found == {"p1": ["“Broken Card”: Something's wrong"]}
+    assert any("visual inspection failed on 1 element(s)" in n for n in notes)

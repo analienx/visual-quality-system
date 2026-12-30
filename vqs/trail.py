@@ -574,7 +574,7 @@ def _origins(view: Any, graph: _Graph, used: list[str], tables: set[str], throug
     if steps := [n for n in through if n not in below["measure"]]:
         lines += ["", "FORMULAS THAT USE IT", *(formula(n, 700) for n in steps[:15]), *([f"  and {len(steps) - 15} more"] if len(steps) > 15 else [])]
     if below["function"]:
-        lines += ["", "FUNCTIONS THEY CALL", *(f"  {n} = {sheets._one_line(model['functions'][n])[:_LONG]}" for n in below["function"])]
+        lines += ["", "FUNCTIONS THEY CALL", *(f"  {n} = {_private(sheets._one_line(model['functions'][n]), _LONG)}" for n in below["function"])]
     columns: dict[str, set[str]] = defaultdict(set)
     for one in all_["column"]:
         table, column = one.split("\0")
@@ -585,7 +585,7 @@ def _origins(view: Any, graph: _Graph, used: list[str], tables: set[str], throug
     if groups:
         lines += ["", "CALCULATION GROUPS (each can change every formula)"]
     for t, found in groups.items():
-        items = [f"{n} = {dax if len(dax := sheets._one_line(d)) <= 300 else dax[:300] + ' ...'}" for n, d in model["tables"][t]["items"].items()]
+        items = [f"{n} = {_private(sheets._one_line(d), 300)}" for n, d in model["tables"][t]["items"].items()]
         uses = [name for kind, name in found if kind == "measure"]
         lines.append(f"  {t}: {'; '.join(items[:12])}" + (f"; and {len(items) - 12} more" if len(items) > 12 else "")
                      + (f"; formulas they use: {', '.join(uses[:40])}" + (f" and {len(uses) - 40} more" if len(uses) > 40 else "") if uses else ""))

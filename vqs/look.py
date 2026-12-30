@@ -126,88 +126,124 @@ foreach ($pageName in @($req.pages)) {
             $checked = $false
             $reason = "report canvas disappeared after switching page"
         } else {
-            $desc = $c.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
-            for ($j = 0; $j -lt $desc.Count; $j++) {
-                $vc = $desc.Item($j)
-                try {
-                    $vcls = [string]$vc.Current.ClassName
+            $inspectedVisuals = 0
+            $inspectFailures = 0
+            $desc = $null
+            try {
+                $desc = $c.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+            } catch {
+                $inspectFailures += 1
+            }
+            if ($null -ne $desc) {
+                for ($j = 0; $j -lt $desc.Count; $j++) {
+                    $vc = $null
+                    $vcls = ""
+                    try {
+                        $vc = $desc.Item($j)
+                        $vcls = [string]$vc.Current.ClassName
+                    } catch {
+                        $inspectFailures += 1
+                        continue
+                    }
                     if ($vcls -notlike "*visualContainer*" -or $vcls -like "*visualContainerHost*") { continue }
-                    $vname = [string]$vc.Current.Name
-                    $kids = $vc.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
-                    $hasErr = ($vname -match "(?i)visual error:")
-                    $title = ""
-                    $errSpanEls = @()
-                    $errBoxEls = @()
-                    $texts = @()
-                    for ($k = 0; $k -lt $kids.Count; $k++) {
-                        $kd = $kids.Item($k)
-                        try {
-                            $kcls = [string]$kd.Current.ClassName
-                            $kct  = [string]$kd.Current.ControlType.ProgrammaticName
-                            $knm  = ([string]$kd.Current.Name).Trim()
-                            $khlp = ([string]$kd.Current.HelpText).Trim()
-                            if ($kcls -match "(?i)\b(?:errorSpan|visualError)\b") {
-                                $hasErr = $true
-                                $errSpanEls += $kd
-                            } elseif ($kcls -match "(?i)\b(?:errorSeeMore|errorContainer)\b") {
-                                $hasErr = $true
-                                $errBoxEls += $kd
-                            }
-                            if (-not $title -and $kcls -like "*visualTitle*") {
-                                if ($khlp) { $title = $khlp } elseif ($knm) { $title = $knm }
-                            }
-                            if ($kct -eq "ControlType.Text" -and $knm -and $kcls -notmatch "(?i)(?:visualTitle|subTitle)") {
-                                if ($knm -notmatch "^[\uE000-\uF8FF]+$" -and $knm -ne "Visuals are loading...") {
-                                    $texts += $knm
-                                }
-                            }
-                        } catch {}
-                    }
-                    if ($hasErr) {
-                        if (-not $title -and $vname -match "^(.*?)\s*\.?\s*(?i:visual error:)") {
-                            $title = $Matches[1].Trim()
-                        }
-                        $skipTexts = @("See details", "Fix this", "Fix References", "Visuals are loading...")
-                        $errEls = @($errSpanEls) + @($errBoxEls)
-                        $errTexts = @()
-                        foreach ($ee in $errEls) {
+                    $inspectedVisuals += 1
+                    try {
+                        $vname = [string]$vc.Current.Name
+                        $kids = $vc.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+                        $hasErr = ($vname -match "(?i)visual error:")
+                        $title = ""
+                        $errSpanEls = @()
+                        $errBoxEls = @()
+                        $texts = @()
+                        for ($k = 0; $k -lt $kids.Count; $k++) {
+                            $kd = $kids.Item($k)
                             try {
-                                $ecls = [string]$ee.Current.ClassName
-                                $ect  = [string]$ee.Current.ControlType.ProgrammaticName
-                                $enm  = ([string]$ee.Current.Name).Trim()
-                                if ($ect -eq "ControlType.Text" -and $enm -and $ecls -notmatch "(?i)(?:visualTitle|subTitle)" -and $enm -ne $title -and $enm -notin $skipTexts -and $enm -notmatch "^[\uE000-\uF8FF]+$") {
-                                    $errTexts += $enm
+                                $kcls = [string]$kd.Current.ClassName
+                                $kct  = [string]$kd.Current.ControlType.ProgrammaticName
+                                $knm  = ([string]$kd.Current.Name).Trim()
+                                $khlp = ([string]$kd.Current.HelpText).Trim()
+                                if ($kcls -match "(?i)\b(?:errorSpan|visualError)\b") {
+                                    $hasErr = $true
+                                    $errSpanEls += $kd
+                                } elseif ($kcls -match "(?i)\b(?:errorSeeMore|errorContainer)\b") {
+                                    $hasErr = $true
+                                    $errBoxEls += $kd
                                 }
-                                $eKids = $ee.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
-                                for ($m = 0; $m -lt $eKids.Count; $m++) {
-                                    $ek = $eKids.Item($m)
-                                    try {
-                                        $ekcls = [string]$ek.Current.ClassName
-                                        $ekct  = [string]$ek.Current.ControlType.ProgrammaticName
-                                        $ekn   = ([string]$ek.Current.Name).Trim()
-                                        if ($ekct -eq "ControlType.Text" -and $ekn -and $ekcls -notmatch "(?i)(?:visualTitle|subTitle)" -and $ekn -ne $title -and $ekn -notin $skipTexts -and $ekn -notmatch "^[\uE000-\uF8FF]+$") {
-                                            $errTexts += $ekn
-                                        }
-                                    } catch {}
+                                if (-not $title -and $kcls -like "*visualTitle*") {
+                                    if ($khlp) { $title = $khlp } elseif ($knm) { $title = $knm }
                                 }
-                            } catch {}
-                        }
-                        $msg = ""
-                        foreach ($t in $errTexts) { $msg = $t; break }
-                        if (-not $msg -and $vname -match "(?i)visual error:\s*(.+)$") {
-                            $msg = $Matches[1].Trim()
-                        }
-                        if (-not $msg) {
-                            foreach ($t in $texts) {
-                                if ($t -ne $title -and $t -notin $skipTexts) {
-                                    $msg = $t; break
+                                if ($kct -eq "ControlType.Text" -and $knm -and $kcls -notmatch "(?i)(?:visualTitle|subTitle)") {
+                                    if ($knm -notmatch "^[\uE000-\uF8FF]+$" -and $knm -ne "Visuals are loading...") {
+                                        $texts += $knm
+                                    }
                                 }
+                            } catch {
+                                $inspectFailures += 1
                             }
                         }
-                        if (-not $msg) { $msg = "visual error reported by Power BI Desktop" }
-                        $errors += [pscustomobject]@{ visual = $title; message = $msg }
+                        if ($hasErr) {
+                            if (-not $title -and $vname -match "^(.*?)\s*\.?\s*(?i:visual error:)") {
+                                $title = $Matches[1].Trim()
+                            }
+                            $skipTexts = @("See details", "Fix this", "Fix References", "Visuals are loading...")
+                            $errEls = @($errSpanEls) + @($errBoxEls)
+                            $errTexts = @()
+                            foreach ($ee in $errEls) {
+                                try {
+                                    $ecls = [string]$ee.Current.ClassName
+                                    $ect  = [string]$ee.Current.ControlType.ProgrammaticName
+                                    $enm  = ([string]$ee.Current.Name).Trim()
+                                    if ($ect -eq "ControlType.Text" -and $enm -and $ecls -notmatch "(?i)(?:visualTitle|subTitle)" -and $enm -ne $title -and $enm -notin $skipTexts -and $enm -notmatch "^[\uE000-\uF8FF]+$") {
+                                        $errTexts += $enm
+                                    }
+                                    $eKids = $ee.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+                                    for ($m = 0; $m -lt $eKids.Count; $m++) {
+                                        $ek = $eKids.Item($m)
+                                        try {
+                                            $ekcls = [string]$ek.Current.ClassName
+                                            $ekct  = [string]$ek.Current.ControlType.ProgrammaticName
+                                            $ekn   = ([string]$ek.Current.Name).Trim()
+                                            if ($ekct -eq "ControlType.Text" -and $ekn -and $ekcls -notmatch "(?i)(?:visualTitle|subTitle)" -and $ekn -ne $title -and $ekn -notin $skipTexts -and $ekn -notmatch "^[\uE000-\uF8FF]+$") {
+                                                $errTexts += $ekn
+                                            }
+                                        } catch {
+                                            $inspectFailures += 1
+                                        }
+                                    }
+                                } catch {
+                                    $inspectFailures += 1
+                                }
+                            }
+                            $msg = ""
+                            foreach ($t in $errTexts) { $msg = $t; break }
+                            if (-not $msg -and $vname -match "(?i)visual error:\s*(.+)$") {
+                                $msg = $Matches[1].Trim()
+                            }
+                            if (-not $msg) {
+                                foreach ($t in $texts) {
+                                    if ($t -ne $title -and $t -notin $skipTexts) {
+                                        $msg = $t; break
+                                    }
+                                }
+                            }
+                            if (-not $msg) { $msg = "visual error reported by Power BI Desktop" }
+                            $errors += [pscustomobject]@{ visual = $title; message = $msg }
+                        }
+                    } catch {
+                        $inspectFailures += 1
                     }
-                } catch {}
+                }
+            }
+            $expectCount = 1
+            if ($null -ne $req.expected_visuals -and $req.expected_visuals.PSObject.Properties.Name -contains $pageName) {
+                $expectCount = [int]$req.expected_visuals.$pageName
+            }
+            if ($inspectFailures -gt 0) {
+                $checked = $false
+                $reason = "visual inspection failed on $inspectFailures element(s)"
+            } elseif ($expectCount -gt 0 -and $inspectedVisuals -eq 0) {
+                $checked = $false
+                $reason = "no visuals were exposed to UI Automation on this page"
             }
         }
     }
@@ -217,8 +253,36 @@ foreach ($pageName in @($req.pages)) {
 '''
 
 
+def _visible_visual_count(page_dir: Path) -> int:
+    """Count visible non-group visuals on a page so UIA can detect an empty accessibility tree."""
+    visuals_root = page_dir / "visuals"
+    if not visuals_root.is_dir():
+        return 0
+    docs: dict[str, dict[str, Any]] = {}
+    for vf in visuals_root.glob("*/visual.json"):
+        try:
+            doc = json.loads(vf.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            return 1
+        if isinstance(doc, dict):
+            docs[str(doc.get("name") or vf.parent.name)] = doc
+
+    def hidden(doc: dict[str, Any]) -> bool:
+        cur: dict[str, Any] | None = doc
+        for _ in range(20):
+            if not isinstance(cur, dict):
+                return False
+            if cur.get("isHidden") is True:
+                return True
+            parent = cur.get("parentGroupName")
+            cur = docs.get(parent) if isinstance(parent, str) else None
+        return False
+
+    return sum(1 for d in docs.values() if isinstance(d.get("visual"), dict) and not hidden(d))
+
+
 def _pages(report: Path) -> dict[str, dict[str, Any]]:
-    """Visible pages in report order: {id: {name, canvas}}; hidden ones are left out."""
+    """Visible pages in report order: {id: {name, canvas, visuals}}; hidden ones are left out."""
     root, found = report / "definition" / "pages", {}
     try:
         order = json.loads((root / "pages.json").read_text(encoding="utf-8-sig")).get("pageOrder") or []
@@ -230,7 +294,8 @@ def _pages(report: Path) -> dict[str, dict[str, Any]]:
         if not isinstance(doc, dict):
             raise ValueError(f"malformed page.json: {page}")  # noqa: TRY004
         if doc.get("visibility") != "HiddenInViewMode":
-            found[page] = {"name": str(doc.get("displayName") or page), "canvas": (doc.get("width"), doc.get("height"))}
+            found[page] = {"name": str(doc.get("displayName") or page), "canvas": (doc.get("width"), doc.get("height")),
+                           "visuals": _visible_visual_count(files[page].parent)}
     return found
 
 
@@ -452,11 +517,13 @@ def _parse_uia_errors(raw: Any, pages: dict[str, dict[str, Any]]) -> tuple[dict[
         formatted: list[str] = []
         bad_entry = False
         for entry in matched:
-            if entry.get("checked") is not True:
+            checked = entry.get("checked") is True
+            if not checked:
                 reason = str(entry.get("reason") or "page was not inspected").strip()[:200]
                 notes.append(f"{name}: visual error check did not inspect this page ({reason})")
-                continue
             raw_errors = entry.get("errors")
+            if raw_errors is None and not checked:
+                continue
             if not isinstance(raw_errors, list):
                 notes.append(f"{name}: visual error check returned malformed error list")
                 continue
@@ -491,8 +558,11 @@ def _uia_visual_errors(pid: int, pages: dict[str, dict[str, Any]], timeout: int 
     timeout = _uia_timeout(pages) if timeout is None else timeout
     with tempfile.TemporaryDirectory(prefix="vqs-uia-", ignore_cleanup_errors=True) as tmp:
         req = Path(tmp) / "req.json"
-        req.write_text(json.dumps({"pid": pid, "pages": [str(info["name"]) for info in pages.values()]},
-                                  ensure_ascii=False), encoding="utf-8")
+        req.write_text(json.dumps({
+            "pid": pid,
+            "pages": [str(info["name"]) for info in pages.values()],
+            "expected_visuals": {str(info["name"]): int(info.get("visuals", 1)) for info in pages.values()},
+        }, ensure_ascii=False), encoding="utf-8")
         try:
             proc = subprocess.run(
                 ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", _UIA_SCRIPT],
