@@ -638,11 +638,12 @@ def behind_pages(view: Any, model_dir: str | Path | None, project: Path, most: i
         if entry["items"]:
             facts = []
         elif entry["how"] == "calculated":
-            choices = re.findall(r"""\(\s*"((?:[^"]|"")*)"\s*,\s*(?i:NAMEOF)\s*\(\s*(.+?)\s*\)\s*,""", entry["text"])
+            safe = _private(sheets._one_line(entry["text"]), limit=None)
+            choices = re.findall(r"""\(\s*"((?:[^"]|"")*)"\s*,\s*(?i:NAMEOF)\s*\(\s*(.+?)\s*\)\s*,""", safe)
             if choices:
                 facts = ["choice of fields: " + ", ".join(f"{label} → {field}" for label, field in choices[:12])]
-            elif entry["text"]:
-                facts = [f"calculated table: {_private(sheets._one_line(entry['text']))}"]
+            elif safe:
+                facts = [f"calculated table: {_private(safe, 260)}"]
             else:
                 facts = []
         elif not queries or entry["how"] in ("entity", "directLake"):
@@ -664,7 +665,7 @@ def behind_pages(view: Any, model_dir: str | Path | None, project: Path, most: i
     if groups := sorted(t for t, e in model["tables"].items() if e["items"]):
         lines.append(f"CALCULATION GROUPS (each can change every formula): {', '.join(groups[:10])}")
         for t in groups[:6]:
-            items = [f"{n} = {sheets._one_line(d)[:180]}" for n, d in list(model["tables"][t]["items"].items())[:8]]
+            items = [f"{n} = {_private(sheets._one_line(d), 180)}" for n, d in list(model["tables"][t]["items"].items())[:8]]
             if items:
                 lines.append(f"  {t}: {'; '.join(items)}")
     if roles := sorted(model["roles"].keys() | model["unseen"].keys()):
@@ -716,7 +717,7 @@ def used_calculated_columns(view: Any, model_dir: str | Path | None, project: Pa
     for item in all_cols[:most]:
         table, col = item.split("\0", 1)
         if dax := model["tables"].get(table, {}).get("columns", {}).get(col):
-            out.append(f"  {table}[{col}] = {sheets._one_line(dax)[:500]}")
+            out.append(f"  {table}[{col}] = {_private(sheets._one_line(dax), 500)}")
     if len(all_cols) > most:
         out.append(f"  and {len(all_cols) - most} more calculated columns")
     return out
@@ -726,9 +727,10 @@ def _told(model: dict[str, Any], table: str, columns: set[str]) -> str:
     entry = model["tables"][table]
     text, parts = entry["text"], []
     if entry["how"] == "calculated":
-        choices = re.findall(r"""\(\s*"((?:[^"]|"")*)"\s*,\s*(?i:NAMEOF)\s*\(\s*(.+?)\s*\)\s*,""", text)
+        safe = _private(sheets._one_line(text), limit=None)
+        choices = re.findall(r"""\(\s*"((?:[^"]|"")*)"\s*,\s*(?i:NAMEOF)\s*\(\s*(.+?)\s*\)\s*,""", safe)
         parts.append("a choice of fields: " + ", ".join(f"{label} → {field}" for label, field in choices[:30]) if choices
-                     else f"made by a formula: {sheets._one_line(text)[:700]}")
+                     else f"made by a formula: {_private(safe, 700)}")
     elif entry["how"] in ("entity", "directLake"):
         parts.append("read directly from a lakehouse or warehouse")
     elif text:
@@ -739,7 +741,7 @@ def _told(model: dict[str, Any], table: str, columns: set[str]) -> str:
         if "Value.NativeQuery" in text or re.search(r"\[\s*Query\s*=", text):
             parts.append("by a handwritten database query, which may leave rows out")
         parts += _left_out(queries)
-    parts += [f"column {c} = {sheets._one_line(entry['columns'][c])[:700]}" for c in sorted(columns)]
+    parts += [f"column {c} = {_private(sheets._one_line(entry['columns'][c]), 700)}" for c in sorted(columns)]
     return "; ".join(parts) or "no source found"
 
 
@@ -789,10 +791,10 @@ def _kept_rows(query: str) -> list[str]:
     return list(dict.fromkeys(out))
 
 
-def _private(text: str) -> str:
+def _private(text: str, limit: int | None = 200) -> str:
     """Without texts that look like an address, a path or a person's e-mail; a long one is cut."""
     text = re.sub(r'"(?:[^"]|"")*"', lambda m: '"..."' if re.search(r'\\|@|//|"/|/.*/|\w\.[A-Za-z]{2,}|\d\.\d+\.\d', m[0]) else m[0], text)
-    return text if len(text) <= 200 else text[:200] + " ..."
+    return text if limit is None or len(text) <= limit else text[:limit] + " ..."
 
 
 def _links(graph: _Graph, tables: set[str], base: set[str]) -> list[str]:

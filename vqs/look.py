@@ -114,8 +114,8 @@ foreach ($pageName in @($req.pages)) {
         } catch {
             $reason = "could not select page tab"
         }
-    } elseif ($tabElements.Count -le 1) {
-        $checked = $true
+    } elseif ($tabElements.Count -eq 0) {
+        $reason = "page tabs were not exposed to UI Automation"
     } else {
         $reason = "page tab not found in Desktop"
     }
@@ -419,46 +419,66 @@ def _wait_loaded(port: LocalBridgePort, pid: int, pbip: Path) -> None:
 
 
 def _parse_uia_errors(raw: Any, pages: dict[str, dict[str, Any]]) -> tuple[dict[str, list[str]], list[str]]:
-    """Validate and format UI Automation visual error results; malformed shapes never crash."""
+    """Validate and format UI Automation visual error results; malformed shapes never crash or silently pass."""
     if not isinstance(raw, dict):
         return {}, ["visual error check returned malformed data"]
     if raw.get("ok") is False:
         reason = str(raw.get("reason") or "unknown error").strip()[:200]
         return {}, [f"visual error check did not run: {reason}"]
+    if raw.get("ok") is not True:
+        return {}, ["visual error check returned malformed status"]
     entries = raw.get("pages")
     if not isinstance(entries, list):
         return {}, ["visual error check returned malformed page list"]
-    by_name: dict[str, dict[str, Any]] = {}
-    for entry in entries:
-        if isinstance(entry, dict) and isinstance(entry.get("name"), str):
-            by_name[entry["name"]] = entry
-    found: dict[str, list[str]] = {}
+    by_name: dict[str, list[dict[str, Any]]] = {}
     notes: list[str] = []
+    malformed_page = False
+    for entry in entries:
+        if not isinstance(entry, dict) or not isinstance(entry.get("name"), str) or not entry["name"]:
+            malformed_page = True
+            continue
+        by_name.setdefault(entry["name"], []).append(entry)
+    if malformed_page:
+        notes.append("visual error check returned malformed page entry")
+    found: dict[str, list[str]] = {}
     for page_id, info in pages.items():
         name = str(info["name"])
-        entry = by_name.get(name)
-        if entry is None:
+        matched = by_name.get(name)
+        if not matched:
             notes.append(f"{name}: visual error check did not return a result")
             continue
-        if entry.get("checked") is not True:
-            reason = str(entry.get("reason") or "page was not inspected").strip()[:200]
-            notes.append(f"{name}: visual error check did not inspect this page ({reason})")
-            continue
-        raw_errors = entry.get("errors")
-        if not isinstance(raw_errors, list):
-            notes.append(f"{name}: visual error check returned malformed error list")
-            continue
+        if len(matched) > 1:
+            notes.append(f"{name}: visual error check returned duplicate page results")
         formatted: list[str] = []
-        for item in raw_errors:
-            if not isinstance(item, dict):
+        bad_entry = False
+        for entry in matched:
+            if entry.get("checked") is not True:
+                reason = str(entry.get("reason") or "page was not inspected").strip()[:200]
+                notes.append(f"{name}: visual error check did not inspect this page ({reason})")
                 continue
-            visual = str(item.get("visual") or "").strip()
-            message = str(item.get("message") or "").strip()
-            if not message and not visual:
+            raw_errors = entry.get("errors")
+            if not isinstance(raw_errors, list):
+                notes.append(f"{name}: visual error check returned malformed error list")
                 continue
-            text = f"“{visual}”: {message or 'visual error'}" if visual else message
-            if text not in formatted:
-                formatted.append(text)
+            for item in raw_errors:
+                if not isinstance(item, dict):
+                    bad_entry = True
+                    continue
+                raw_visual, raw_message = item.get("visual"), item.get("message")
+                if (raw_visual is not None and not isinstance(raw_visual, str)) or (
+                        raw_message is not None and not isinstance(raw_message, str)):
+                    bad_entry = True
+                    continue
+                visual = (raw_visual or "").strip()
+                message = (raw_message or "").strip()
+                if not message and not visual:
+                    bad_entry = True
+                    continue
+                text = f"“{visual}”: {message or 'visual error'}" if visual else message
+                if text not in formatted:
+                    formatted.append(text)
+        if bad_entry:
+            notes.append(f"{name}: visual error check returned malformed error entry")
         if formatted:
             found[page_id] = formatted
     return found, notes

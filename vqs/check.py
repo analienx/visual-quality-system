@@ -785,34 +785,56 @@ guess unseen data values. Put what needs the numbers or the author's answer in a
 If you can open the report's files, also read full .tmdl queries and definitions for any truncated or suspicious logic."""
 
 
+def _trim_lines(chunk: str, budget: int) -> str:
+    if budget <= 0:
+        return ""
+    if len(chunk) <= budget:
+        return chunk
+    trimmed = chunk[:budget]
+    return trimmed.rsplit("\n", 1)[0] if "\n" in trimmed else trimmed
+
+
 def _fit_limit(text: str, limit: int) -> str:
-    """Keep confirmed findings, model queries/relationships and formulas when trimming a large sheet to `limit`."""
+    """Keep confirmed findings, model queries/relationships, formulas and calculated columns within `limit`."""
     tail_idx = next((idx for marker in ("\n\nFORMULAS\n", "\n\nCALCULATED COLUMNS\n") if (idx := text.find(marker)) >= 0), -1)
-    page_idx = text.find("\n\nPAGE ")
-    if tail_idx < 0 or page_idx < 0 or page_idx > tail_idx or limit < 400:
-        return text[:limit].rsplit("\n", 1)[0] + "\n(CUT HERE: the report is larger. All of it: vqs check REPORT --ask. Say which pages you did not see.)"
+    page_idx = 0 if text.startswith("PAGE ") else text.find("\n\nPAGE ")
+    reserve = 190
+    budget = max(0, limit - reserve)
+    if tail_idx < 0 or page_idx < 0 or page_idx > tail_idx or budget < 200:
+        marker = "\n(CUT HERE: the report is larger. All of it: vqs check REPORT --ask. Say which pages you did not see.)"
+        return _trim_lines(text, max(0, limit - len(marker))) + marker
     head, pages_chunk, tail = text[:page_idx], text[page_idx:tail_idx], text[tail_idx:]
-    if len(head) > int(limit * 0.55):
-        head = head[:int(limit * 0.55)].rsplit("\n", 1)[0]
-    tail_budget = max(0, min(len(tail), limit - len(head)))
-    # Preserve formulas/calculated columns alongside at least some page context when possible.
-    if len(head) + len(pages_chunk) + len(tail) > limit and len(tail) > max(int(limit * 0.4), limit - len(head) - min(len(pages_chunk), int(limit * 0.25))):
-        tail_budget = min(len(tail), max(int(limit * 0.35), limit - len(head) - min(len(pages_chunk), int(limit * 0.2))))
-    kept_tail = tail if tail_budget >= len(tail) else tail[:tail_budget].rsplit("\n", 1)[0]
-    pages_budget = max(0, limit - len(head) - len(kept_tail))
-    kept_pages = pages_chunk if pages_budget >= len(pages_chunk) else pages_chunk[:pages_budget].rsplit("\n", 1)[0]
+    calc_idx = tail.find("\n\nCALCULATED COLUMNS\n")
+    if tail.startswith("\n\nCALCULATED COLUMNS\n"):
+        formulas_chunk, calc_chunk = "", tail
+    elif calc_idx >= 0:
+        formulas_chunk, calc_chunk = tail[:calc_idx], tail[calc_idx:]
+    else:
+        formulas_chunk, calc_chunk = tail, ""
+    kept_head = _trim_lines(head, int(budget * 0.55)) if len(head) > int(budget * 0.55) else head
+    rem = max(0, budget - len(kept_head))
+    min_pages = min(len(pages_chunk), int(budget * 0.25))
+    tail_budget = min(rem, len(tail), max(int(budget * 0.4), rem - min_pages))
+    calc_budget = min(len(calc_chunk), max(int(tail_budget * 0.3), tail_budget - len(formulas_chunk)))
+    kept_calc = _trim_lines(calc_chunk, calc_budget)
+    formulas_budget = max(0, tail_budget - len(kept_calc))
+    kept_formulas = _trim_lines(formulas_chunk, formulas_budget)
+    pages_budget = max(0, budget - len(kept_head) - len(kept_formulas) - len(kept_calc))
+    kept_pages = _trim_lines(pages_chunk, pages_budget)
     dropped_pages = [ln[5:].strip() for ln in pages_chunk[len(kept_pages):].splitlines() if ln.startswith("PAGE ")]
     notes = []
     if dropped_pages:
         sample = ", ".join(dropped_pages[:4]) + (f" (+{len(dropped_pages) - 4} more)" if len(dropped_pages) > 4 else "")
         notes.append(f"pages omitted: {sample}")
-    if len(kept_tail) < len(tail):
+    if len(kept_formulas) < len(formulas_chunk):
         notes.append("some formulas omitted")
+    if len(kept_calc) < len(calc_chunk):
+        notes.append("some calculated columns omitted")
     detail = "; ".join(notes) if notes else "truncated"
     marker = f"\n(CUT HERE: {detail}. All of it: vqs check REPORT --ask. Say which parts you did not see.)"
-    if len(marker) > 190:
-        marker = marker[:185] + "...)"
-    return f"{head}{kept_pages}{kept_tail}{marker}"
+    if len(marker) > reserve:
+        marker = marker[:reserve - 4] + "...)"
+    return f"{kept_head}{kept_pages}{kept_formulas}{kept_calc}{marker}"
 
 
 def question(report: str | Path, limit: int | None = None, findings: list[dict[str, Any]] | None = None) -> str:
@@ -832,8 +854,13 @@ def question(report: str | Path, limit: int | None = None, findings: list[dict[s
             "1. Every item under CONFIRMED STATIC FINDINGS below (include them unless text on that page already explains them).",
             "1. CONFIRMED STATIC FINDINGS: none reported by static rules; inspect all model, filter and visual details below.",
         )
-    if limit and len(text) > limit:
-        text = _fit_limit(text, limit)
+    if limit:
+        if limit > len(prompt) + 400:
+            body_limit = limit - len(prompt) - 2
+            if len(text) > body_limit:
+                text = _fit_limit(text, body_limit)
+        elif len(text) > limit:
+            text = _fit_limit(text, limit)
     return f"{prompt}\n\n{text}"
 
 

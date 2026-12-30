@@ -100,13 +100,46 @@ def test_parse_uia_errors_malformed_and_unchecked_inputs(raw, expect_note):
     assert found == {} and any(expect_note in n for n in notes), notes
 
 
-def test_parse_uia_errors_formats_untitled_and_ignores_junk_entries():
+def test_parse_uia_errors_formats_untitled_and_flags_malformed_entries():
     raw = {"ok": True, "pages": [{"name": "Overview", "checked": True, "errors": [
         123, {"visual": "", "message": ""}, {"visual": "", "message": "Can't display this visual"},
         {"visual": "KPI", "message": ""},
     ]}]}
     found, notes = look._parse_uia_errors(raw, {"p1": {"name": "Overview"}})
-    assert notes == [] and found == {"p1": ["Can't display this visual", "“KPI”: visual error"]}
+    assert found == {"p1": ["Can't display this visual", "“KPI”: visual error"]}
+    assert any("malformed error entry" in n for n in notes), notes
+
+
+@pytest.mark.parametrize("payload, expect_note", [
+    ({"ok": "yes", "pages": [{"name": "Overview", "checked": True, "errors": []}]}, "malformed status"),
+    ({"pages": [{"name": "Overview", "checked": True, "errors": []}]}, "malformed status"),
+    ({"ok": True, "pages": [123, {"name": "Overview", "checked": True, "errors": []}]}, "malformed page entry"),
+    ({"ok": True, "pages": [{"name": "Overview", "checked": True, "errors": [123]}]}, "malformed error entry"),
+    ({"ok": True, "pages": [{"name": "Overview", "checked": True, "errors": [{"visual": "", "message": ""}]}]}, "malformed error entry"),
+    ({"ok": True, "pages": [{"name": "Overview", "checked": True, "errors": [{"visual": 5, "message": None}]}]}, "malformed error entry"),
+    ({"ok": True, "pages": [
+        {"name": "Overview", "checked": True, "errors": [{"visual": "A", "message": "Broken"}]},
+        {"name": "Overview", "checked": True, "errors": []},
+    ]}, "duplicate page results"),
+])
+def test_parse_uia_errors_rejects_malformed_status_duplicates_and_bad_error_items(payload, expect_note):
+    found, notes = look._parse_uia_errors(payload, {"p1": {"name": "Overview"}})
+    assert any(expect_note in n for n in notes), (found, notes)
+    if expect_note == "duplicate page results":
+        assert found == {"p1": ["“A”: Broken"]}
+
+
+def test_look_fails_closed_on_malformed_uia_status_and_duplicate_pages(project, tmp_path, closed):  # noqa: F811
+    for tag, payload in (
+        ("bad_ok", {"ok": "yes", "pages": [{"name": "Executive overview", "checked": True, "errors": []}]}),
+        ("bad_err", {"ok": True, "pages": [{"name": "Executive overview", "checked": True, "errors": [123]}]}),
+        ("dup_page", {"ok": True, "pages": [
+            {"name": "Executive overview", "checked": True, "errors": [{"visual": "Sales", "message": "Broken"}]},
+            {"name": "Executive overview", "checked": True, "errors": []},
+        ]}),
+    ):
+        res = look.look(project, None, tmp_path / tag, ["Executive overview"], port=UIAFakeDesktop([payload]))
+        assert res["verdict"] == "needs_review", (tag, res)
 
 
 def test_uia_visual_errors_handles_timeout_failure_and_bad_json(monkeypatch):
@@ -147,10 +180,32 @@ def test_look_fails_closed_when_uia_check_cannot_verify_pages(project, tmp_path,
 def test_uia_script_prefers_error_overlay_and_ignores_subtitles():
     script = look._UIA_SCRIPT
     assert "visualTitle|subTitle" in script
+    assert "$tabElements.Count -le 1" not in script
     extract_block = script.split("if ($hasErr)", 1)[1]
     assert "$errEls" in extract_block
     assert extract_block.index("foreach ($t in $errTexts)") < extract_block.index(r"visual error:\s*(.+)$")
     assert extract_block.index(r"visual error:\s*(.+)$") < extract_block.index("foreach ($t in $texts)")
+
+
+def test_uia_tab_selection_never_certifies_missing_or_unmatched_page():
+    if look.os.name != "nt":
+        pytest.skip("PowerShell check runs on Windows")
+    # Extract exact tab-matching if/elseif/else branch from _UIA_SCRIPT and execute with 0 tabs & 1 unmatched tab
+    marker = "if ($tabElements.ContainsKey($pageName))"
+    branch = look._UIA_SCRIPT.split(marker, 1)[1].split("if ($checked)", 1)[0]
+    ps = (
+        "$out = @()\n"
+        "foreach ($case in @(@{tabs=@{}; page='Overview'}, @{tabs=@{'Other'='x'}; page='Overview'})) {\n"
+        "  $tabElements = $case.tabs; $pageName = $case.page; $checked = $false; $reason = ''\n"
+        f"  {marker}{branch}\n"
+        "  $out += [pscustomobject]@{ checked = $checked; reason = $reason }\n"
+        "}\n"
+        "$out | ConvertTo-Json -Compress\n"
+    )
+    proc = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps],
+                          capture_output=True, text=True, encoding="utf-8", check=True, timeout=15)
+    rows = json.loads(proc.stdout)
+    assert len(rows) == 2 and all(r["checked"] is False and r["reason"] for r in rows), rows
 
 
 # ---------------------------------------------------------------- Pillar 2: dark-mode surfaces, panels, and inherited bar labels
@@ -367,11 +422,68 @@ def test_action_button_unset_title_repaired_and_line_basic_shape_not_surface(tmp
     }}
     line_basic = {"visual": {"objects": {"general": [{"properties": {"shapeType": _lit("'line'")}}],
                                          "line": [{"properties": {"lineColor": _fill("#DF0071")}}]}}}
+    filled_line_basic = {"visual": {"objects": {
+        "general": [{"properties": {"shapeType": _lit("'line'")}}],
+        "fill": [{"properties": {"fillColor": _fill("#112233")}, "selector": {"id": "default"}}],
+    }}}
+    filled_line_shape = {"visual": {"objects": {
+        "shape": [{"properties": {"tileShape": _lit("'line'")}}],
+        "fill": [{"properties": {"fillColor": _fill("#112233")}, "selector": {"id": "default"}}],
+    }}}
     rect_basic = {"visual": {"objects": {"general": [{"properties": {"shapeType": _lit("'rectangle'")}}]}}}
-    built = _page(tmp_path / "a", {}, ("btn", "actionButton", 0, btn), ("lineb", "basicShape", 1, line_basic), ("rectb", "basicShape", 2, rect_basic))
+    built = _page(tmp_path / "a", {}, ("btn", "actionButton", 0, btn), ("lineb", "basicShape", 1, line_basic),
+                  ("flineb", "basicShape", 2, filled_line_basic), ("flines", "shape", 3, filled_line_shape),
+                  ("rectb", "basicShape", 4, rect_basic))
     theme = colours.tokens(built)
     assert colours._surface(_doc(built, "lineb"), theme) == (False, None)
+    assert colours._surface(_doc(built, "flineb"), theme) == (False, None)
+    assert colours._surface(_doc(built, "flines"), theme) == (False, None)
     assert colours._surface(_doc(built, "rectb"), theme) == (True, theme["dataColors"][0])
     copy = _restyle(built, tmp_path / "out", monkeypatch, "--brand", "#B3141D,#14121F", mode="light")
     title_rows = [both for (_, name, path), both in colours.report_text(copy, unset=True).items() if name == "btn" and "title" in path]
     assert title_rows and all(contrast_ratio(*both) >= 4.5 for both in title_rows), title_rows
+
+
+def test_question_truncation_keeps_formulas_and_calc_cols_for_headerless_and_capped_reports(tmp_path, report):  # noqa: F811
+    from vqs.check import _fit_limit
+
+    # 1. Headerless single-page sheet (starts at index 0 with "PAGE ") retains FORMULAS when cut
+    headerless = "PAGE Only\n" + "".join(f"- card, title “Card {i}”; Y: Sales (measure)\n" for i in range(150)) + "\n\nFORMULAS\n  Sales = SUM(T[Amt])\n"
+    fitted = _fit_limit(headerless, 1200)
+    assert "FORMULAS\n  Sales = SUM(T[Amt])" in fitted and "CUT HERE" in fitted and len(fitted) <= 1200
+
+    # 2. Large sheet with both many FORMULAS and CALCULATED COLUMNS retains both sections within strict limit
+    many_formulas = "\n".join(f"  M{i} = SUM(T[C{i}]) + " + "1 + " * 40 + "0" for i in range(40))
+    many_calcs = "\n".join(f"  T[Calc{i}] = T[A] + {i}" for i in range(6))
+    big = "DATA QUERIES\n  T: keeps all rows\n\nPAGE P1\n" + ("- card, title “X”; Y: M0 (measure)\n" * 120) + f"\n\nFORMULAS\n{many_formulas}\n\nCALCULATED COLUMNS\n{many_calcs}"
+    fitted2 = _fit_limit(big, 3500)
+    assert "FORMULAS\n" in fitted2 and "CALCULATED COLUMNS\n" in fitted2 and "T[Calc0] = T[A] + 0" in fitted2
+    assert "CUT HERE" in fitted2 and len(fitted2) <= 3500
+
+    # 3. question(..., limit=6000) stays strictly <= 6000 total characters
+    show(report, "Orders", *(visual("card", [number("Orders")], title="Long card heading " * 20) for _ in range(40)))
+    q = question(report, limit=6000)
+    assert "CUT HERE" in q and len(q) <= 6000
+
+
+def test_trail_redacts_paths_in_field_parameters_and_filter_only_calculated_columns(report):  # noqa: F811
+    from vqs.trail import about
+
+    model = report.parent / "R.SemanticModel" / "definition"
+    # Field-parameter table whose label contains a Windows path
+    (model / "tables" / "Dates.tmdl").write_text(
+        'table Dates\n\tcolumn Day\n\n\tpartition Dates = calculated\n\t\tsource = {("C:\\\\secret\\\\param.csv", NAMEOF(\'Sales\'[Amount]), 0)}\n',
+        encoding="utf-8")
+    # Filter-only calculated column whose DAX contains a Windows path
+    add(report, '\n\tcolumn FilterPathCol = IF(Sales[Path] = "C:\\\\secret\\\\col.csv", 1, 0)\n', "tables/Sales.tmdl")
+    page_file = next(p for p in (report / "definition" / "pages").glob("*/page.json")
+                     if json.loads(p.read_text(encoding="utf-8")).get("displayName") == "Orders")
+    pdoc = json.loads(page_file.read_text(encoding="utf-8"))
+    pdoc["filterConfig"] = {"filters": [{"filter": {"Version": 2, "Where": []}, "field": {
+        "Column": {"Expression": {"SourceRef": {"Entity": "Sales"}}, "Property": "FilterPathCol"}}}]}
+    page_file.write_text(json.dumps(pdoc), encoding="utf-8")
+
+    sh = sheet(report)
+    assert "Sales[FilterPathCol] =" in sh and "secret" not in sh
+    tr = about(report, ["Orders"])
+    assert "secret" not in tr

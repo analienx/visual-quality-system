@@ -505,22 +505,25 @@ def _surface(doc: dict[str, Any], theme: dict[str, Any]) -> tuple[bool, str | No
     if kind == "image":
         return True, None
     if kind in ("shape", "basicShape", "actionButton"):
-        fill = _entry(visual.get("objects"), "fill")
-        if "fillColor" in fill and _covers(fill, True, "transparency"):
-            return True, resolve(fill["fillColor"], theme)
-        fills = theme.get("fills", {})
-        has_theme_fill = kind in fills or "*" in fills
-        theme_fill = fills[kind] if kind in fills else fills.get("*")
-        if kind == "actionButton":
-            if theme_fill is not None and _covers(fill, True, "transparency"):
-                return True, theme_fill
-        elif _literal(_entry(visual.get("objects"), "shape"), "tileShape") != "'line'" and (
-                kind != "basicShape" or _literal(_entry(visual.get("objects"), "general"), "shapeType") != "'line'"):
-            default_on = (theme_fill is not None) if has_theme_fill else True
-            if _covers(fill, default_on, "transparency"):
-                colour = theme_fill or (theme["dataColors"][0] if theme.get("dataColors") else None)
-                if colour:
-                    return True, colour
+        is_line = kind in ("shape", "basicShape") and (
+            _literal(_entry(visual.get("objects"), "shape"), "tileShape") == "'line'"
+            or (kind == "basicShape" and _literal(_entry(visual.get("objects"), "general"), "shapeType") == "'line'"))
+        if not is_line:
+            fill = _entry(visual.get("objects"), "fill")
+            if "fillColor" in fill and _covers(fill, True, "transparency"):
+                return True, resolve(fill["fillColor"], theme)
+            fills = theme.get("fills", {})
+            has_theme_fill = kind in fills or "*" in fills
+            theme_fill = fills[kind] if kind in fills else fills.get("*")
+            if kind == "actionButton":
+                if theme_fill is not None and _covers(fill, True, "transparency"):
+                    return True, theme_fill
+            else:
+                default_on = (theme_fill is not None) if has_theme_fill else True
+                if _covers(fill, default_on, "transparency"):
+                    colour = theme_fill or (theme["dataColors"][0] if theme.get("dataColors") else None)
+                    if colour:
+                        return True, colour
     chrome, panels = _entry(visual.get("visualContainerObjects"), "background"), theme.get("panels", {})
     panel = panels[kind] if kind in panels else panels.get("*", theme["background"])
     if not _covers(chrome, kind not in _SEE_THROUGH and panel is not None, "transparency"):
