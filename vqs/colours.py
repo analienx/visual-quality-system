@@ -496,7 +496,13 @@ def _shared(a: tuple, b: tuple) -> float:
     return max(0.0, min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0])) * max(0.0, min(a[1] + a[3], b[1] + b[3]) - max(a[1], b[1]))
 
 
-def _surface(doc: dict[str, Any], theme: dict[str, Any]) -> tuple[bool, str | None]:
+def _blend_under(colour: str | None, props: dict[str, Any], under: str | None) -> str | None:
+    if colour and under and 0 < (tr := _percent(props, "transparency")) < 100:
+        return mix(colour, under, tr / 100)
+    return colour
+
+
+def _surface(doc: dict[str, Any], theme: dict[str, Any], under: str | None = None) -> tuple[bool, str | None]:
     """(something opaque is drawn, its colour or None when unknown) for one visual."""
     visual = doc.get("visual")
     if not isinstance(visual, dict):
@@ -511,24 +517,25 @@ def _surface(doc: dict[str, Any], theme: dict[str, Any]) -> tuple[bool, str | No
         if not is_line:
             fill = _entry(visual.get("objects"), "fill")
             if "fillColor" in fill and _covers(fill, True, "transparency"):
-                return True, resolve(fill["fillColor"], theme)
+                return True, _blend_under(resolve(fill["fillColor"], theme), fill, under)
             fills = theme.get("fills", {})
             has_theme_fill = kind in fills or "*" in fills
             theme_fill = fills[kind] if kind in fills else fills.get("*")
             if kind == "actionButton":
                 if theme_fill is not None and _covers(fill, True, "transparency"):
-                    return True, theme_fill
+                    return True, _blend_under(theme_fill, fill, under)
             else:
                 default_on = (theme_fill is not None) if has_theme_fill else True
                 if _covers(fill, default_on, "transparency"):
                     colour = theme_fill or (theme["dataColors"][0] if theme.get("dataColors") else None)
                     if colour:
-                        return True, colour
+                        return True, _blend_under(colour, fill, under)
     chrome, panels = _entry(visual.get("visualContainerObjects"), "background"), theme.get("panels", {})
     panel = panels[kind] if kind in panels else panels.get("*", theme["background"])
     if not _covers(chrome, kind not in _SEE_THROUGH and panel is not None, "transparency"):
         return False, None
-    return True, resolve(chrome["color"], theme) if "color" in chrome else panel or theme["background"]
+    colour = resolve(chrome["color"], theme) if "color" in chrome else panel or theme["background"]
+    return True, _blend_under(colour, chrome, under)
 
 
 def page_fill(page: dict[str, Any]) -> Any:
@@ -633,7 +640,7 @@ def page_text(page: dict[str, Any], docs: dict[str, dict[str, Any]], theme: dict
         visual, box = doc.get("visual"), boxes[name]
         if not isinstance(visual, dict) or box is None:
             continue
-        drawn, behind = _surface(doc, theme)
+        drawn, behind = _surface(doc, theme, under=paper)
         pictured = not drawn and unknown and _on_picture(page, theme)
         if not drawn:
             cx, cy, behind = box[0] + box[2] / 2, box[1] + box[3] / 2, paper
@@ -641,7 +648,7 @@ def page_text(page: dict[str, Any], docs: dict[str, dict[str, Any]], theme: dict
                                    and (n not in hidden or name in hidden)  # what is hidden together is shown together
                                    and b[0] <= cx <= b[0] + b[2] and b[1] <= cy <= b[1] + b[3] and 2 * _shared(b, box)
                                    >= box[2] * box[3]):  # a small button under the middle is not the background
-                covered, colour = _surface(docs[other], theme)
+                covered, colour = _surface(docs[other], theme, under=paper)
                 if covered:
                     behind, pictured = colour, unknown and docs[other]["visual"].get("visualType") == "image"
         objects, chrome = visual.get("objects"), visual.get("visualContainerObjects")

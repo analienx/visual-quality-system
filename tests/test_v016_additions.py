@@ -744,6 +744,27 @@ def test_trail_about_and_mcp_redact_calculation_group_paths(report):  # noqa: F8
     assert "TimeCalc:" in mcp_res["about"] and "secret" not in mcp_res["about"]
 
 
+def test_semitransparent_textbox_background_blends_over_page_in_light_restyle(tmp_path, monkeypatch):
+    banner = {"visual": {
+        "objects": {"general": [{"properties": {"paragraphs": [{"textRuns": [
+            {"value": "Tenant Overview", "textStyle": {"fontSize": "24pt", "color": "#ffffff"}}]}]}}]},
+        "visualContainerObjects": {"background": [{"properties": {
+            "show": _lit("true"), "color": _slot(2), "transparency": _lit("30D")}}]},
+    }}
+    built = _page(tmp_path / "a", {"background": [{"properties": {"color": _fill("#0F1626"), "transparency": _lit("0D")}}]},
+                  ("banner", "textbox", 0, banner))
+    theme_file = next(f for f in (built / "StaticResources").rglob("*.json") if "dataColors" in f.read_text(encoding="utf-8"))
+    theme_file.write_text(json.dumps({**json.loads(theme_file.read_text(encoding="utf-8")),
+                                      "background": "#0F1626", "foreground": "#FFFFFF",
+                                      "dataColors": ["#FF8C00", "#118DFF"]}), encoding="utf-8")
+    copy = _restyle(built, tmp_path / "out", monkeypatch, "--brand", "#0B5FFF,#FF7A00", mode="light")
+    tok = colours.tokens(copy)
+    # 30% transparent #0B5FFF over #FFFFFF is #548FFF; dark ink gives >= 4.5:1 while #FFFFFF is ~3.1:1
+    assert colours._surface(_doc(copy, "banner"), tok, under="#FFFFFF") == (True, "#548FFF")
+    rows = [both for (_, name, _), both in colours.report_text(copy, unset=True).items() if name == "banner"]
+    assert rows and all(contrast_ratio(*both) >= 4.5 for both in rows), rows
+
+
 def test_parse_uia_errors_keeps_detected_errors_when_checked_false():
     from vqs.look import _parse_uia_errors
 
