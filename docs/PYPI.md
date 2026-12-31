@@ -18,6 +18,7 @@ You need Python 3.11+ and Node.js. Pictures of the pages (`vqs look`) also need 
 
 **With an AI agent:** run `vqs agents-md FOLDER` once in the report's folder, or connect the MCP server `vqs-mcp`. Then ask in plain words: *"Put this report in our brand colours. Only styling may change."*
 
+- [Release notes and review trail](https://github.com/analienx/visual-quality-system/blob/main/docs/RELEASES.md) · [Changelog](https://github.com/analienx/visual-quality-system/blob/main/CHANGELOG.md)
 - [Test results on 260 public reports, also where VQS does not help](https://github.com/analienx/visual-quality-system/blob/main/docs/TEST_RESULTS.md)
 - [Give all your reports the new company colours, step by step](https://github.com/analienx/visual-quality-system/blob/main/docs/USER_GUIDE.md#5-give-all-your-reports-the-new-company-colours)
 - [Setup for AI agents](https://github.com/analienx/visual-quality-system/blob/main/docs/AI_AGENT_QUICKSTART.md)

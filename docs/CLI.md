@@ -1,6 +1,6 @@
 # VQS command reference
 
-Install with `pip install visual-quality-system`, or the [v0.15.0 release wheel](https://github.com/analienx/visual-quality-system/releases/tag/v0.15.0) with `pip install <wheel-file>` (use `pip install -e .` only for development). `vqs --version` prints the version; `python -m vqs` works too.
+Install with `pip install visual-quality-system`, or the [v0.16.0 release wheel](https://github.com/analienx/visual-quality-system/releases/tag/v0.16.0) with `pip install <wheel-file>` (use `pip install -e .` only for development). `vqs --version` prints the version; `python -m vqs` works too.
 
 | Command | What it does | Changes files |
 |---|---|---|
@@ -239,10 +239,10 @@ The runner image and package index remain external inputs; a locked mirror or
 verified release wheel is needed if your environment requires stronger supply
 chain reproducibility.
 
-The gate and composite GitHub Action ship in v0.3.0 and continue in v0.15.0. From v0.15.0, VQS is
+The gate and composite GitHub Action ship in v0.3.0 and continue in v0.16.0. From v0.15.0, VQS is
 also on PyPI as `visual-quality-system`. Select and review the source commit yourself, or use a
-[published release artifact](https://github.com/analienx/visual-quality-system/releases/tag/v0.15.0)
-after verifying its [SHA-256 digest](https://github.com/analienx/visual-quality-system/releases/download/v0.15.0/SHA256SUMS)
+[published release artifact](https://github.com/analienx/visual-quality-system/releases/tag/v0.16.0)
+after verifying its [SHA-256 digest](https://github.com/analienx/visual-quality-system/releases/download/v0.16.0/SHA256SUMS)
 and supported capabilities.
 
 The job deliberately uses `pull_request`, read-only repository permissions,
