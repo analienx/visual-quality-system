@@ -584,6 +584,28 @@ def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any],
         page, visual, path = key
         put(cand_report / "definition" / "pages" / page / "visuals" / visual / "visual.json", path, new, whole=True)
     _save(docs)
+    docs.clear()
+    # Semi-transparent panels over images whose colour bounds still guarantee >= 4.5:1 regardless of image pixels.
+    cand_layers: dict[str, tuple[dict[str, Any], dict[str, dict[str, Any]], dict[str, Any], set[str]]] = {}
+    cand_bounds: dict[tuple[str, str], tuple[str, str] | None] = {}
+    for (page, visual, path), text in colours.text_on_pictures(cand_report, unset=True).items():
+        if (page, visual) not in cand_bounds:
+            if page not in cand_layers:
+                pdir = cand_report / "definition" / "pages" / page
+                pdoc = _read_json(pdir / "page.json")
+                pdocs = {f.parent.name: _read_json(f) for f in sorted(pdir.glob("visuals/*/visual.json"))}
+                pboxes = {n: colours._box(d, pdocs) for n, d in pdocs.items()}
+                phidden = {n for n, d in pdocs.items() if colours._hidden(d, pdocs)}
+                cand_layers[page] = (pdoc, pdocs, pboxes, phidden)
+            pdoc, pdocs, pboxes, phidden = cand_layers[page]
+            cand_bounds[(page, visual)] = colours.surface_bounds(pdoc, pdocs, visual, now, boxes=pboxes, hidden=phidden) if visual in pdocs else None
+        bounds = cand_bounds[(page, visual)]
+        if bounds is None or min(contrast_ratio(text, bounds[0]), contrast_ratio(text, bounds[1])) >= 4.5:
+            continue
+        if (new := next((c for c in (ink, ground, _PAPER, _BLACK)
+                         if min(contrast_ratio(c, bounds[0]), contrast_ratio(c, bounds[1])) >= 4.5), None)):
+            put(cand_report / "definition" / "pages" / page / "visuals" / visual / "visual.json", path, new, whole=True)
+    _save(docs)
     return count
 
 

@@ -689,6 +689,35 @@ def surface_under(page: dict[str, Any], docs: dict[str, dict[str, Any]], name: s
     return drawn, (behind if drawn else under), pictured
 
 
+def surface_bounds(page: dict[str, Any], docs: dict[str, dict[str, Any]], name: str, theme: dict[str, Any],
+                   boxes: dict[str, Any] | None = None, hidden: set[str] | None = None) -> tuple[str, str] | None:
+    """(darkest, brightest) possible rendered colours over an unknown image, or None when unconstrained."""
+    paper = _paper(page, theme)
+    boxes = boxes if boxes is not None else {n: _box(d, docs) for n, d in docs.items()}
+    hidden = hidden if hidden is not None else {n for n, d in docs.items() if _hidden(d, docs)}
+    box = boxes[name]
+    low = high = paper if paper else None
+    if low is None:
+        low, high = "#000000", "#FFFFFF"
+    chain = []
+    if box is not None and box[2] > 0 and box[3] > 0:
+        cx, cy = box[0] + box[2] / 2, box[1] + box[3] / 2
+        chain = [docs[n] for _, n in sorted((b[4], n) for n, b in boxes.items() if b and n != name and b[4] < box[4]
+                                            and (n not in hidden or name in hidden)
+                                            and b[0] <= cx <= b[0] + b[2] and b[1] <= cy <= b[1] + b[3]
+                                            and 2 * _shared(b, box) >= box[2] * box[3])]
+    for layer in (*chain, docs[name]):
+        ok_lo, next_lo = _surface(layer, theme, under=low)
+        ok_hi, next_hi = _surface(layer, theme, under=high)
+        if not ok_lo and not ok_hi:
+            continue
+        if next_lo is None or next_hi is None:
+            low, high = "#000000", "#FFFFFF"
+        else:
+            low, high = next_lo, next_hi
+    return None if {low, high} == {"#000000", "#FFFFFF"} else (low, high)
+
+
 def page_text(page: dict[str, Any], docs: dict[str, dict[str, Any]], theme: dict[str, Any], unknown: bool = False,
               unset: bool = False):
     """(visual, path to the colour, text colour, background colour) where both are known and one was chosen by hand.

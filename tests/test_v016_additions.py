@@ -848,6 +848,21 @@ def test_semitransparent_over_unknown_picture_or_unresolvable_bg_is_unknown(tmp_
     runs = _doc(copy, "tb")["visual"]["objects"]["general"][0]["properties"]["paragraphs"][0]["textRuns"]
     assert runs[0]["textStyle"]["color"].upper() == "#FFFFFF"
 
+    # 1b. Conversely, a 40%-transparent WHITE box over an image guarantees dark ink >= 4.5:1 even on black (#999999)
+    white_tb = {"visual": {
+        "visualType": "textbox",
+        "objects": {"general": [{"properties": {"paragraphs": [{"textRuns": [
+            {"value": "Over photo", "textStyle": {"color": "#FFFFFF"}}]}]}}]},
+        "visualContainerObjects": {"background": [{"properties": {
+            "show": _lit("true"), "color": _fill("#FFFFFF"), "transparency": _lit("40D")}}]},
+    }}
+    built_w = _page(tmp_path / "imgw", {"background": [{"properties": {"color": _fill("#FFFFFF"), "transparency": _lit("0D")}}]},
+                    ("pic", "image", 0, img), ("tb", "textbox", 1, white_tb))
+    copy_w = _restyle(built_w, tmp_path / "outw", monkeypatch, "--brand", "#0B5FFF,#FF7A00", mode="light")
+    runs_w = _doc(copy_w, "tb")["visual"]["objects"]["general"][0]["properties"]["paragraphs"][0]["textRuns"]
+    fixed_col = runs_w[0]["textStyle"]["color"].upper()
+    assert contrast_ratio(fixed_col, "#999999") >= 4.5 and contrast_ratio(fixed_col, "#FFFFFF") >= 4.5, fixed_col
+
     # 2. Unresolvable container background (measure expr) + 30%-transparent fill -> (True, None)
     unres_bg = {"visual": {
         "objects": {"fill": [{"properties": {"show": _lit("true"), "fillColor": _fill("#0B5FFF"), "transparency": _lit("30D")}}]},
