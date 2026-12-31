@@ -1,0 +1,111 @@
+{
+  "schema": "vqs.agentic-design-rubric/1",
+  "scale": {
+    "min_rating": 0,
+    "max_rating": 4,
+    "max_weighted_score": 100,
+    "formula": "sum(weight * (rating / 4.0) for each dimension)"
+  },
+  "blinding_rules": [
+    "Reviewers never see arm labels, VQS tool names, local file paths, run logs, or agent self-evaluations.",
+    "Each candidate in a pair receives an opaque random item ID and counterbalanced left/right display order.",
+    "At least 3 independent human reviewers score each final pair independently before any discussion.",
+    "If no human panel is available, AI-judged results must be explicitly labeled preliminary AI-judged evidence only."
+  ],
+  "multi_page_aggregation": {
+    "unit_of_analysis": "whole_report_task",
+    "rule": "Each task receives one whole-report rating per dimension across all required pages so multi-page reports are not overweighted relative to single-page tasks."
+  },
+  "category_e_preservation_guidance": "For Category E (evolve a strong report), evaluate both fulfillment of the requested addition/change and preservation of existing polished layout, protected regions, and restraint against gratuitous edits.",
+  "dimensions": [
+    {
+      "id": "analytical_storytelling",
+      "name": "Analytical storytelling and decision usefulness",
+      "weight": 25,
+      "anchors": {
+        "0": "Unusable: fails to answer core business questions, misleading or incoherent narrative.",
+        "1": "Weak: raw visuals lack context, targets, or clear takeaway for the intended audience.",
+        "2": "Adequate: answers main questions accurately but progression or comparison context is uneven.",
+        "3": "Strong: clear analytical progression, meaningful comparisons/benchmarks, and actionable framing.",
+        "4": "Excellent: executive-ready narrative where every page guides decisions cleanly with clear context."
+      }
+    },
+    {
+      "id": "hierarchy_and_composition",
+      "name": "Hierarchy and composition",
+      "weight": 20,
+      "anchors": {
+        "0": "Unusable: severe visual chaos, broken focal order, or overlapping primary regions.",
+        "1": "Weak: flat emphasis where secondary controls compete with key KPIs or headline charts.",
+        "2": "Adequate: recognizable reading order and grouping with minor balance or emphasis flaws.",
+        "3": "Strong: deliberate focal points, clear left-to-right/top-to-bottom scan path, balanced groups.",
+        "4": "Excellent: effortless visual hierarchy with purposeful proportional emphasis and clean grouping."
+      }
+    },
+    {
+      "id": "readability_and_accessibility",
+      "name": "Readability and accessibility",
+      "weight": 15,
+      "anchors": {
+        "0": "Unusable: unreadable text, severe clipping/truncation, or failing contrast on key values.",
+        "1": "Weak: frequent label collisions, inconsistent type scale, or hard-to-distinguish series colors.",
+        "2": "Adequate: mostly legible with minor truncation, dense axis labels, or low-contrast accents.",
+        "3": "Strong: clean typography, strong contrast, readable labels, and distinguishable color encoding.",
+        "4": "Excellent: crisp legibility across all pages with accessible contrast and zero label clutter."
+      }
+    },
+    {
+      "id": "density_and_whitespace",
+      "name": "Density and whitespace",
+      "weight": 10,
+      "anchors": {
+        "0": "Unusable: extreme overcrowding or broken blank voids that obscure report structure.",
+        "1": "Weak: cramped containers with tight inner margins or large awkward unused gaps.",
+        "2": "Adequate: serviceable density with uneven padding or localized crowding.",
+        "3": "Strong: comfortable breathing room matched to analytical density without wasting canvas.",
+        "4": "Excellent: refined balance of information density, inner padding, and calm whitespace."
+      }
+    },
+    {
+      "id": "alignment_and_spatial_consistency",
+      "name": "Alignment and spatial consistency",
+      "weight": 10,
+      "anchors": {
+        "0": "Unusable: misaligned containers, jagged edges, or uncoordinated page geometry.",
+        "1": "Weak: noticeable edge drift, uneven gutters, or inconsistent container widths.",
+        "2": "Adequate: generally aligned with several minor spacing or edge inconsistencies.",
+        "3": "Strong: consistent grid rhythm, clean margins/gutters, and purposeful intentional exceptions.",
+        "4": "Excellent: disciplined page and cross-page grid with intentional asymmetry handled cleanly."
+      }
+    },
+    {
+      "id": "chart_and_visual_selection",
+      "name": "Chart and visual selection",
+      "weight": 10,
+      "anchors": {
+        "0": "Unusable: inappropriate or distorted chart types that misrepresent the underlying data.",
+        "1": "Weak: awkward chart encodings, confusing legends, or unnecessary visual complexity.",
+        "2": "Adequate: standard visual choices that work but miss clearer encoding or scale choices.",
+        "3": "Strong: well-matched visual types, sensible scales, clear labels, and clean legends.",
+        "4": "Excellent: optimal visual encodings tailored to each business question with zero chartjunk."
+      }
+    },
+    {
+      "id": "aesthetic_cohesive_finish",
+      "name": "Aesthetic and cohesive finish",
+      "weight": 10,
+      "anchors": {
+        "0": "Unusable: clashing colors, broken theme surfaces, or unstyled draft appearance.",
+        "1": "Weak: inconsistent styling across visuals/pages or distracting decorative chrome.",
+        "2": "Adequate: acceptable cohesive styling with minor palette or surface mismatches.",
+        "3": "Strong: unified palette, consistent borders/titles, and clean light/dark theme execution.",
+        "4": "Excellent: polished, cohesive visual finish where styling reinforces data clarity."
+      }
+    }
+  ],
+  "preference_question": {
+    "choices": ["left", "right", "tie"],
+    "confidence_scale": ["low", "medium", "high"],
+    "require_written_reason": true
+  }
+}

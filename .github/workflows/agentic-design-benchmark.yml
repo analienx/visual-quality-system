@@ -1,0 +1,117 @@
+name: Agentic design benchmark (Issue 220, manual only)
+
+# Manual-dispatch benchmark runner for Issue #220. Never runs on pull requests
+# or pushes to avoid spending paid model or Windows Desktop minutes
+# automatically. Default mode is zero-cost mock_native_smoke.
+on:
+  workflow_dispatch:
+    inputs:
+      task_id:
+        description: Eligible corpus task ID (for example pilot-D1)
+        required: true
+        default: "pilot-D1"
+      adapter:
+        description: Agent adapter (mock incurs zero model API cost)
+        type: choice
+        options:
+          - mock
+          - claude_code
+          - codex_cli
+        default: "mock"
+      model:
+        description: Pinned model identifier (ignored for mock)
+        required: false
+        default: ""
+      reasoning_effort:
+        description: Pinned reasoning effort (low, medium, high)
+        required: false
+        default: "high"
+      seed:
+        description: Published randomization seed
+        required: true
+        default: "20261209"
+      desktop_version:
+        description: Exact winget Power BI Desktop version (when install_desktop=true)
+        required: true
+        default: "2.160.1233.0"
+      install_desktop:
+        description: Install pinned Power BI Desktop on the ephemeral runner
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agentic-design-benchmark-${{ inputs.task_id }}-${{ inputs.seed }}
+  cancel-in-progress: false
+
+jobs:
+  benchmark:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install pinned Microsoft authoring CLI and VQS (Arm B surface)
+        run: |
+          python -m pip install .
+          npm install --global @microsoft/powerbi-report-authoring-cli@0.5.0
+          npm install --global @microsoft/powerbi-desktop-bridge-cli@1.0.0
+          python scripts/report_skill.py --check-cli
+      - name: Optional pinned Power BI Desktop install
+        if: ${{ inputs.install_desktop }}
+        shell: pwsh
+        env:
+          DESKTOP_VERSION: ${{ inputs.desktop_version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          winget install --id Microsoft.PowerBI -e --source winget --silent `
+            --accept-package-agreements --accept-source-agreements --version $env:DESKTOP_VERSION
+          if ($LASTEXITCODE -ne 0) { throw "winget install failed with exit code $LASTEXITCODE" }
+          ./scripts/set_display.ps1 -Width 1920 -Height 1080
+      - name: Execute paired A/B trial and independent evaluation
+        shell: pwsh
+        env:
+          TASK_ID: ${{ inputs.task_id }}
+          ADAPTER: ${{ inputs.adapter }}
+          MODEL_ID: ${{ inputs.model }}
+          EFFORT: ${{ inputs.reasoning_effort }}
+          SEED: ${{ inputs.seed }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()
+          $root = Join-Path $env:RUNNER_TEMP "issue220-run"
+          $trial = Join-Path $root "trial"
+          $eval = Join-Path $root "eval"
+          $runArgs = @(
+            "benchmarks/agentic-design/run.py",
+            "--task", $env:TASK_ID,
+            "--adapter", $env:ADAPTER,
+            "--seed", $env:SEED,
+            "--out", $trial
+          )
+          if ($env:MODEL_ID) { $runArgs += @("--model", $env:MODEL_ID) }
+          if ($env:EFFORT) { $runArgs += @("--effort", $env:EFFORT) }
+          python @runArgs
+          python benchmarks/agentic-design/evaluate.py --trial-dir $trial --out $eval
+      - name: Upload sanitized JSON manifests and evaluation summary
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agentic-design-benchmark-${{ inputs.task_id }}-${{ inputs.seed }}
+          path: |
+            ${{ runner.temp }}/issue220-run/trial/trial_manifest.json
+            ${{ runner.temp }}/issue220-run/trial/trial_summary.json
+            ${{ runner.temp }}/issue220-run/trial/records/*.json
+            ${{ runner.temp }}/issue220-run/eval/evaluation_summary.json
+            ${{ runner.temp }}/issue220-run/eval/evaluations/*.json
+            ${{ runner.temp }}/issue220-run/eval/blind_packets/*/packet.json
+          if-no-files-found: warn
