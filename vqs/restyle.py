@@ -345,6 +345,24 @@ def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any],
             holder[path[-1]] = value
             count += 1
 
+    page_layers: dict[Path, tuple[dict[str, Any], dict[str, dict[str, Any]], dict[str, Any], set[str]]] = {}
+
+    def _visual_surface(vfile: Path, vdoc: dict[str, Any]) -> str | None:
+        if vfile.name != "visual.json" or vfile.parent.parent.name != "visuals":
+            return colours._surface(vdoc, theme)[1]
+        pdir = vfile.parent.parent.parent
+        if pdir not in page_layers:
+            pjson = pdir / "page.json"
+            pdoc = _read_json(pjson) if pjson.is_file() else {}
+            pdocs = {f.parent.name: _read_json(f) for f in sorted(pdir.glob("visuals/*/visual.json"))}
+            pboxes = {n: colours._box(d, pdocs) for n, d in pdocs.items()}
+            phidden = {n for n, d in pdocs.items() if colours._hidden(d, pdocs)}
+            page_layers[pdir] = (pdoc, pdocs, pboxes, phidden)
+        pdoc, pdocs, pboxes, phidden = page_layers[pdir]
+        if vfile.parent.name not in pdocs:
+            return colours._surface(vdoc, theme)[1]
+        return colours.surface_under(pdoc, pdocs, vfile.parent.name, theme, boxes=pboxes, hidden=phidden)[1]
+
     for file, doc in colours.documents(report_dir):
         copy = cand_report / file.relative_to(report_dir)
         for path, slot, percent in colours.walk_references(doc):
@@ -369,6 +387,9 @@ def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any],
                     colours.is_neutral(colours.shade(colours.slot_colour(slot, now), percent))):
                 put(copy, path, move(was))  # a barely tinted background stays one, whatever the new chart colour is
                 continue
+            if mode != "light" and not flipped and slot == 0 and _is_panel(doc, path) and colours.lightness(shown) > _LIGHT_PANEL:
+                put(copy, path, colours.mix(ground, ink, min(abs(percent) if isinstance(percent, (int, float)) else 0.0, 0.35)))
+                continue
             if not flipped:
                 if percent and contrast_ratio(shown, ground) < need - 0.05:
                     put(copy, path, _readable_on(shown, [ground], mode, need))
@@ -379,7 +400,7 @@ def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any],
             # Power BI tints towards white and shades towards black: keep the direction, towards the background or
             # the text. Its first two colours are fixed white and black: one was the background, the other the text.
             if (percent or slot < 2) and isinstance(percent, (int, float)) and "FillRule" not in path:
-                own = colours._surface(doc, theme)[1] if "dataPoint" in path else None
+                own = _visual_surface(file, doc) if "dataPoint" in path else None
                 was_ground = (slot == 0) == was_light and not (  # white text was never on a white page, nor a white
                     abs(percent) <= 0.2 and (_is_text(path)      # bar that stood out on its visual's own colour
                                              or bool(own) and contrast_ratio(was, own) >= _DATA_CONTRAST))
@@ -391,6 +412,11 @@ def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any],
             for path, was in _leaf_colours(doc):
                 if path[-2:] == ("Literal", "Value") and colours.lightness(was) <= 0.35 and colours.is_neutral(was) and _is_panel(doc, path):
                     put(copy, path[:-2], was)  # so does a nearly black panel; a blue one takes the brand colour
+        elif mode != "light":
+            current = docs.get(copy) or _read_json(copy)
+            for path, val in _leaf_colours(current):
+                if path[-2:] == ("Literal", "Value") and colours.lightness(val) > _LIGHT_PANEL and colours.is_neutral(val) and _is_panel(doc, path):
+                    put(copy, path[:-2], ground)
         visual, bar = doc.get("visual"), now["dataColors"][0]
         objects = visual.get("objects", {}) if isinstance(visual, dict) and visual.get("visualType") == "funnel" else None
         if isinstance(objects, dict) and "dataPoint" not in objects and "'color'" not in str(objects.get("labels")) and (
@@ -453,6 +479,24 @@ def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any],
     _save(docs)
     docs.clear()
     shades: dict[Path, bool] = {}
+    page_layers: dict[Path, tuple[dict[str, Any], dict[str, dict[str, Any]], dict[str, Any], set[str]]] = {}
+
+    def _visual_surface(vfile: Path, vdoc: dict[str, Any]) -> str | None:
+        if vfile.name != "visual.json" or vfile.parent.parent.name != "visuals":
+            return colours._surface(vdoc, theme)[1]
+        pdir = vfile.parent.parent.parent
+        if pdir not in page_layers:
+            pjson = pdir / "page.json"
+            pdoc = _read_json(pjson) if pjson.is_file() else {}
+            pdocs = {f.parent.name: _read_json(f) for f in sorted(pdir.glob("visuals/*/visual.json"))}
+            pboxes = {n: colours._box(d, pdocs) for n, d in pdocs.items()}
+            phidden = {n for n, d in pdocs.items() if colours._hidden(d, pdocs)}
+            page_layers[pdir] = (pdoc, pdocs, pboxes, phidden)
+        pdoc, pdocs, pboxes, phidden = page_layers[pdir]
+        if vfile.parent.name not in pdocs:
+            return colours._surface(vdoc, theme)[1]
+        return colours.surface_under(pdoc, pdocs, vfile.parent.name, theme, boxes=pboxes, hidden=phidden)[1]
+
     for file, doc in colours.documents(report_dir):
         copy = cand_report / file.relative_to(report_dir)
         changed = colours.scales(_read_json(copy), now)
@@ -493,6 +537,24 @@ def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any],
                 put(copy, (*path, stop, "color"), ends[stop])
     _save(docs)
     docs.clear()
+    page_layers: dict[Path, tuple[dict[str, Any], dict[str, dict[str, Any]], dict[str, Any], set[str]]] = {}
+
+    def _visual_surface(vfile: Path, vdoc: dict[str, Any]) -> str | None:
+        if vfile.name != "visual.json" or vfile.parent.parent.name != "visuals":
+            return colours._surface(vdoc, theme)[1]
+        pdir = vfile.parent.parent.parent
+        if pdir not in page_layers:
+            pjson = pdir / "page.json"
+            pdoc = _read_json(pjson) if pjson.is_file() else {}
+            pdocs = {f.parent.name: _read_json(f) for f in sorted(pdir.glob("visuals/*/visual.json"))}
+            pboxes = {n: colours._box(d, pdocs) for n, d in pdocs.items()}
+            phidden = {n for n, d in pdocs.items() if colours._hidden(d, pdocs)}
+            page_layers[pdir] = (pdoc, pdocs, pboxes, phidden)
+        pdoc, pdocs, pboxes, phidden = page_layers[pdir]
+        if vfile.parent.name not in pdocs:
+            return colours._surface(vdoc, theme)[1]
+        return colours.surface_under(pdoc, pdocs, vfile.parent.name, theme, boxes=pboxes, hidden=phidden)[1]
+
     for file, doc in colours.documents(report_dir):
         for paths in _same_fills(doc).values():
             # Bars that shared a colour belong together. Some are named by a value and keep it, so the others do too.
@@ -513,12 +575,36 @@ def _keep_readable(report_dir: Path, cand_report: Path, palette: dict[str, Any],
     docs.clear()
     before = colours.report_text(report_dir, unset=True)
     for key, (text, behind) in colours.report_text(cand_report, unset=True).items():
-        if (ratio := contrast_ratio(text, behind)) >= 4.5 or (key in before and contrast_ratio(*before[key]) <= ratio):
+        if (ratio := contrast_ratio(text, behind)) >= 4.5 or (
+                key in before and contrast_ratio(*before[key]) <= ratio
+                and (contrast_ratio(*before[key]) >= 3.0 or (text, behind) == before[key])):
             continue
         hue = [] if colours.is_neutral(text) else [_readable_on(text, [behind], m, 4.5) for m in (mode, against_text)]
         new = next(c for c in (*hue, ink, ground, _PAPER, _BLACK) if contrast_ratio(c, behind) >= 4.5)
         page, visual, path = key
         put(cand_report / "definition" / "pages" / page / "visuals" / visual / "visual.json", path, new, whole=True)
+    _save(docs)
+    docs.clear()
+    # Semi-transparent panels over images whose colour bounds still guarantee >= 4.5:1 regardless of image pixels.
+    cand_layers: dict[str, tuple[dict[str, Any], dict[str, dict[str, Any]], dict[str, Any], set[str]]] = {}
+    cand_bounds: dict[tuple[str, str], tuple[str, str] | None] = {}
+    for (page, visual, path), text in colours.text_on_pictures(cand_report, unset=True).items():
+        if (page, visual) not in cand_bounds:
+            if page not in cand_layers:
+                pdir = cand_report / "definition" / "pages" / page
+                pdoc = _read_json(pdir / "page.json")
+                pdocs = {f.parent.name: _read_json(f) for f in sorted(pdir.glob("visuals/*/visual.json"))}
+                pboxes = {n: colours._box(d, pdocs) for n, d in pdocs.items()}
+                phidden = {n for n, d in pdocs.items() if colours._hidden(d, pdocs)}
+                cand_layers[page] = (pdoc, pdocs, pboxes, phidden)
+            pdoc, pdocs, pboxes, phidden = cand_layers[page]
+            cand_bounds[(page, visual)] = colours.surface_bounds(pdoc, pdocs, visual, now, boxes=pboxes, hidden=phidden) if visual in pdocs else None
+        bounds = cand_bounds[(page, visual)]
+        if bounds is None or min(contrast_ratio(text, bounds[0]), contrast_ratio(text, bounds[1])) >= 4.5:
+            continue
+        if (new := next((c for c in (ink, ground, _PAPER, _BLACK)
+                         if min(contrast_ratio(c, bounds[0]), contrast_ratio(c, bounds[1])) >= 4.5), None)):
+            put(cand_report / "definition" / "pages" / page / "visuals" / visual / "visual.json", path, new, whole=True)
     _save(docs)
     return count
 
@@ -564,12 +650,13 @@ def _is_panel(doc: dict[str, Any], path: tuple) -> bool:
     group, prop = names[at - 1], names[at + 1]
     box = doc["position"] if isinstance(doc.get("position"), dict) else doc  # a page carries its size itself
     width, height = (v if isinstance(v := box.get(k), (int, float)) else 0 for k in ("width", "height"))
+    panel_size = min(width, height) >= _MARKER or (min(width, height) >= 12 and width * height >= 4000)
     if (group in ("background", "outspace", "fillCustom") or prop.startswith("backColor")
             or (prop == "background" and group in ("items", "header", "visualTooltip"))):  # slicer parts, tooltips
-        return min(width, height) >= _MARKER or not (width and height)
+        return panel_size or not (width and height)
     visual = doc.get("visual")
     return group == "fill" and isinstance(visual, dict) and visual.get("visualType") in (
-        "shape", "basicShape", "actionButton") and min(width, height) >= _MARKER
+        "shape", "basicShape", "actionButton") and panel_size
 
 
 def _at(node: Any, path: tuple) -> Any:

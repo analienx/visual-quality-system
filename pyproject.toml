@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "visual-quality-system"
-version = "0.15.0"
+version = "0.16.0"
 description = "Put many Power BI reports into your company colours, and check what a change broke. For people and AI agents."
 readme = "docs/PYPI.md"  # PyPI cannot follow the relative links of README.md
 requires-python = ">=3.11"

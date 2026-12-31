@@ -83,7 +83,7 @@ VQS sees files, not taste. It does not know whether a chart type, a title or the
 - **`vqs set`** proves its own work: old and new values, files changed, all other files identical, validation and the undo command. Do not repeat that with your own scripts or backups.
 - **`vqs restyle`:** `CHECK in Desktop` names a place to look at in the pictures. `not validated` means Microsoft's validator gave no answer, not that the copy is fine.
 - **`vqs gate`:** a new finding means your change caused it. Fix it. `meaning.readers...` is something people would now misunderstand, such as a chart with the same number in every bar. Finish the job instead of handing over a wrong chart. If the cause is a relationship that is switched off: for one new chart, add a measure that uses it (`CALCULATE([Sales], USERELATIONSHIP('Sales'[Store], 'Store'[Store]))`); if the task is to repair the report, switch it on in the copy. Say which you did and which numbers change. If it is intended, show the person the finding and its `decision_id` and let them accept it.
-- **`vqs look` lists `nearly_empty_now`:** a visual that showed data before shows almost nothing now. Open its picture: a filter, a relationship or a formula broke. Fix it before you hand over.
+- **`vqs look` lists `visual_errors` or `nearly_empty_now`:** Power BI Desktop reported a broken visual (such as a missing field or DAX error), or a visual that showed data before shows almost nothing now. Open its picture and fix the field, filter, relationship or formula before you hand over.
 - **`vqs look` says there is no loaded data:** the person must open the report in Power BI Desktop, refresh and save once. Do not judge empty pictures.
 
 ## What to look for in the pictures

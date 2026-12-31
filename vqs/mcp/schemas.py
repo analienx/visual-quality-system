@@ -38,9 +38,11 @@ TOOL_SPECS: tuple[dict[str, Any], ...] = (
                                     "out": {"type": "string"}}}},
     {"name": "vqs_look", "tool": "vqs.look",
      "description": (
-         "See the report: renders pages in Power BI Desktop and returns cropped pictures, before and after when "
-         "baseline is given (then only pages the change can reach, with the visuals that look different). Windows only, about 12 seconds per picture. Works on "
-         "temporary copies. Open the pictures and compare them; VQS does not judge them."),
+         "See the report: renders pages in Power BI Desktop, inspects them for Desktop visual errors via Windows UI "
+         "Automation (reported in visual_errors), and returns cropped pictures, before and after when baseline is "
+         "given (then only pages the change can reach, with the visuals that look different). Windows only, about 12 "
+         "seconds per picture. Works on temporary copies. Open the pictures and compare them; VQS reports Desktop "
+         "visual errors, changed visuals and emptied charts, not visual design."),
      "inputSchema": {"type": "object", "additionalProperties": False, "required": ["report_dir"],
                      "properties": {"report_dir": {"type": "string"}, "baseline": {"type": "string"},
                                     "pages": _STRINGS, "out": {"type": "string"}}}},

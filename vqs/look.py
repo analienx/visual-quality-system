@@ -32,10 +32,371 @@ from vqs.visual.canvas import CanvasUnproven, crop_canvas, locate_desktop_canvas
 _TRIES, _PAUSE = 8, 3.0  # a page is ready when two captures in a row are identical
 _EMPTIED = 0.25  # a chart that shows less than this part of what it drew before
 _VISIBLE, _PIXELS = 24, 12  # a pixel differs by more than this (of 255), and at least so many of them, before a visual counts as changed
+_UIA_TIMEOUT = 45
+
+
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
+def _uia_timeout(pages: dict[str, Any]) -> int:
+    return max(_UIA_TIMEOUT, 20 + 8 * len(pages))
+
+# Strictly read-only page-tab selection (SelectionItemPattern) + visual error inspection,
+# scoped to the exact Desktop PID launched by VQS. Never clicks pixels or touches other windows.
+_UIA_SCRIPT = r'''
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+$req = [System.IO.File]::ReadAllText($env:VQS_UIA_REQ, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+$targetPid = [int]$req.pid
+$root = [System.Windows.Automation.AutomationElement]::RootElement
+$pidCond = New-Object System.Windows.Automation.PropertyCondition(
+    [System.Windows.Automation.AutomationElement]::ProcessIdProperty, $targetPid)
+
+function Read-UiaProp($obj, [string]$propName) {
+    if ($null -eq $obj) { throw "null object reading $propName" }
+    $pi = $obj.GetType().GetProperty($propName, [System.Reflection.BindingFlags]'Public,Instance')
+    if ($null -ne $pi) { return $pi.GetValue($obj, $null) }
+    $mp = $obj.PSObject.Properties[$propName]
+    if ($null -eq $mp) { throw "missing property $propName" }
+    if ($mp -is [System.Management.Automation.PSScriptProperty]) {
+        $vars = [System.Collections.Generic.List[psvariable]]::new()
+        $vars.Add([psvariable]::new("this", $obj))
+        return $mp.GetterScript.InvokeWithContext($null, $vars, $null)
+    }
+    return $mp.Value
+}
+
+function Find-Canvas($win) {
+    try {
+        $all = $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+    } catch {
+        return $null
+    }
+    for ($i = 0; $i -lt $all.Count; $i++) {
+        try {
+            $el = $all.Item($i)
+            $elCur = Read-UiaProp $el "Current"
+            if ([string](Read-UiaProp $elCur "ClassName") -like "*displayAreaContainer*") { return $el }
+        } catch {}
+    }
+    return $null
+}
+
+$mainWin = $null
+$canvas = $null
+for ($try = 0; $try -lt 5 -and $null -eq $canvas; $try++) {
+    $wins = $root.FindAll([System.Windows.Automation.TreeScope]::Children, $pidCond)
+    foreach ($w in $wins) {
+        $c = Find-Canvas $w
+        if ($null -ne $c) { $mainWin = $w; $canvas = $c; break }
+    }
+    if ($null -eq $canvas) { Start-Sleep -Milliseconds 1500 }
+}
+if ($null -eq $mainWin -or $null -eq $canvas) {
+    [pscustomobject]@{ ok = $false; reason = "Desktop report canvas was not exposed to UI Automation"; pages = @() } | ConvertTo-Json -Depth 5 -Compress
+    exit 0
+}
+
+$tabElements = New-Object 'System.Collections.Generic.Dictionary[string, object]'([System.StringComparer]::Ordinal)
+$allWin = $mainWin.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+for ($i = 0; $i -lt $allWin.Count; $i++) {
+    $el = $allWin.Item($i)
+    try {
+        $elCur = Read-UiaProp $el "Current"
+        $elCt = [string](Read-UiaProp (Read-UiaProp $elCur "ControlType") "ProgrammaticName")
+        $elCls = [string](Read-UiaProp $elCur "ClassName")
+        if ($elCt -eq "ControlType.TabItem" -and $elCls -like "*thumbnail-container*" -and $elCls -like "*section*") {
+            $tabName = [string](Read-UiaProp $elCur "Name")
+            if ($tabName -and -not $tabElements.ContainsKey($tabName)) { $tabElements[$tabName] = $el }
+        }
+    } catch {}
+}
+
+$results = @()
+foreach ($pageName in @($req.pages)) {
+    $checked = $false
+    $reason = ""
+    $errors = @()
+    if ($tabElements.ContainsKey($pageName)) {
+        $tab = $tabElements[$pageName]
+        try {
+            $sel = $tab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+            if (-not [bool](Read-UiaProp (Read-UiaProp $sel "Current") "IsSelected")) {
+                try {
+                    $scr = $tab.GetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern)
+                    $scr.ScrollIntoView()
+                } catch {}
+                $sel.Select()
+                Start-Sleep -Milliseconds 1800
+            }
+            $checked = [bool](Read-UiaProp (Read-UiaProp $sel "Current") "IsSelected")
+            if (-not $checked) { $reason = "page tab did not become active" }
+        } catch {
+            $reason = "could not select page tab"
+        }
+    } elseif ($tabElements.Count -eq 0) {
+        $reason = "page tabs were not exposed to UI Automation"
+    } else {
+        $reason = "page tab not found in Desktop"
+    }
+
+    if ($checked) {
+        if (-not (Get-Command Read-UiaProp -ErrorAction SilentlyContinue)) {
+            function Read-UiaProp($obj, [string]$propName) {
+                if ($null -eq $obj) { throw "null object reading $propName" }
+                $pi = $obj.GetType().GetProperty($propName, [System.Reflection.BindingFlags]'Public,Instance')
+                if ($null -ne $pi) { return $pi.GetValue($obj, $null) }
+                $mp = $obj.PSObject.Properties[$propName]
+                if ($null -eq $mp) { throw "missing property $propName" }
+                if ($mp -is [System.Management.Automation.PSScriptProperty]) {
+                    $vars = [System.Collections.Generic.List[psvariable]]::new()
+                    $vars.Add([psvariable]::new("this", $obj))
+                    return $mp.GetterScript.InvokeWithContext($null, $vars, $null)
+                }
+                return $mp.Value
+            }
+        }
+        $expectCount = 1
+        if ($null -ne $req.expected_visuals) {
+            foreach ($prop in $req.expected_visuals.PSObject.Properties) {
+                if ($prop.Name -ceq $pageName) { $expectCount = [int]$prop.Value; break }
+            }
+        }
+        $retryMs = 1500
+        if ($null -ne $req -and $req.PSObject.Properties.Name -contains "retry_ms" -and $null -ne $req.retry_ms) {
+            $parsedRetry = 0
+            if ([int]::TryParse([string]$req.retry_ms, [ref]$parsedRetry) -and $parsedRetry -ge 0) {
+                $retryMs = $parsedRetry
+            }
+        }
+        $inspectedVisuals = 0
+        $inspectFailures = 0
+        $loadingVisuals = 0
+        for ($attempt = 0; $attempt -lt 4; $attempt++) {
+            $c = $null
+            try {
+                $c = Find-Canvas $mainWin
+            } catch {
+                $checked = $false
+                $reason = "could not inspect report canvas after switching page"
+                break
+            }
+            if ($null -eq $c) {
+                $checked = $false
+                $reason = "report canvas disappeared after switching page"
+                break
+            }
+            $inspectedVisuals = 0
+            $inspectFailures = 0
+            $loadingVisuals = 0
+            $errors = @()
+            $desc = $null
+            try {
+                $desc = $c.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+            } catch {
+                $inspectFailures += 1
+            }
+            if ($null -ne $desc) {
+                for ($j = 0; $j -lt $desc.Count; $j++) {
+                    $vc = $null
+                    $vcur = $null
+                    $vcls = ""
+                    try {
+                        $vc = $desc.Item($j)
+                        $vcur = Read-UiaProp $vc "Current"
+                        $vcls = [string](Read-UiaProp $vcur "ClassName")
+                    } catch {
+                        $inspectFailures += 1
+                        continue
+                    }
+                    if ($vcls -notmatch "(?:^|\s)visualContainer(?:\s|$)") { continue }
+                    $inspectedVisuals += 1
+                    try {
+                        $vname = [string](Read-UiaProp $vcur "Name")
+                        $vct = [string](Read-UiaProp (Read-UiaProp $vcur "ControlType") "ProgrammaticName")
+                        if (-not $vct) { throw "empty ControlType.ProgrammaticName on visualContainer" }
+                        $kids = $vc.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+                        $hasErr = ($vname -match "(?i)visual error:")
+                        $vcLoading = ($vname -match "(?i)visuals?\s+(?:are|is)\s+loading")
+                        $title = ""
+                        $errSpanEls = @()
+                        $errBoxEls = @()
+                        $texts = @()
+                        for ($k = 0; $k -lt $kids.Count; $k++) {
+                            $kd = $kids.Item($k)
+                            try {
+                                $kcur = Read-UiaProp $kd "Current"
+                                $kcls = [string](Read-UiaProp $kcur "ClassName")
+                                $kct  = [string](Read-UiaProp (Read-UiaProp $kcur "ControlType") "ProgrammaticName")
+                                if (-not $kct) { throw "empty ControlType.ProgrammaticName" }
+                                $knm  = ([string](Read-UiaProp $kcur "Name")).Trim()
+                                $khlp = ([string](Read-UiaProp $kcur "HelpText")).Trim()
+                                if ($knm -match "(?i)^visuals?\s+(?:are|is)\s+loading\.{0,3}$" -or $khlp -match "(?i)^visuals?\s+(?:are|is)\s+loading\.{0,3}$") {
+                                    $isOff = $false
+                                    $offPi = $kcur.GetType().GetProperty("IsOffscreen", [System.Reflection.BindingFlags]'Public,Instance')
+                                    if ($null -ne $offPi) {
+                                        $isOff = [bool]$offPi.GetValue($kcur, $null)
+                                    } elseif ($null -ne $kcur.PSObject.Properties["IsOffscreen"]) {
+                                        $isOff = [bool](Read-UiaProp $kcur "IsOffscreen")
+                                    }
+                                    if (-not $isOff) { $vcLoading = $true }
+                                }
+                                if ($kcls -match "(?i)\b(?:errorSpan|visualError)\b") {
+                                    $hasErr = $true
+                                    $errSpanEls += $kd
+                                } elseif ($kcls -match "(?i)\b(?:errorSeeMore|errorContainer)\b") {
+                                    $hasErr = $true
+                                    $errBoxEls += $kd
+                                }
+                                if (-not $title -and $kcls -like "*visualTitle*") {
+                                    if ($khlp) { $title = $khlp } elseif ($knm) { $title = $knm }
+                                }
+                                if ($kct -eq "ControlType.Text" -and $knm -and $kcls -notmatch "(?i)(?:visualTitle|subTitle)") {
+                                    if ($knm -notmatch "^[\uE000-\uF8FF]+$" -and $knm -notmatch "(?i)^visuals?\s+(?:are|is)\s+loading\.{0,3}$") {
+                                        $texts += $knm
+                                    }
+                                }
+                            } catch {
+                                $inspectFailures += 1
+                            }
+                        }
+                        if ($vcLoading) { $loadingVisuals += 1 }
+                        if ($hasErr) {
+                            if (-not $title -and $vname -match "^(.*?)\s*\.?\s*(?i:visual error:)") {
+                                $title = $Matches[1].Trim()
+                            }
+                            $skipTexts = @("See details", "Fix this", "Fix References", "Visuals are loading...")
+                            $errEls = @($errSpanEls) + @($errBoxEls)
+                            $errTexts = @()
+                            foreach ($ee in $errEls) {
+                                try {
+                                    $ecur = Read-UiaProp $ee "Current"
+                                    $ecls = [string](Read-UiaProp $ecur "ClassName")
+                                    $ect  = [string](Read-UiaProp (Read-UiaProp $ecur "ControlType") "ProgrammaticName")
+                                    if (-not $ect) { throw "empty ControlType.ProgrammaticName" }
+                                    $enm  = ([string](Read-UiaProp $ecur "Name")).Trim()
+                                    if ($ect -eq "ControlType.Text" -and $enm -and $ecls -notmatch "(?i)(?:visualTitle|subTitle)" -and $enm -ne $title -and $enm -notin $skipTexts -and $enm -notmatch "^[\uE000-\uF8FF]+$") {
+                                        $errTexts += $enm
+                                    }
+                                    $eKids = $ee.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+                                    for ($m = 0; $m -lt $eKids.Count; $m++) {
+                                        $ek = $eKids.Item($m)
+                                        try {
+                                            $ekcur = Read-UiaProp $ek "Current"
+                                            $ekcls = [string](Read-UiaProp $ekcur "ClassName")
+                                            $ekct  = [string](Read-UiaProp (Read-UiaProp $ekcur "ControlType") "ProgrammaticName")
+                                            if (-not $ekct) { throw "empty ControlType.ProgrammaticName" }
+                                            $ekn   = ([string](Read-UiaProp $ekcur "Name")).Trim()
+                                            if ($ekct -eq "ControlType.Text" -and $ekn -and $ekcls -notmatch "(?i)(?:visualTitle|subTitle)" -and $ekn -ne $title -and $ekn -notin $skipTexts -and $ekn -notmatch "^[\uE000-\uF8FF]+$") {
+                                                $errTexts += $ekn
+                                            }
+                                        } catch {
+                                            $inspectFailures += 1
+                                        }
+                                    }
+                                } catch {
+                                    $inspectFailures += 1
+                                }
+                            }
+                            $msg = ""
+                            foreach ($t in $errTexts) { $msg = $t; break }
+                            if (-not $msg -and $vname -match "(?i)visual error:\s*(.+)$") {
+                                $msg = $Matches[1].Trim()
+                            }
+                            if (-not $msg) {
+                                foreach ($t in $texts) {
+                                    if ($t -ne $title -and $t -notin $skipTexts) {
+                                        $msg = $t; break
+                                    }
+                                }
+                            }
+                            if (-not $msg) { $msg = "visual error reported by Power BI Desktop" }
+                            $errors += [pscustomobject]@{ visual = $title; message = $msg }
+                        }
+                    } catch {
+                        $inspectFailures += 1
+                    }
+                }
+            }
+            $needMore = ($loadingVisuals -gt 0) -or ($expectCount -gt 0 -and $inspectedVisuals -lt $expectCount)
+            if ($inspectFailures -gt 0 -or -not $needMore) { break }
+            if ($attempt -lt 3 -and $retryMs -gt 0) { Start-Sleep -Milliseconds $retryMs }
+        }
+        if ($checked) {
+            if ($inspectFailures -gt 0) {
+                $checked = $false
+                $reason = "visual inspection failed on $inspectFailures element(s)"
+            } elseif ($loadingVisuals -gt 0) {
+                $checked = $false
+                $reason = "$loadingVisuals visual(s) were still loading during UI Automation inspection"
+            } elseif ($expectCount -gt 0 -and $inspectedVisuals -lt $expectCount) {
+                $checked = $false
+                if ($inspectedVisuals -eq 0) {
+                    $reason = "no visuals were exposed to UI Automation on this page"
+                } else {
+                    $reason = "only $inspectedVisuals of $expectCount visual(s) were exposed to UI Automation on this page"
+                }
+            }
+        }
+    }
+    $results += [pscustomobject]@{ name = $pageName; checked = $checked; reason = $reason; errors = @($errors) }
+}
+[pscustomobject]@{ ok = $true; reason = ""; pages = @($results) } | ConvertTo-Json -Depth 6 -Compress
+'''
+
+
+def _visible_visual_count(page_dir: Path) -> int:
+    """Count visible non-group visuals on a page so UIA can detect missing or partial trees; malformed metadata blocks."""
+    visuals_root = page_dir / "visuals"
+    if not visuals_root.exists():
+        return 0
+    if not visuals_root.is_dir():
+        raise ValueError(f"malformed visuals directory: {page_dir.name}")
+    docs: dict[str, dict[str, Any]] = {}
+    seen_norm: set[str] = set()
+    for vf in sorted(visuals_root.glob("*/visual.json")):
+        try:
+            doc = json.loads(vf.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError) as exc:
+            raise ValueError(f"malformed visual.json: {page_dir.name}/{vf.parent.name}") from exc
+        if not isinstance(doc, dict):
+            raise ValueError(f"malformed visual.json: {page_dir.name}/{vf.parent.name}")  # noqa: TRY004
+        has_visual = "visual" in doc
+        has_group = "visualGroup" in doc
+        if (has_visual and not isinstance(doc["visual"], dict)) or (has_group and not isinstance(doc["visualGroup"], dict)) or (
+                has_visual == has_group):
+            raise ValueError(f"malformed visual.json: {page_dir.name}/{vf.parent.name}")
+        if "isHidden" in doc and not isinstance(doc["isHidden"], bool):
+            raise ValueError(f"malformed visual.json: {page_dir.name}/{vf.parent.name}")
+        if "parentGroupName" in doc and doc["parentGroupName"] is not None and not isinstance(doc["parentGroupName"], str):
+            raise ValueError(f"malformed visual.json: {page_dir.name}/{vf.parent.name}")
+        if "name" in doc and (not isinstance(doc["name"], str) or not doc["name"].strip()):
+            raise ValueError(f"malformed visual.json: {page_dir.name}/{vf.parent.name}")
+        vid = doc.get("name", vf.parent.name)
+        norm_id = vid.strip().casefold()
+        if norm_id in seen_norm:
+            raise ValueError(f"malformed visual.json: duplicate visual id {vid!r} on {page_dir.name}")
+        seen_norm.add(norm_id)
+        docs[vid] = doc
+
+    def hidden(doc: dict[str, Any]) -> bool:
+        cur: dict[str, Any] | None = doc
+        visited: set[int] = set()
+        while isinstance(cur, dict) and id(cur) not in visited:
+            visited.add(id(cur))
+            if cur.get("isHidden") is True:
+                return True
+            parent = cur.get("parentGroupName")
+            cur = docs.get(parent) if isinstance(parent, str) else None
+        return False
+
+    return sum(1 for d in docs.values() if isinstance(d.get("visual"), dict) and not hidden(d))
 
 
 def _pages(report: Path) -> dict[str, dict[str, Any]]:
-    """Visible pages in report order: {id: {name, canvas}}; hidden ones are left out."""
+    """Visible pages in report order: {id: {name, canvas, visuals}}; hidden ones are left out."""
     root, found = report / "definition" / "pages", {}
     try:
         order = json.loads((root / "pages.json").read_text(encoding="utf-8-sig")).get("pageOrder") or []
@@ -47,7 +408,8 @@ def _pages(report: Path) -> dict[str, dict[str, Any]]:
         if not isinstance(doc, dict):
             raise ValueError(f"malformed page.json: {page}")  # noqa: TRY004
         if doc.get("visibility") != "HiddenInViewMode":
-            found[page] = {"name": str(doc.get("displayName") or page), "canvas": (doc.get("width"), doc.get("height"))}
+            found[page] = {"name": str(doc.get("displayName") or page), "canvas": (doc.get("width"), doc.get("height")),
+                           "visuals": _visible_visual_count(files[page].parent)}
     return found
 
 
@@ -235,7 +597,107 @@ def _wait_loaded(port: LocalBridgePort, pid: int, pbip: Path) -> None:
                             "it waits at its sign-in window: sign in once, or close that window while look is running")
 
 
-def _capture(port: LocalBridgePort, pbip: Path, pages: dict[str, dict[str, Any]], out: Path) -> list[str]:
+def _parse_uia_errors(raw: Any, pages: dict[str, dict[str, Any]]) -> tuple[dict[str, list[str]], list[str]]:
+    """Validate and format UI Automation visual error results; malformed shapes never crash or silently pass."""
+    if not isinstance(raw, dict):
+        return {}, ["visual error check returned malformed data"]
+    if raw.get("ok") is False:
+        reason = str(raw.get("reason") or "unknown error").strip()[:200]
+        return {}, [f"visual error check did not run: {reason}"]
+    if raw.get("ok") is not True:
+        return {}, ["visual error check returned malformed status"]
+    entries = raw.get("pages")
+    if not isinstance(entries, list):
+        return {}, ["visual error check returned malformed page list"]
+    by_name: dict[str, list[dict[str, Any]]] = {}
+    notes: list[str] = []
+    malformed_page = False
+    for entry in entries:
+        if not isinstance(entry, dict) or not isinstance(entry.get("name"), str) or not entry["name"]:
+            malformed_page = True
+            continue
+        by_name.setdefault(entry["name"], []).append(entry)
+    if malformed_page:
+        notes.append("visual error check returned malformed page entry")
+    found: dict[str, list[str]] = {}
+    for page_id, info in pages.items():
+        name = str(info["name"])
+        matched = by_name.get(name)
+        if not matched:
+            notes.append(f"{name}: visual error check did not return a result")
+            continue
+        if len(matched) > 1:
+            notes.append(f"{name}: visual error check returned duplicate page results")
+        formatted: list[str] = []
+        bad_entry = False
+        for entry in matched:
+            checked = entry.get("checked") is True
+            if not checked:
+                reason = str(entry.get("reason") or "page was not inspected").strip()[:200]
+                notes.append(f"{name}: visual error check did not inspect this page ({reason})")
+            raw_errors = entry.get("errors")
+            if raw_errors is None and not checked:
+                continue
+            if not isinstance(raw_errors, list):
+                notes.append(f"{name}: visual error check returned malformed error list")
+                continue
+            for item in raw_errors:
+                if not isinstance(item, dict):
+                    bad_entry = True
+                    continue
+                raw_visual, raw_message = item.get("visual"), item.get("message")
+                if (raw_visual is not None and not isinstance(raw_visual, str)) or (
+                        raw_message is not None and not isinstance(raw_message, str)):
+                    bad_entry = True
+                    continue
+                visual = (raw_visual or "").strip()
+                message = (raw_message or "").strip()
+                if not message and not visual:
+                    bad_entry = True
+                    continue
+                text = f"“{visual}”: {message or 'visual error'}" if visual else message
+                if text not in formatted:
+                    formatted.append(text)
+        if bad_entry:
+            notes.append(f"{name}: visual error check returned malformed error entry")
+        if formatted:
+            found[page_id] = formatted
+    return found, notes
+
+
+def _uia_visual_errors(pid: int, pages: dict[str, dict[str, Any]], timeout: int | None = None) -> tuple[dict[str, list[str]], list[str]]:
+    """Inspect `pages` on Desktop `pid` via built-in Windows UI Automation (read-only, zero third-party deps)."""
+    if not _is_windows() or not pages:
+        return {}, []
+    timeout = _uia_timeout(pages) if timeout is None else timeout
+    with tempfile.TemporaryDirectory(prefix="vqs-uia-", ignore_cleanup_errors=True) as tmp:
+        req = Path(tmp) / "req.json"
+        req.write_text(json.dumps({
+            "pid": pid,
+            "pages": [str(info["name"]) for info in pages.values()],
+            "expected_visuals": {str(info["name"]): int(info.get("visuals", 1)) for info in pages.values()},
+        }, ensure_ascii=False), encoding="utf-8")
+        try:
+            proc = subprocess.run(
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", _UIA_SCRIPT],
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                timeout=timeout, check=False, env={**os.environ, "VQS_UIA_REQ": str(req)})
+        except subprocess.TimeoutExpired:
+            return {}, ["visual error check timed out"]
+        except OSError as exc:
+            return {}, [f"visual error check could not start: {exc}"]
+    if proc.returncode != 0 or not proc.stdout.strip():
+        detail = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()[:200]
+        return {}, [f"visual error check failed: {detail}"]
+    try:
+        payload = json.loads(proc.stdout)
+    except ValueError as exc:
+        return {}, [f"visual error check returned invalid JSON: {exc}"]
+    return _parse_uia_errors(payload, pages)
+
+
+def _capture(port: LocalBridgePort, pbip: Path, pages: dict[str, dict[str, Any]], out: Path,
+             errors: dict[str, list[str]] | None = None, uia_notes: list[str] | None = None) -> list[str]:
     """Capture `pages` into out/<n>.png; returns notes. Closes the window it opened, and no other."""
     notes, pid = [], _open(port, pbip)
     try:
@@ -266,6 +728,17 @@ def _capture(port: LocalBridgePort, pbip: Path, pages: dict[str, dict[str, Any]]
                     continue
             else:  # still useful: the page plus Desktop's margins and filter pane
                 shot.replace(final)
+        if errors is not None:
+            if hasattr(port, "visual_errors"):
+                found, err_notes = _parse_uia_errors(port.visual_errors(pid, pages), pages)
+            elif isinstance(port, LocalBridgePort) and _is_windows():
+                found, err_notes = _uia_visual_errors(pid, pages)
+            else:
+                found, err_notes = {}, []
+            errors.update(found)
+            notes += err_notes
+            if uia_notes is not None:
+                uia_notes += err_notes
     finally:
         _close(pid)
     return notes
@@ -278,6 +751,7 @@ def _write_html(out: Path, title: str, rows: list[dict[str, Any]]) -> Path:
                         f'{Path(row[side]).name}" alt="{html.escape(row["name"])}, {side}"></figure>'
                         for side in ("before", "after") if side in row)
         said = [f"{text}: {html.escape(', '.join(row[key]) if isinstance(row[key], list) else row[key]) or 'nothing'}" for key, text in (
+            ("visual_errors", "Visual errors in Power BI Desktop"), ("visual_errors_before", "Visual errors before"),
             ("nearly_empty_now", "Shows almost nothing now"), ("looks_different", "Looks different"), ("without_a_reason_in_the_files", "Changed without a reason in the files"),
             ("changed_but_looks_the_same", "Changed in the files, but looks the same")) if key in row]
         body.append(f"<h2>{html.escape(row['name'])}</h2><p>{'<br>'.join(said)}</p><div>{shots}</div>")
@@ -293,7 +767,7 @@ def _write_html(out: Path, title: str, rows: list[dict[str, Any]]) -> Path:
 def look(report: str | Path, baseline: str | Path | None = None, out: Path | None = None,
          pages: list[str] | None = None, port: LocalBridgePort | None = None) -> dict[str, Any]:
     """Render `report` (and `baseline`); with a baseline only changed pages, unless `pages` names them."""
-    if port is None and os.name != "nt":
+    if port is None and not _is_windows():
         raise ValueError("look needs Windows with Power BI Desktop")
     files = {**({"before": baseline} if baseline is not None else {}), "after": report}
     if any(str(path).casefold().endswith(".pbit") for path in files.values()):
@@ -344,6 +818,7 @@ def _look(files: dict[str, str | Path], sides: dict[str, tuple[str, str | None]]
     if out.exists() and any(out.iterdir()):
         raise ValueError(f"--out is not empty: {out}")
     rows = {p: {"page": p, "name": i["name"]} for p, i in wanted.items()}
+    uia_failed: list[str] = []
     with tempfile.TemporaryDirectory(prefix="vqs-look-", ignore_cleanup_errors=True) as tmp:
         for side, (_, model) in sides.items():
             shown = {p: listed[side][p] for p in wanted if p in listed[side]}
@@ -351,9 +826,14 @@ def _look(files: dict[str, str | Path], sides: dict[str, tuple[str, str | None]]
                 continue
             (out / side).mkdir(parents=True, exist_ok=True)
             pbip = _stage(files[side], reports[side], model, caches.get(side), Path(tmp).resolve() / side)
-            notes += [f"{side}: {n}" for n in _capture(port, pbip, shown, out / side)]
+            side_errors: dict[str, list[str]] = {}
+            side_uia_notes: list[str] = []
+            notes += [f"{side}: {n}" for n in _capture(port, pbip, shown, out / side, errors=side_errors, uia_notes=side_uia_notes)]
+            uia_failed += [f"{side}: {n}" for n in side_uia_notes]
             for n, page in enumerate(shown, 1):
                 rows[page][side] = str(out / side / f"{n:02d}.png")
+                if page in side_errors:
+                    rows[page]["visual_errors" if side == "after" else "visual_errors_before"] = side_errors[page]
         for _ in range(10):  # Desktop releases its files a moment after it is closed
             shutil.rmtree(tmp, ignore_errors=True)
             if not Path(tmp).exists():
@@ -365,12 +845,18 @@ def _look(files: dict[str, str | Path], sides: dict[str, tuple[str, str | None]]
         _differences(rows, reports, {p: i["canvas"] for p, i in wanted.items()}, _expected(sides, bool(diff.get("global_changed"))))
     done = list(rows.values())
     prompts = write_prompts(out, done, reports["before"]) if baseline is not None else []
+    broken = any("visual_errors" in row for row in done)
     empty = any("nearly_empty_now" in row for row in done)
-    return {"tool": "vqs.look", "verdict": "needs_review" if empty else "pass",
-            **({"reason": "a visual that showed data before shows almost nothing now: see nearly_empty_now"} if empty else {}),
+    reasons = [
+        *(["Power BI Desktop reported visual errors on rendered pages: see visual_errors"] if broken else []),
+        *(["Power BI Desktop visual error check could not verify all rendered pages: see notes"] if uia_failed else []),
+        *(["a visual that showed data before shows almost nothing now: see nearly_empty_now"] if empty else []),
+    ]
+    return {"tool": "vqs.look", "verdict": "needs_review" if (broken or empty or uia_failed) else "pass",
+            **({"reason": "; ".join(reasons)} if reasons else {}),
             "html": str(_write_html(out, reports["after"].stem, done)),
             "pages": done, "notes": notes,
             **({"reader_test": {"prompts": prompts, "next": "optional: give each prompt to 3 fresh small models, save the "
                                 f"replies as answers-before-1.json, answers-after-1.json and so on in {out}, then run: "
                                 f"vqs reader {out}"}} if prompts else {}),
-            "note": "pictures for a person or agent to compare; VQS only names visuals that changed or went empty"}
+            "note": "pictures for a person or agent to compare; VQS reports Desktop visual errors, changed visuals and emptied charts"}

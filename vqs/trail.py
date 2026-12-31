@@ -563,7 +563,7 @@ def _origins(view: Any, graph: _Graph, used: list[str], tables: set[str], throug
         all_ = graph.below(used, shown | near)
 
     def formula(name: str, long: int) -> str:
-        dax = view.dax[name]
+        dax = _private(view.dax[name], None)
         return f"  {name} = {dax if len(dax) <= long else f'{dax[:long - 300]} ... {dax[-250:]}'}"  # what it returns is at its end
 
     if used and not view.dax:
@@ -574,7 +574,7 @@ def _origins(view: Any, graph: _Graph, used: list[str], tables: set[str], throug
     if steps := [n for n in through if n not in below["measure"]]:
         lines += ["", "FORMULAS THAT USE IT", *(formula(n, 700) for n in steps[:15]), *([f"  and {len(steps) - 15} more"] if len(steps) > 15 else [])]
     if below["function"]:
-        lines += ["", "FUNCTIONS THEY CALL", *(f"  {n} = {sheets._one_line(model['functions'][n])[:_LONG]}" for n in below["function"])]
+        lines += ["", "FUNCTIONS THEY CALL", *(f"  {n} = {_private(sheets._one_line(model['functions'][n]), _LONG)}" for n in below["function"])]
     columns: dict[str, set[str]] = defaultdict(set)
     for one in all_["column"]:
         table, column = one.split("\0")
@@ -585,7 +585,7 @@ def _origins(view: Any, graph: _Graph, used: list[str], tables: set[str], throug
     if groups:
         lines += ["", "CALCULATION GROUPS (each can change every formula)"]
     for t, found in groups.items():
-        items = [f"{n} = {dax if len(dax := sheets._one_line(d)) <= 300 else dax[:300] + ' ...'}" for n, d in model["tables"][t]["items"].items()]
+        items = [f"{n} = {_private(sheets._one_line(d), 300)}" for n, d in model["tables"][t]["items"].items()]
         uses = [name for kind, name in found if kind == "measure"]
         lines.append(f"  {t}: {'; '.join(items[:12])}" + (f"; and {len(items) - 12} more" if len(items) > 12 else "")
                      + (f"; formulas they use: {', '.join(uses[:40])}" + (f" and {len(uses) - 40} more" if len(uses) > 40 else "") if uses else ""))
@@ -597,8 +597,8 @@ def _origins(view: Any, graph: _Graph, used: list[str], tables: set[str], throug
         way = graph.path(table, base, off_too=False, role=True)  # a rule on a connected table takes rows away here too
         if way is not None or table in behind:
             note = " (through a relationship)" if way else " (no relationship takes this rule to the number)" if way is None and base else ""
-            rules.append(f"  readers in role {role} see only {table} where {_private(rule)}{note}")
-    rules += [f"  readers in role {role} cannot see {', '.join(hidden[:6])}" for role, names in model["unseen"].items()
+            rules.append(f"  readers in role {_private_value(role)} see only {table} where {_private(rule)}{note}")
+    rules += [f"  readers in role {_private_value(role)} cannot see {', '.join(hidden[:6])}" for role, names in model["unseen"].items()
               if (hidden := [n for n in names if n.split("[")[0] in behind])]
     if rules:
         lines += ["", "SECURITY ROLES", *rules[:8], *([f"  and {len(rules) - 8} more rules"] if len(rules) > 8 else [])]
@@ -611,10 +611,13 @@ _UNUSUAL = ((r"Value\.NativeQuery|\[\s*Query\s*=", "a handwritten database query
             (r"Table\.RemoveRowsWithErrors\b", "drops rows with errors"))
 
 
-def behind_pages(view: Any, model_dir: str | Path | None, project: Path, most: int = 40) -> list[str]:
+def behind_pages(view: Any, model_dir: str | Path | None, project: Path, most: int = 40,
+                 *, cache: dict[str, Any] | None = None) -> list[str]:
     """What the data queries leave out, the relationships and what else changes the numbers readers see, in a few lines."""
     try:
-        model = _model(model_dir, project)
+        model = cache["model"] if cache is not None and "model" in cache else _model(model_dir, project)
+        if cache is not None:
+            cache["model"] = model
     except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
         return ["DATA QUERIES", "  the data model is damaged and could not be read: say so"]
     if not model["tables"]:
@@ -632,8 +635,17 @@ def behind_pages(view: Any, model_dir: str | Path | None, project: Path, most: i
         entry = model["tables"][table]
         queries = [_with_queries(model, part) for part in entry["parts"]]
         text = "\n".join(queries)
-        if entry["how"] == "calculated" or entry["items"]:
+        if entry["items"]:
             facts = []
+        elif entry["how"] == "calculated":
+            safe = _private(sheets._one_line(entry["text"]), limit=None)
+            choices = re.findall(r"""\(\s*"((?:[^"]|"")*)"\s*,\s*(?i:NAMEOF)\s*\(\s*(.+?)\s*\)\s*,""", safe)
+            if choices:
+                facts = ["choice of fields: " + ", ".join(f"{label} → {field}" for label, field in choices[:12])]
+            elif safe:
+                facts = [f"calculated table: {_private(safe, 260)}"]
+            else:
+                facts = []
         elif not queries or entry["how"] in ("entity", "directLake"):
             unread.append(table)
             continue
@@ -652,18 +664,75 @@ def behind_pages(view: Any, model_dir: str | Path | None, project: Path, most: i
     lines += [*links[:most + 1], *([f"  and {len(links) - most - 1} more"] if len(links) > most + 1 else [])]
     if groups := sorted(t for t, e in model["tables"].items() if e["items"]):
         lines.append(f"CALCULATION GROUPS (each can change every formula): {', '.join(groups[:10])}")
+        for t in groups[:6]:
+            items = [f"{n} = {_private(sheets._one_line(d), 180)}" for n, d in list(model["tables"][t]["items"].items())[:8]]
+            if items:
+                lines.append(f"  {t}: {'; '.join(items)}")
     if roles := sorted(model["roles"].keys() | model["unseen"].keys()):
-        lines.append(f"SECURITY ROLES (their readers see less): {', '.join(roles[:10])}")
+        lines.append(f"SECURITY ROLES (their readers see less): {', '.join(_private_value(r) for r in roles[:10])}")
+        for role in roles[:8]:
+            parts = [f"{t} where {_private(rule)}" for t, rule in model["roles"].get(role, {}).items()]
+            if unseen := model["unseen"].get(role):
+                parts.append("cannot see " + ", ".join(unseen[:6]))
+            if parts:
+                lines.append(f"  role {_private_value(role)}: {'; '.join(parts[:6])}")
     return lines
+
+
+def used_calculated_columns(view: Any, model_dir: str | Path | None, project: Path, most: int = 30,
+                            *, cache: dict[str, Any] | None = None) -> list[str]:
+    """DAX of calculated columns shown on pages, used in filters, or referenced by used measures."""
+    try:
+        model = cache["model"] if cache is not None and "model" in cache else _model(model_dir, project)
+        if cache is not None:
+            cache["model"] = model
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        return []
+    if not model["tables"]:
+        return []
+    graph = _Graph({**model["kpis"], **view.dax}, model)
+    visuals = [v for rows in view.rows.values() for v in rows]
+    names = [n for v in visuals for n in view.measures(v)]
+    direct: set[str] = set()
+
+    def add_col(table_name: Any, col_name: Any) -> None:
+        if isinstance(table_name, str) and isinstance(col_name, str) and (t := graph.tables.get(table_name.casefold())):
+            cols = model["tables"][t]["columns"]
+            match = col_name if col_name in cols else next((c for c in cols if c.casefold() == col_name.casefold()), None)
+            if match and cols.get(match):
+                direct.add(f"{t}\0{match}")
+
+    for v in visuals:
+        for f in v.get("fields") or ():
+            if f.get("kind") == "Column":
+                add_col(f.get("table"), f.get("name"))
+        for table_name, col_name in v.get("kept_cols") or ():
+            add_col(table_name, col_name)
+    root = getattr(view, "root", None)
+    pages = getattr(view, "pages", None)
+    for holder in ([root, *(pages.values() if isinstance(pages, dict) else ())] if isinstance(root, dict) or isinstance(pages, dict) else ()):
+        if isinstance(holder, dict) and holder.get("filterConfig"):
+            for table_name, col_name in sheets._column_refs(holder.get("filterConfig")):
+                add_col(table_name, col_name)
+    all_cols = list(dict.fromkeys([*sorted(direct), *graph.below(names)["column"]]))
+    out = []
+    for item in all_cols[:most]:
+        table, col = item.split("\0", 1)
+        if dax := model["tables"].get(table, {}).get("columns", {}).get(col):
+            out.append(f"  {table}[{col}] = {_private(sheets._one_line(dax), 500)}")
+    if len(all_cols) > most:
+        out.append(f"  and {len(all_cols) - most} more calculated columns")
+    return out
 
 
 def _told(model: dict[str, Any], table: str, columns: set[str]) -> str:
     entry = model["tables"][table]
     text, parts = entry["text"], []
     if entry["how"] == "calculated":
-        choices = re.findall(r"""\(\s*"((?:[^"]|"")*)"\s*,\s*(?i:NAMEOF)\s*\(\s*(.+?)\s*\)\s*,""", text)
+        safe = _private(sheets._one_line(text), limit=None)
+        choices = re.findall(r"""\(\s*"((?:[^"]|"")*)"\s*,\s*(?i:NAMEOF)\s*\(\s*(.+?)\s*\)\s*,""", safe)
         parts.append("a choice of fields: " + ", ".join(f"{label} → {field}" for label, field in choices[:30]) if choices
-                     else f"made by a formula: {sheets._one_line(text)[:700]}")
+                     else f"made by a formula: {_private(safe, 700)}")
     elif entry["how"] in ("entity", "directLake"):
         parts.append("read directly from a lakehouse or warehouse")
     elif text:
@@ -674,7 +743,7 @@ def _told(model: dict[str, Any], table: str, columns: set[str]) -> str:
         if "Value.NativeQuery" in text or re.search(r"\[\s*Query\s*=", text):
             parts.append("by a handwritten database query, which may leave rows out")
         parts += _left_out(queries)
-    parts += [f"column {c} = {sheets._one_line(entry['columns'][c])[:700]}" for c in sorted(columns)]
+    parts += [f"column {c} = {_private(sheets._one_line(entry['columns'][c]), 700)}" for c in sorted(columns)]
     return "; ".join(parts) or "no source found"
 
 
@@ -724,10 +793,26 @@ def _kept_rows(query: str) -> list[str]:
     return list(dict.fromkeys(out))
 
 
-def _private(text: str) -> str:
+_PRIVATE_QUOTED = re.compile(
+    r'\\|@|//|"/|/.*/|[A-Za-z]:/|\blocalhost(?::\d+)?\b|(?:^|["\s])\.{1,2}/|'
+    r'(?i:\b(?:secrets?|creds?|credentials?|tokens?|passwd|passwords?|private|internal|keys?|config|etc|home|users?|var|tmp|mnt|opt|srv|uploads?)/)|'
+    r'\w\.[A-Za-z]{2,}|\d\.\d+\.\d'
+)
+_PRIVATE_BARE = re.compile(
+    r'(?:https?://\S+|//\S+|[A-Za-z]:[\\/]\S*|\b[^\s"\']+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b|\blocalhost(?::\d+)?\b|'
+    r'(?i:\b(?:secrets?|creds?|credentials?|tokens?|passwd|passwords?|private|internal|keys?|config)/\S*))'
+)
+
+
+def _private_value(text: str) -> str:
+    """Redact bare unquoted paths, URLs, emails and localhost references from labels such as role names or filter values."""
+    return _PRIVATE_BARE.sub("...", text)
+
+
+def _private(text: str, limit: int | None = 200) -> str:
     """Without texts that look like an address, a path or a person's e-mail; a long one is cut."""
-    text = re.sub(r'"(?:[^"]|"")*"', lambda m: '"..."' if re.search(r'\\|@|//|"/|/.*/|\w\.[A-Za-z]{2,}|\d\.\d+\.\d', m[0]) else m[0], text)
-    return text if len(text) <= 200 else text[:200] + " ..."
+    text = re.sub(r'"(?:[^"]|"")*"', lambda m: '"..."' if _PRIVATE_QUOTED.search(m[0]) else m[0], text)
+    return text if limit is None or len(text) <= limit else text[:limit] + " ..."
 
 
 def _links(graph: _Graph, tables: set[str], base: set[str]) -> list[str]:
