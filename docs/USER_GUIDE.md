@@ -40,7 +40,7 @@ npm install --global @microsoft/powerbi-report-authoring-cli@0.5.0
 vqs doctor
 ```
 
-No access to PyPI? The [latest release](https://github.com/analienx/visual-quality-system/releases/latest) has the same files. Compare their SHA-256 with `SHA256SUMS`, then `python -m pip install ./visual_quality_system-0.15.0-py3-none-any.whl`.
+No access to PyPI? The [latest release](https://github.com/analienx/visual-quality-system/releases/latest) has the same files. Compare their SHA-256 with `SHA256SUMS`, then `python -m pip install ./visual_quality_system-0.16.0-py3-none-any.whl`.
 
 `vqs doctor` shows what is missing. Only `vqs look` needs Power BI Desktop; everything else runs without it, also on a Mac or in CI.
 
