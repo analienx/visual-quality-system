@@ -6,7 +6,13 @@
 
 ## Published versions
 
-### v0.15.0 — latest
+### v0.16.0 — candidate (PR #243)
+
+**Release preparation, 31 December 2026 (tag/publish pending merge).** Fail-closed Desktop UIA visual error detection, layered-transparency compositing and interval-bounds contrast repair (`232/237` dark clean, `0` regressions across `520` SHA-256 stamped receipts), stricter path redaction, lossless 60k `--ask` truncation, and 3-arm AI review benchmark (`control` vs `v0.15.0` vs `v0.16.0`). Multiple independent review rounds cleared `962bb2d..96f9d87`; `96f9d87..25254fd` has author-side adversarial review, Windows CI (`1,510 passed, 5 skipped`), and full sweep provenance.
+
+[Detailed release notes, review trail and benchmark](RELEASE_NOTES_v0.16.0.md)
+
+### v0.15.0 — latest published
 
 **Published 29 December 2026.** Company colours and dark mode for many reports stay readable on panels, cards, buttons and page pictures. `vqs gate` fails when a change adds something readers would misunderstand, and agents know when to use VQS. Tested on 260 public reports and 100 unseen ones.
 

@@ -1,13 +1,14 @@
 # Tested on 260 reports: where VQS clearly helps, and where it does not
 
-Measured in December 2026 on public Power BI reports from GitHub and Microsoft: 220 from GitHub projects, 21 from Microsoft and 19 large ones. The reports belong to other people, so only totals are shown here, no names or pictures. The restyle and check numbers are for v0.15.0; the studies with AI agents ran on versions shortly before it.
+Measured in December 2026 on public Power BI reports from GitHub and Microsoft: 220 from GitHub projects, 21 from Microsoft and 19 large ones. The reports belong to other people, so only totals are shown here, no names or pictures. The restyle and check numbers below are updated for **`v0.16.0` (`25254fd`)** alongside `v0.15.0` baselines; the earlier Haiku/Sonnet studies ran on versions shortly before `v0.15.0`, and the 3-arm `muse-ember-1.1` AI review comparison ran directly on `v0.15.0` (`79f92ad`) and `v0.16.0` (`25254fd`).
 
 ## Clear benefit
 
 | Use case | Without VQS | With VQS | Measured on |
 |---|---|---|---|
 | **Company colours for many reports**, without AI | Only the theme switched, as in Power BI's own menu: 20 of 237 reports become harder to read | **None of 237** (and 2 of 96 unseen on first run, 0 after fixes) | 237 + 96 public reports |
-| **Dark mode for many reports**, without AI | Only the theme switched: 99 of 237 come out clean, 109 become harder to read | **226 of 237 clean**, none harder to read (and **94 of 96** unseen, none harder) | the same reports |
+| **Dark mode for many reports**, without AI | Only the theme switched: 99 of 237 come out clean, 109 become harder to read | **`232` of `237` clean** (`226` in `v0.15.0`), none harder to read (and **94 of 96** unseen in `v0.15.0`, none harder) | the same reports |
+| **AI report review on a capable model** (`muse-ember-1.1 xhigh`) | No VQS (`control`): `106` serious real problems, `33/197` (`16.8%`) wrong claims, `432` calls | **`v0.16.0`:** **`129` serious real** (+21.7%), **`10/188` (`5.3%`) wrong** (3.1x fewer), `11` wins / `3` losses / `6` ties (`p = 0.0574`), **`319` calls** (−26.2%) | 20 public reports (reused from `v0.15.0`, blind Gemini judges; see [3-arm comparison](RELEASE_NOTES_v0.16.0.md#2-ai-review-benchmark-control-vs-v0150-vs-v0160)) |
 | **Edits by a small AI model in a report with a hidden fault** (Haiku) | 12 of 24 right, or the person was told | **24 of 24**, for 2.0 instead of 1.1 cents | 8 public reports, 3 runs each |
 
 A hidden fault is, for example, a chart that shows the same number in every bar because two tables are not connected. `vqs check` finds one that makes a number or title misleading in 12 of 250 public reports, about 1 in 20.
@@ -28,7 +29,7 @@ These missed the target we had set before the test, or are too small to rely on.
 |---|---|
 | A simple edit in a report without faults | Right with and without VQS. VQS doubled the cost, from 0.5 to 1.0 cent |
 | The most thorough review | An agent that relied on VQS alone found **fewer** real problems: 97 against 132 in 30 reports. The skill now tells agents to read the formulas themselves; the review row above is the result |
-| Review by a small AI model (Haiku) on 20 reports VQS had never seen | Missed the marks set beforehand, twice. Serious real problems: 48 without VQS, **44** with it; wrong claims 9% and **13%**; $0.10 and $0.04 a report. After fixing `--ask`: 54 without, **45** with it; wrong claims 10% and 11%. Use `--ask` as a cheap first look, not as the review |
+| Review by a small AI model (Haiku) on 20 reports VQS had never seen (`v0.15.0`) | Missed the marks set beforehand, twice: `48` vs `44` serious (`9%` vs `13%` wrong), then after fixing `--ask` `54` vs `45` (`10%` vs `11%` wrong). On **`muse-ember-1.1 xhigh`** on those same 20 reports, **both `v0.15.0` and `v0.16.0` strongly beat no-VQS**; directly head-to-head, `v0.16.0` vs `v0.15.0` is `10` wins / `6` losses / `4` ties (`p = 0.4545`), `136` vs `134` serious, `8.0%` vs `7.2%` wrong, with **`−16.1%` calls** (median `21.0 -> 15.5`), **`−11.4%` input tokens**, **`−12.1%` time**, and **`0` stale-`queryRef` errors** (vs `6` control, `2` `v0.15.0`). Benefit depends heavily on the model used. |
 | Edits by a stronger model in a report with a hidden fault | Sonnet: 3 of 4 without, 4 of 4 with VQS, at 1.6 times the cost. Too few to call |
 | Asking an agent where a number comes from | Three small tests: two missed the target, the third was about equal |
 
@@ -36,18 +37,18 @@ These missed the target we had set before the test, or are too small to rely on.
 
 260 reports went in, once for dark mode in one set of brand colours and once for a light look in another. **239 came out as a new copy each time, with no crash, no changed original and no new error in Microsoft's validator.** The other 21 were refused with a reason: in 19 the project is incomplete, damaged or keeps its model elsewhere, and in 2 files could not be copied. Contrast could be measured in 237.
 
-| 237 reports, 1,596 pages, 30,320 measured texts | Original | Theme only | With VQS |
-|---|---|---|---|
-| **Dark mode:** pages that are dark | 159 | 864 | **1,595** |
-| Visuals still on a light background | 9,221 | 3,521 | **9** |
-| Unreadable texts (contrast below 3:1) | 442 | 4,176 | **7** |
-| Hard to read (3:1 to 4.5:1) | 1,152 | 1,042 | **37** |
-| Reports with more unreadable texts than the original | | 109 | **0** |
-| **Light brand colours:** unreadable texts | 442 | 588 | **82** |
-| Hard to read | 1,152 | 716 | **368** |
-| Reports with more unreadable texts than the original | | 20 | **0** |
+| 237 reports, 1,596 pages, 30,324 measured texts | Original | Theme only | `v0.15.0` | **`v0.16.0`** |
+|---|---|---|---|---|
+| **Dark mode:** pages that are dark | 159 | 864 | 1,595 | **`1,596`** |
+| Visuals still on a light background | 9,221 | 3,521 | 9 | **`2`** |
+| Unreadable texts (contrast below 3:1) | 442 | 4,176 | 7 | **`4`** |
+| Hard to read (3:1 to 4.5:1) | 1,152 | 1,042 | 37 | **`28`** |
+| Reports with more unreadable texts than the original | | 109 | 0 | **`0`** |
+| **Light brand colours:** unreadable texts | 442 | 588 | 82 | **`76`** |
+| Hard to read | 1,152 | 716 | 368 | **`354`** |
+| Reports with more unreadable texts than the original | | 20 | 0 | **`0`** |
 
-"Clean" in the first table means: every page dark, no visual left on a light background and no unreadable text. Another 855 texts could not be measured, mostly because they lie on SVG or missing pictures. Numbers of bars and lines were measured only where the report fixes their place and colour; Power BI places the others itself.
+"Clean" in the first table means: every page dark, no visual left on a light background and no unreadable text (`232` of `237` in `v0.16.0`, up from `226` in `v0.15.0`; `226` vs `218` if weak texts are also required to be `0`). All `520` `v0.16.0` receipts record source/output SHA-256 digests and `untouched: true`, with `0` regressions vs `v0.15.0` or original. Another 855 texts could not be measured, mostly because they lie on SVG or missing pictures. Numbers of bars and lines were measured only where the report fixes their place and colour; Power BI places the others itself.
 
 `vqs gate --style-only`, VQS's own check that only the look changed, accepted 235 of the 239 dark copies and 231 of the light ones. In 2 it could not read the model. The other 2 and 6 are for a person to look at, mostly texts on a page picture, which it cannot judge.
 
@@ -93,7 +94,8 @@ These are rules, not opinions: the same report always gives the same findings. H
 
 ## Independent review
 
-A separate AI reviewer, which did not write the code, went through this version across multiple rounds and tried to break it. It found 19 faults that our own tests had missed. Each one is fixed and has a test that fails without the fix, and the final code (`192be75`) passed independent review. The subsequent docs-only commit updates the final 260-report numbers and release wording without changing code.
+- **`v0.15.0`:** a separate AI reviewer, which did not write the code, went through that version across multiple rounds and found 19 faults that our own tests had missed. Each one was fixed with a regression test, and `192be75` passed independent review.
+- **`v0.16.0` (PR #243):** multiple independent review rounds across `962bb2d..96f9d87` caught and verified fixes for silent UIA false-pass conditions, malformed/duplicate metadata, truncation, filled lines, path-redaction leaks, report `141`'s light-mode regression, and layered-transparency blending. The subsequent hardening commits (`96f9d87..25254fd`) underwent author-side adversarial review, Windows CI (`1,510 passed, 5 skipped`), and the provenance-stamped 260-report sweep (`0` regressions), with no separate post-hoc external `APPROVE`. See the full trail in [v0.16.0 release notes](RELEASE_NOTES_v0.16.0.md#3-independent-review-trail--enterprise-readiness-summary).
 
 ## Check it yourself
 

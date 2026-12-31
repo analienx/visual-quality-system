@@ -5,7 +5,7 @@
 
 [![CI](https://github.com/analienx/visual-quality-system/actions/workflows/ci.yml/badge.svg)](https://github.com/analienx/visual-quality-system/actions/workflows/ci.yml) [![Latest Release](https://img.shields.io/github/v/release/analienx/visual-quality-system?label=release)](https://github.com/analienx/visual-quality-system/releases/latest) [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB)](pyproject.toml) [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-18977A)](LICENSE)
 
-**Start here:** [What do you want to do?](#what-do-you-want-to-do) · [Quickstart](#quickstart) · [Test results](#tested-on-260-public-reports) · [How it works](#how-vqs-works) · [Documentation](#documentation)<br>**Direct links:** [Download v0.15.0](https://github.com/analienx/visual-quality-system/releases/latest) · [User guide](docs/USER_GUIDE.md) · [AI agent setup](docs/AI_AGENT_QUICKSTART.md) · [Release notes](docs/RELEASE_NOTES_v0.15.0.md) · [Issues](https://github.com/analienx/visual-quality-system/issues)
+**Start here:** [What do you want to do?](#what-do-you-want-to-do) · [Quickstart](#quickstart) · [Test results](#tested-on-260-public-reports) · [How it works](#how-vqs-works) · [Documentation](#documentation)<br>**Direct links:** [Download v0.16.0](https://github.com/analienx/visual-quality-system/releases/latest) · [User guide](docs/USER_GUIDE.md) · [AI agent setup](docs/AI_AGENT_QUICKSTART.md) · [Release notes](docs/RELEASE_NOTES_v0.16.0.md) · [Issues](https://github.com/analienx/visual-quality-system/issues)
 
 [![Visual Quality System (VQS) Power BI Desktop report with Organic Dark theme](docs/images/adaptive-showcase/organic-palette-dark/executive-overview.webp)](docs/REAL_THEME_SHOWCASE.md#organic-palette)
 
@@ -26,7 +26,7 @@
 In the browser you need nothing. For the command line you need Python 3.11+ and Node.js:
 
 ```bash
-python -m pip install visual-quality-system   # or visual_quality_system-0.15.0-py3-none-any.whl from the release page
+python -m pip install visual-quality-system   # or visual_quality_system-0.16.0-py3-none-any.whl from the release page
 npm install --global @microsoft/powerbi-report-authoring-cli@0.5.0
 vqs check "Sales.pbix"                                              # what readers may misunderstand
 vqs restyle "Sales.pbix" --palette petrol-gold --out "C:/Work/new"  # a new, validated .pbix with its data
@@ -40,14 +40,14 @@ vqs restyle "Sales.pbix" --palette petrol-gold --out "C:/Work/new"  # a new, val
 | :--- | :--- | :--- |
 | New brand colours: reports that became harder to read | 20 | **0** |
 | Dark mode: reports that became harder to read | 109 | **0** |
-| Dark mode: every page dark, no bright visual, no unreadable text | 99 | **226** |
+| Dark mode: every page dark, no bright visual, no unreadable text | 99 | **232** |
 
-No crash, no original changed, no new error in Microsoft's validator. On **100 other unseen reports** (96 measurable), the first run had **0** harder to read in dark mode (`94` clean) and `2` in light colours (`0` after fixing the four faults it found). An independent AI reviewer tried to break this version and found 19 faults that our tests had missed; all are fixed. In a small study on 8 reports with a hidden fault, a small AI model got **24 of 24 edits right with VQS, and 12 of 24 without**. [All results, also where VQS does not help](docs/TEST_RESULTS.md).<br>**Large reports:** 150 pages with 1,620 visuals take about 2.5 minutes, and an AI agent reads about 4,300 tokens instead of 2.9 million. [How to work with them](docs/USER_GUIDE.md#large-reports).
+No crash, no original changed, no new error in Microsoft's validator, and **0 regressions** vs `v0.15.0` across 520 SHA-256 stamped receipts (`232` vs `226` clean, `2` vs `9` light visuals left, `4` vs `7` unreadable dark). On **100 other unseen reports** tested in `v0.15.0` (96 measurable), the first run had **0** harder to read in dark mode (`94` clean) and `2` in light colours (`0` after fixes). Multiple independent reviews caught and verified P1/P2 fixes across `v0.15.0` and `v0.16.0`; in a 3-arm AI review benchmark on `muse-ember-1.1 xhigh` (20 reused reports, blind Gemini judges), **`v0.16.0` beat no-VQS clearly** (`129` vs `106` serious, `5.3%` vs `16.8%` wrong, `−26.2%` calls) and cut calls **`−16.1%`** vs `v0.15.0` with similar quality. [All results, caveats, and review trail](docs/RELEASE_NOTES_v0.16.0.md) · [Full test results](docs/TEST_RESULTS.md).<br>**Large reports:** 150 pages with 1,620 visuals take about 2.5 minutes, and an AI agent reads about 4,300 tokens instead of 2.9 million. [How to work with them](docs/USER_GUIDE.md#large-reports).
 
 ## How VQS works
 `Copy` -> `Restyle or fix` -> `Check with Microsoft's validator and vqs gate` -> `Look at the pages` -> `You decide`<br>
 `vqs restyle` writes a copy, so the original stays as it is until you replace it yourself. Missing evidence is reported, not treated as a pass. VQS does not judge taste, does not move visuals and does not approve reports. [Capabilities and limits](docs/CAPABILITIES.md) · [Guard pull requests](docs/OWNER_DECISIONS_AND_PR_GATE.md).<br>
-**New in v0.15.0:** new colours and dark mode stay readable on panels, cards, buttons and pictures; `vqs gate` fails when a change misleads readers.
+**New in v0.16.0:** fail-closed Desktop UIA visual error checks, layered-transparency contrast repair (`232/237` dark clean), stricter path redaction, lossless 60k `--ask` truncation, and fewer AI review calls (`−16.1%` vs `v0.15.0`). [Detailed release notes](docs/RELEASE_NOTES_v0.16.0.md).
 
 ## Real Power BI showcase
 **Organic Palette:** real Power BI Desktop captures of a separate fictional Contoso theme candidate (historical source digest; see [provenance](docs/images/adaptive-showcase/PROVENANCE.json)). [Contoso PBIP](examples/contoso-retail-verified/Contoso%20Retail.pbip) · [Five-page Contoso report](docs/VERIFIED_CONTOSO_SHOWCASE.md) · [All 14 Light/Dark themes](docs/REAL_THEME_SHOWCASE.md)

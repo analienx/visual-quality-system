@@ -1,5 +1,29 @@
 # Changelog
 
+## v0.16.0 - 2026-12-31 - fail-closed Desktop UIA, layered transparency repair, stricter redaction, and verified AI review gains
+
+See [detailed release notes](docs/RELEASE_NOTES_v0.16.0.md) for the full review trail, 3-arm AI benchmark (`control` vs `v0.15.0` vs `v0.16.0`), and enterprise-evaluation summary.
+
+- **Desktop UIA visual error detection and fail-closed hardening (`vqs look`):**
+  - Reports Power BI Desktop visual errors (`visual_errors`) via Windows UI Automation, with bounded readiness retries for visible `"Visuals are loading..."` states (ignoring Desktop's permanent offscreen placeholder).
+  - Fails closed (`needs_review` / `blocked`) on missing or unmatched page tabs, malformed or duplicate UIA results, swallowed exceptions, throwing `.NET` / PowerShell ETS property reads (`Read-UiaProp`), partial accessibility trees (`inspected < expected`), and malformed or duplicate `visual.json` metadata (including files containing both `visual` and `visualGroup`, non-bool `isHidden`, or non-string `parentGroupName`).
+  - Hardened `Find-Canvas` against transient WebView2 initialization errors, fixed `PSScriptProperty` handling on Windows PowerShell 5.1, made tab matching case-sensitive, and prevented cycle loops in hidden-group resolution.
+- **Restyle & colour contrast on layered/translucent surfaces (`vqs colours`, `vqs restyle`):**
+  - Added bottom-to-top layered compositing (`surface_under()`), shape container-background-before-fill resolution, and `_blend_under()` so semi-transparent visuals blend against underlying layers instead of always the page paper.
+  - Added `surface_bounds()` worst-case interval arithmetic (`#000000`–`#FFFFFF`) and guaranteed-AA repair for text on translucent picture-backed panels.
+  - Stopped counting explicitly filled line shapes as opaque containers and prevented opaque unresolvable backgrounds from propagating `under_pic=True`.
+  - Across **260 public reports** (`239` restyled, `21` refused, `237` colour-scored, `520/520` SHA-256 stamped receipts, **0 regressions** vs `v0.15.0` or original): dark mode reached **232 / 237 clean** (was `226`), **1,596 / 1,596 dark pages** (was `1,595`), **2 light visuals left** (was `9`), **4 unreadable texts** (was `7`), **28 weak texts** (was `37`); light brand colours improved to **76 unreadable** (was `82`) and **354 weak** (was `368`). `vqs gate --style-only` remained unchanged (`235/2/2` dark, `231/6/2` light).
+- **Enriched `vqs check --ask`, strict 60k cap, and stronger path redaction (`vqs check`, `vqs trail`, MCP):**
+  - Fixed truncation so headerless/single-page reports retain `FORMULAS` and calculated-column sections strictly within 60,000 characters (`0` of `260` reports over 60k chars; max `59,992`).
+  - Redacted synthetic/local paths (`C:/...`, `localhost:...`, `./`, `../`, POSIX prefixes) across field-parameter labels, filter-only calculated columns, calculation-group items, user-defined functions, `FORMULAS` DAX literals (leaving `[format: ...]` outside), and bare unquoted role/filter values, while keeping normal text like `"Yes/No"`.
+  - Fixed case-insensitive column lookup in `used_calculated_columns()`.
+- **AI review comparison (`muse-ember-1.1 --effort xhigh`, 20 reports, blind A/B judges):**
+  - **`v0.16.0` vs no VQS (`control`):** `129` vs `106` serious real findings (+21.7%), `10/188` (`5.3%`) vs `33/197` (`16.8%`) wrong claims (3.1x fewer), `11` wins / `3` losses / `6` ties (`p = 0.0574`), `−26.2%` API calls, `−21.0%` input tokens, `−19.5%` time.
+  - **`v0.16.0` vs `v0.15.0` (direct head-to-head):** `136` vs `134` serious real, `15/188` (`8.0%`) vs `14/195` (`7.2%`) wrong claims, `10` wins / `6` losses / `4` ties (`p = 0.4545` — quality tie with slight directional edge), while cutting **API calls by 16.1%** (median `21.0 -> 15.5`), **input tokens by 11.4%**, and **duration by 12.1%**. Stale-`queryRef` errors dropped from `6` (`control`) to `2` (`v0.15.0`) to **`0` (`v0.16.0`)**.
+  - Full caveats (reused 20 reports, Gemini blind judge family, `v0.15.0` contributor-mode run vs earlier default mode, `control-26` multi-turn JSONL extraction) are documented in [detailed release notes](docs/RELEASE_NOTES_v0.16.0.md).
+- **Independent reviews on PR #243:** multiple review rounds (`962bb2d..96f9d87`) caught and verified fixes for P1/P2 findings covering Desktop UIA false passes, malformed/duplicate metadata, truncation, filled lines, path redaction, report `141` light-mode contrast regression, and layered transparency compositing. Subsequent hardening commits (`96f9d87..25254fd`) passed Windows CI (`1,510 passed, 5 skipped`) and the full provenance-stamped 260-report sweep.
+- **Known limits / deferred to v0.17:** pre-existing `_covers()` `< 50` transparency cutoff in `vqs/colours.py` ignores 50–99% translucent overlays (unchanged from `v0.15.0`); report-level native G2/G4/G6 certification remains separate from static/CI checks.
+
 ## v0.15.0 - 2026-12-29 - company colours and dark mode that stay readable, tested on 260 public reports
 
 - **Guide: give all your reports the new company colours**, step by step, and a README that starts with it.

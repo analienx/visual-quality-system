@@ -15,7 +15,7 @@ Microsoft's eight public 2026 sample reports, light and dark, every visible page
 
 6 public reports (19 pages) from GitHub, light and dark, next to the original in Power BI Desktop.
 
-260 public reports in the files only, with v0.15.0: restyled in dark and light, checked with `gate --style-only` and read by `check`. [Results, and what they do not show](TEST_RESULTS.md).
+260 public reports in the files only, with `v0.15.0` and `v0.16.0` (`25254fd`, `520/520` SHA-256 stamped receipts, `0` regressions): restyled in dark and light, checked with `gate --style-only` and read by `check`. [Results, 3-arm AI comparison, and what they do not show](TEST_RESULTS.md) · [v0.16.0 release notes](RELEASE_NOTES_v0.16.0.md).
 
 The `.pbix` route: Microsoft's eight samples, light and dark; two of the results were opened in Power BI Desktop, with data. The web page was used in Chrome and Edge.
 
